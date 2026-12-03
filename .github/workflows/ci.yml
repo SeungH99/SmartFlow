@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      REPEAT: ${{ inputs.repeat || '1' }}
+      REPEAT: ${{ inputs.repeat || '20' }}
     steps:
       - uses: actions/checkout@v7
 
