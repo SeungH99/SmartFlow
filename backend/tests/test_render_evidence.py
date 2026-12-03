@@ -201,3 +201,33 @@ def test_render_refuses_a_test_that_recorded_evidence_twice(tmp_path):
     assert result.returncode == 1
     assert "tests/test_auth.py::test_x" in result.stderr
     assert text == README
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        '<failure message="AssertionError">trace</failure>',
+        '<error message="RuntimeError">trace</error>',
+        '<skipped type="pytest.skip" message="later" />',
+        '<skipped type="pytest.xfail" message="known defect" />',
+    ],
+    ids=["failed", "errored", "skipped", "xfailed"],
+)
+def test_render_refuses_evidence_from_a_test_that_did_not_pass(tmp_path, outcome):
+    recorded = case("test_x", ("A5", "주장", "1", "1"))
+    result, text = render(tmp_path, recorded.replace("</testcase>", f"{outcome}</testcase>"))
+    assert result.returncode == 1
+    assert "tests/test_auth.py::test_x" in result.stderr
+    assert text == README
+
+
+def test_render_orders_evidence_ids_by_their_number(tmp_path):
+    result, text = render(
+        tmp_path,
+        case("test_c", ("A10", "셋째", "1", "1")),
+        case("test_b", ("A2b", "둘째", "1", "1")),
+        case("test_a", ("A2", "첫째", "1", "1")),
+    )
+    assert result.returncode == 0, result.stderr
+    claims = [line.split(" | ")[1] for line in text.splitlines() if line.startswith("| A")]
+    assert claims == ["첫째", "둘째", "셋째"]

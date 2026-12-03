@@ -184,7 +184,12 @@ def test_login_and_session_show_only_active_memberships(
     assert session.status_code == 200
     assert session.headers["Cache-Control"] == "no-store"
     assert session.json() == {"organizations": expected}
-    outside = [org for org in session.json()["organizations"] if org not in expected]
+    outside = [
+        org
+        for answer in (response, session)
+        for org in answer.json()["organizations"]
+        if org not in expected
+    ]
     evidence(
         "A5",
         "가상 계정마다 로그인과 세션 응답에 자기 활성 소속 조직만 나온다",
