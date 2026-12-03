@@ -127,3 +127,89 @@ test("login and logout report CSRF rejection, invalid input and an unusable back
   assert.equal(await logout(failingUrl), "unavailable");
   assert.deepEqual(await readSession({ origin: failingUrl }), { status: "unavailable" });
 });
+
+// D17 regression contract, committed before lib/auth.ts is rebuilt on lib/api.ts.
+// Each row is the response to the final request: the POST for login and logout, the GET for
+// readSession. The CSRF request always succeeds. A rewrite must keep every cell.
+const active = { status: "active", organizations: oneOrganization };
+const signedOut = { status: "signed-out" };
+const unavailable = { status: "unavailable" };
+const organizationsBody = JSON.stringify({ organizations: oneOrganization });
+const problem = (status, code) => (response) => response.writeHead(status).end(JSON.stringify({ code }));
+const hang = () => {};
+const resultTable = [
+  // response name, response, login, logout, readSession
+  ["200", (response) => response.writeHead(200).end(organizationsBody), "ok", "unavailable", active],
+  ["204", (response) => response.writeHead(204).end(), "unavailable", "ok", unavailable],
+  ["403 AUTH_REQUIRED", problem(403, "AUTH_REQUIRED"), "signed-out", "signed-out", signedOut],
+  ["403 CSRF_FAILED", problem(403, "CSRF_FAILED"), "csrf", "csrf", unavailable],
+  ["400 INVALID_INPUT", problem(400, "INVALID_INPUT"), "invalid", "invalid", unavailable],
+  ["500", problem(500, "INTERNAL_ERROR"), "unavailable", "unavailable", unavailable],
+  ["non-JSON error body", (response) => response.writeHead(502).end("<html>Bad Gateway</html>"), "unavailable", "unavailable", unavailable],
+  ["302 redirect", (response) => response.writeHead(302, { Location: "/followed" }).end(), "unavailable", "unavailable", unavailable],
+  ["timeout", hang, "unavailable", "unavailable", unavailable],
+];
+
+test("login, logout and readSession map each backend response to a fixed result", async (t) => {
+  let respond;
+  let followed = 0;
+  const stub = createServer((request, response) => {
+    request.resume();
+    if (request.url === "/api/v1/auth/csrf/") {
+      return response.writeHead(200).end(JSON.stringify({ csrf_token: "virtual-token" }));
+    }
+    if (request.url === "/followed") {
+      followed += 1;
+      return response.writeHead(200).end(organizationsBody);
+    }
+    respond(response);
+  });
+  await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
+  const stubUrl = `http://127.0.0.1:${stub.address().port}`;
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+
+  try {
+    for (const [name, response, loginResult, logoutResult, sessionResult] of resultTable) {
+      // A request without a time limit never settles on the hanging row. The row fails after
+      // five seconds instead of stalling the run.
+      await t.test(name, { timeout: 5000 }, async (t) => {
+        respond = response;
+        followed = 0;
+        // Seam: the 8-second limit is requested through AbortSignal.timeout. The hanging row
+        // swaps in a 50 ms signal so the run does not wait eight seconds. A rewrite that
+        // limits time another way must move this seam, not drop the row.
+        const timeouts = t.mock.method(AbortSignal, "timeout", (ms) => realTimeout(response === hang ? 50 : ms));
+
+        assert.equal(await login("operator", "test password", stubUrl), loginResult);
+        assert.equal(await logout(stubUrl), logoutResult);
+        assert.deepEqual(await readSession({ origin: stubUrl }), sessionResult);
+
+        assert.deepEqual([...new Set(timeouts.mock.calls.map((call) => call.arguments[0]))], [8000]);
+        assert.equal(followed, 0);
+      });
+    }
+  } finally {
+    stub.closeAllConnections();
+    await new Promise((resolve) => stub.close(resolve));
+  }
+});
+
+test("auth requests follow a fixed sequence and keep credentials on the same origin", async (t) => {
+  const fetched = t.mock.method(globalThis, "fetch");
+
+  await login("operator", "test password", backendUrl);
+  await logout(backendUrl);
+  await readSession({ origin: backendUrl, cookie: "sessionid=existing" });
+
+  const sent = fetched.mock.calls.map(({ arguments: [input, init] }) => {
+    const request = new Request(input, init);
+    return [request.method, new URL(request.url).pathname, request.credentials];
+  });
+  assert.deepEqual(sent, [
+    ["GET", "/api/v1/auth/csrf/", "same-origin"],
+    ["POST", "/api/v1/auth/login/", "same-origin"],
+    ["GET", "/api/v1/auth/csrf/", "same-origin"],
+    ["POST", "/api/v1/auth/logout/", "same-origin"],
+    ["GET", "/api/v1/auth/session/", "same-origin"],
+  ]);
+});
