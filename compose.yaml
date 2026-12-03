@@ -1,0 +1,122 @@
+name: smartflow-erp
+
+x-postgres-environment: &postgres-environment
+  POSTGRES_DB: ${POSTGRES_DB:-smartflow}
+  POSTGRES_USER: ${POSTGRES_USER:-smartflow}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
+x-django-environment: &django-environment
+  <<: *postgres-environment
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
+  DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:-}
+  DJANGO_DEBUG: ${DJANGO_DEBUG:-0}
+  DJANGO_SECURE_COOKIES: ${DJANGO_SECURE_COOKIES:-0}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment: *postgres-environment
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - database
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  migrate:
+    image: &django-image ${COMPOSE_PROJECT_NAME:-smartflow-erp}-backend:local
+    pull_policy: never
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    environment: *django-environment
+    networks:
+      - database
+    depends_on:
+      db:
+        condition: service_healthy
+
+  backend:
+    build: ./backend
+    image: *django-image
+    environment:
+      <<: *django-environment
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    networks:
+      - app
+      - database
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          from urllib.request import urlopen;
+          urlopen('http://127.0.0.1:8000/api/v1/health/ready/', timeout=2).close()
+      interval: 3s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  frontend:
+    build: ./frontend
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+    networks:
+      - app
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3000/healthz')
+          .then(response => process.exit(response.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 3s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  gateway:
+    image: nginx:1.28-alpine
+    ports:
+      - "127.0.0.1:${SMARTFLOW_PORT:-3000}:80"
+    volumes:
+      - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - app
+    depends_on:
+      backend:
+        condition: service_healthy
+        restart: true
+      frontend:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1/healthz &&
+          wget -q -O /dev/null http://127.0.0.1/api/v1/health/ready/
+      interval: 5s
+      timeout: 5s
+      retries: 6
+
+networks:
+  app:
+  database:
+    internal: true
+
+volumes:
+  postgres-data:
