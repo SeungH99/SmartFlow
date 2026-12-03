@@ -136,7 +136,8 @@ const signedOut = { status: "signed-out" };
 const unavailable = { status: "unavailable" };
 const organizationsBody = JSON.stringify({ organizations: oneOrganization });
 const problem = (status, code) => (response) => response.writeHead(status).end(JSON.stringify({ code }));
-const hang = () => {};
+// Marks the row where the final request is still in flight when its time limit expires.
+const timesOut = () => {};
 const resultTable = [
   // response name, response, login, logout, readSession
   ["200", (response) => response.writeHead(200).end(organizationsBody), "ok", "unavailable", active],
@@ -147,7 +148,7 @@ const resultTable = [
   ["500", problem(500, "INTERNAL_ERROR"), "unavailable", "unavailable", unavailable],
   ["non-JSON error body", (response) => response.writeHead(502).end("<html>Bad Gateway</html>"), "unavailable", "unavailable", unavailable],
   ["302 redirect", (response) => response.writeHead(302, { Location: "/followed" }).end(), "unavailable", "unavailable", unavailable],
-  ["timeout", hang, "unavailable", "unavailable", unavailable],
+  ["timeout", timesOut, "unavailable", "unavailable", unavailable],
 ];
 
 test("login, logout and readSession map each backend response to a fixed result", async (t) => {
@@ -170,21 +171,33 @@ test("login, logout and readSession map each backend response to a fixed result"
 
   try {
     for (const [name, response, loginResult, logoutResult, sessionResult] of resultTable) {
-      // A request without a time limit never settles on the hanging row. The row fails after
-      // five seconds instead of stalling the run.
+      // A limit that is requested but never attached to the request leaves the timeout row
+      // pending. The row then fails after five seconds. Keep that row last: its body is not
+      // cancelled and would run into the rows after it.
       await t.test(name, { timeout: 5000 }, async (t) => {
-        respond = response;
+        // Seam: every request asks for its time limit through AbortSignal.timeout. On the
+        // timeout row the test hands out signals it controls and expires them when the final
+        // request reaches the stub, so the run does not wait eight seconds. A request that
+        // asked for no limit gets a success response instead, which fails the row at once.
+        // A rewrite that limits time another way must move this seam, not drop the row.
+        const limits = [];
+        const timeouts = t.mock.method(AbortSignal, "timeout", (ms) => {
+          if (response !== timesOut) return realTimeout(ms);
+          limits.push(new AbortController());
+          return limits.at(-1).signal;
+        });
         followed = 0;
-        // Seam: the 8-second limit is requested through AbortSignal.timeout. The hanging row
-        // swaps in a 50 ms signal so the run does not wait eight seconds. A rewrite that
-        // limits time another way must move this seam, not drop the row.
-        const timeouts = t.mock.method(AbortSignal, "timeout", (ms) => realTimeout(response === hang ? 50 : ms));
+        respond = response !== timesOut ? response : (unlimited) => {
+          if (limits.length === 0) return unlimited.writeHead(200).end(organizationsBody);
+          for (const limit of limits.splice(0)) limit.abort(new DOMException("time limit expired", "TimeoutError"));
+        };
 
         assert.equal(await login("operator", "test password", stubUrl), loginResult);
         assert.equal(await logout(stubUrl), logoutResult);
         assert.deepEqual(await readSession({ origin: stubUrl }), sessionResult);
 
-        assert.deepEqual([...new Set(timeouts.mock.calls.map((call) => call.arguments[0]))], [8000]);
+        // Five requests per row (CSRF and POST for each write, one session GET), each with its own limit.
+        assert.deepEqual(timeouts.mock.calls.map((call) => call.arguments[0]), [8000, 8000, 8000, 8000, 8000]);
         assert.equal(followed, 0);
       });
     }
@@ -194,7 +207,7 @@ test("login, logout and readSession map each backend response to a fixed result"
   }
 });
 
-test("auth requests follow a fixed sequence and keep credentials on the same origin", async (t) => {
+test("auth requests follow a fixed sequence, uncached, with credentials kept on the same origin", async (t) => {
   const fetched = t.mock.method(globalThis, "fetch");
 
   await login("operator", "test password", backendUrl);
@@ -203,13 +216,13 @@ test("auth requests follow a fixed sequence and keep credentials on the same ori
 
   const sent = fetched.mock.calls.map(({ arguments: [input, init] }) => {
     const request = new Request(input, init);
-    return [request.method, new URL(request.url).pathname, request.credentials];
+    return [request.method, new URL(request.url).pathname, request.cache, request.credentials];
   });
   assert.deepEqual(sent, [
-    ["GET", "/api/v1/auth/csrf/", "same-origin"],
-    ["POST", "/api/v1/auth/login/", "same-origin"],
-    ["GET", "/api/v1/auth/csrf/", "same-origin"],
-    ["POST", "/api/v1/auth/logout/", "same-origin"],
-    ["GET", "/api/v1/auth/session/", "same-origin"],
+    ["GET", "/api/v1/auth/csrf/", "no-store", "same-origin"],
+    ["POST", "/api/v1/auth/login/", "no-store", "same-origin"],
+    ["GET", "/api/v1/auth/csrf/", "no-store", "same-origin"],
+    ["POST", "/api/v1/auth/logout/", "no-store", "same-origin"],
+    ["GET", "/api/v1/auth/session/", "no-store", "same-origin"],
   ]);
 });
