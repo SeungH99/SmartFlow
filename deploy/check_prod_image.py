@@ -12,11 +12,13 @@ from pathlib import Path
 failures = []
 if os.getuid() == 0:
     failures.append("root로 실행 중입니다.")
-if b"gunicorn" not in Path("/proc/1/cmdline").read_bytes():
+# gunicorn은 파이썬 스크립트라서 첫 프로세스의 인자는 [python, .../gunicorn, ...] 꼴이다.
+argv = Path("/proc/1/cmdline").read_bytes().split(bytes(1))
+if b"gunicorn" not in [os.path.basename(part) for part in argv[:2]]:
     failures.append("컨테이너의 첫 프로세스가 gunicorn이 아닙니다.")
 if importlib.util.find_spec("pytest") is not None:
     failures.append("pytest가 설치돼 있습니다.")
-if Path("tests").exists():
+if Path("/app/tests").exists():
     failures.append("테스트 코드가 들어 있습니다.")
 
 if failures:
