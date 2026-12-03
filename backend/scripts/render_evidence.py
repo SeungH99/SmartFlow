@@ -19,12 +19,16 @@ FIELDS = ("evidence_id", "evidence_claim", "evidence_expected", "evidence_actual
 def rows(junit: Path) -> list[tuple[str, ...]]:
     found = []
     for case in ElementTree.parse(junit).iter("testcase"):
-        recorded = {item.get("name"): item.get("value") for item in case.iter("property")}
+        properties = [(item.get("name"), item.get("value")) for item in case.iter("property")]
+        recorded = dict(properties)
         if "evidence_id" not in recorded:
             continue
         file = case.get("file")
         # 매개변수화한 테스트는 같은 증거를 여러 번 남기므로 함수 단위로 한 줄만 둔다.
         test = case.get("name").split("[", 1)[0]
+        if len(properties) != len(recorded):
+            # 같은 이름의 속성은 마지막 값만 남으므로 앞선 증거가 표에서 조용히 사라진다.
+            raise SystemExit(f"{file}::{test}: 증거는 테스트 하나에 한 번만 남길 수 있습니다.")
         row = (
             *(recorded[field] for field in FIELDS),
             f"`docker compose exec -T backend pytest {file}::{test}`",
