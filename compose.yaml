@@ -66,6 +66,30 @@ services:
       retries: 12
       start_period: 10s
 
+  # README 증거 표 재생성: docker compose --profile evidence run --rm evidence
+  # 이미지에 담긴 코드가 아니라 마운트한 현재 작업 트리로 테스트를 실행한다.
+  # 컨테이너가 쓸 수 있는 파일은 README.md뿐이다. 코드는 읽기 전용이고 .git과 .env는 마운트하지 않는다.
+  evidence:
+    profiles: ["evidence"]
+    build: ./backend
+    image: *django-image
+    working_dir: /repo/backend
+    command:
+      - sh
+      - -c
+      - >-
+        pytest -p no:cacheprovider --junitxml=/tmp/evidence.xml &&
+        python scripts/render_evidence.py /tmp/evidence.xml /repo/README.md
+    environment: *django-environment
+    volumes:
+      - ./backend:/repo/backend:ro
+      - ./README.md:/repo/README.md
+    networks:
+      - database
+    depends_on:
+      db:
+        condition: service_healthy
+
   frontend:
     build: ./frontend
     environment:

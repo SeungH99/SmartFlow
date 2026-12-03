@@ -1,6 +1,28 @@
 # SmartFlow ERP
 
+[![CI](https://github.com/SeungH99/SmartFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/SeungH99/SmartFlow/actions/workflows/ci.yml)
+
 중소 도매·유통팀을 위한 ERP 프로젝트입니다. 현재 구현 범위는 로컬 Docker 환경, 로그인과 로그아웃, 조직 선택, 조직별 역할을 확인할 수 있는 주문 화면 진입까지입니다.
+
+## 검증 결과
+
+아래 표는 테스트가 실제 PostgreSQL에서 측정한 값으로 만듭니다. 사람이 직접 고치지 않습니다. CI가 표를 다시 만들어 저장소의 표와 다르면 실패하므로, 표가 낡은 채로 병합되지 않습니다. A5는 조직 격리와 인증에 대한 수용 기준이며, 지금은 로그인과 조직 소속 범위까지 구현돼 있습니다.
+
+<!-- evidence:start -->
+| ID | 주장 | 기대값 | 실제값 | 재현 명령 | 테스트 |
+| --- | --- | --- | --- | --- | --- |
+| A5 | CSRF 토큰 없는 로그인 요청은 인증 전에 거부된다 | 403 CSRF_FAILED | 403 CSRF_FAILED | `docker compose exec -T backend pytest tests/test_auth.py::test_login_rejects_missing_csrf_before_authentication` | [test_auth.py](backend/tests/test_auth.py) |
+| A5 | 세션 없는 조회는 CSRF 실패와 다른 코드로 거부된다 | 403 AUTH_REQUIRED | 403 AUTH_REQUIRED | `docker compose exec -T backend pytest tests/test_auth.py::test_missing_session_has_sanitized_problem_and_unique_request_id` | [test_auth.py](backend/tests/test_auth.py) |
+| A5 | 가상 계정마다 로그인과 세션 응답에 자기 활성 소속 조직만 나온다 | 소속 밖 조직 0건 | 소속 밖 조직 0건 | `docker compose exec -T backend pytest tests/test_auth.py::test_login_and_session_show_only_active_memberships` | [test_auth.py](backend/tests/test_auth.py) |
+| A5 | 소속을 비활성화하면 이미 로그인한 세션에서도 그 조직이 바로 사라진다 | 조직 2개 → 1개 | 조직 2개 → 1개 | `docker compose exec -T backend pytest tests/test_auth.py::test_revoked_membership_disappears_during_an_existing_session` | [test_auth.py](backend/tests/test_auth.py) |
+| A5 | 로그인하면 세션과 CSRF 토큰이 바뀌고, 로그아웃한 세션은 다시 쓸 수 없다 | 세션 교체 · CSRF 토큰 교체 · 로그아웃 204 · 이후 조회 403 AUTH_REQUIRED | 세션 교체 · CSRF 토큰 교체 · 로그아웃 204 · 이후 조회 403 AUTH_REQUIRED | `docker compose exec -T backend pytest tests/test_auth.py::test_login_rotates_session_and_csrf_and_logout_rejects_stale_token` | [test_auth.py](backend/tests/test_auth.py) |
+<!-- evidence:end -->
+
+표를 다시 만들려면 다음 명령을 실행합니다. 전체 백엔드 테스트를 실행한 뒤 위 구간을 다시 씁니다.
+
+```sh
+docker compose --profile evidence run --rm evidence
+```
 
 ## 로컬 실행
 

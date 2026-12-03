@@ -1,0 +1,2 @@
+# 증거 표는 Linux 컨테이너가 다시 쓴다. 줄 끝이 운영체제마다 달라지면 CI의 README 차이 검사가 실패한다.
+README.md text eol=lf

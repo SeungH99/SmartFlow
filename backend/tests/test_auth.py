@@ -70,13 +70,19 @@ def test_csrf_bootstrap_issues_no_store_token_and_cookie(browser):
     assert response.cookies[settings.CSRF_COOKIE_NAME]["samesite"] == "Lax"
 
 
-def test_login_rejects_missing_csrf_before_authentication(browser):
+def test_login_rejects_missing_csrf_before_authentication(browser, evidence):
     response = browser.post(
         f"{AUTH}login/",
         {"username": "admin-a", "password": PASSWORD},
         content_type="application/json",
     )
-    assert_problem(response, 403, "CSRF_FAILED")
+    problem = assert_problem(response, 403, "CSRF_FAILED")
+    evidence(
+        "A5",
+        "CSRF 토큰 없는 로그인 요청은 인증 전에 거부된다",
+        "403 CSRF_FAILED",
+        f"{response.status_code} {problem['code']}",
+    )
 
 
 def test_login_rejects_untrusted_origin_with_valid_token(browser):
@@ -90,13 +96,19 @@ def test_login_rejects_untrusted_origin_with_valid_token(browser):
     assert_problem(response, 403, "CSRF_FAILED")
 
 
-def test_missing_session_has_sanitized_problem_and_unique_request_id(browser):
+def test_missing_session_has_sanitized_problem_and_unique_request_id(browser, evidence):
     response = browser.get(f"{AUTH}session/", headers={"X-Request-ID": "untrusted"})
     repeated = browser.get(f"{AUTH}session/")
     first = assert_problem(response, 403, "AUTH_REQUIRED")
     second = assert_problem(repeated, 403, "AUTH_REQUIRED")
     assert first["request_id"] != second["request_id"]
     assert first["request_id"] != "untrusted"
+    evidence(
+        "A5",
+        "세션 없는 조회는 CSRF 실패와 다른 코드로 거부된다",
+        "403 AUTH_REQUIRED",
+        f"{response.status_code} {first['code']}",
+    )
 
 
 def test_distinct_credential_failures_are_indistinguishable(browser, seeded):
@@ -161,7 +173,9 @@ def test_login_rejects_unsupported_media_type_with_sanitized_problem(browser):
         ("no-org", []),
     ],
 )
-def test_login_and_session_show_only_active_memberships(browser, seeded, username, expected):
+def test_login_and_session_show_only_active_memberships(
+    browser, seeded, evidence, username, expected
+):
     response = login(browser, username)
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
@@ -170,21 +184,41 @@ def test_login_and_session_show_only_active_memberships(browser, seeded, usernam
     assert session.status_code == 200
     assert session.headers["Cache-Control"] == "no-store"
     assert session.json() == {"organizations": expected}
+    outside = [
+        org
+        for answer in (response, session)
+        for org in answer.json()["organizations"]
+        if org not in expected
+    ]
+    evidence(
+        "A5",
+        "가상 계정마다 로그인과 세션 응답에 자기 활성 소속 조직만 나온다",
+        "소속 밖 조직 0건",
+        f"소속 밖 조직 {len(outside)}건",
+    )
 
 
-def test_revoked_membership_disappears_during_an_existing_session(browser, seeded):
+def test_revoked_membership_disappears_during_an_existing_session(browser, seeded, evidence):
     from organizations.models import Membership
 
-    assert login(browser, "multi").status_code == 200
+    signed_in = login(browser, "multi")
+    assert signed_in.status_code == 200
     Membership.objects.filter(user__username="multi", org_id=ORG_B_ID).update(is_active=False)
     response = browser.get(f"{AUTH}session/")
     assert response.status_code == 200
     assert response.json() == {
         "organizations": [{"id": ORG_A_ID, "name": "새봄유통", "role": "SALES"}]
     }
+    evidence(
+        "A5",
+        "소속을 비활성화하면 이미 로그인한 세션에서도 그 조직이 바로 사라진다",
+        "조직 2개 → 1개",
+        f"조직 {len(signed_in.json()['organizations'])}개"
+        f" → {len(response.json()['organizations'])}개",
+    )
 
 
-def test_login_rotates_session_and_csrf_and_logout_rejects_stale_token(browser, seeded):
+def test_login_rotates_session_and_csrf_and_logout_rejects_stale_token(browser, seeded, evidence):
     original_session = browser.session.session_key
     old_token = csrf(browser)
     old_cookie = browser.cookies[settings.CSRF_COOKIE_NAME].value
@@ -205,11 +239,27 @@ def test_login_rotates_session_and_csrf_and_logout_rejects_stale_token(browser, 
     assert logged_out.status_code == 204
     assert logged_out.content == b""
     assert logged_out.cookies[settings.SESSION_COOKIE_NAME]["max-age"] == 0
-    assert_problem(browser.get(f"{AUTH}session/"), 403, "AUTH_REQUIRED")
+    after_logout = browser.get(f"{AUTH}session/")
+    refused = assert_problem(after_logout, 403, "AUTH_REQUIRED")
     assert_problem(
         browser.post(f"{AUTH}logout/", headers={"X-CSRFToken": fresh_token}),
         403,
         "AUTH_REQUIRED",
+    )
+    evidence(
+        "A5",
+        "로그인하면 세션과 CSRF 토큰이 바뀌고, 로그아웃한 세션은 다시 쓸 수 없다",
+        "세션 교체 · CSRF 토큰 교체 · 로그아웃 204 · 이후 조회 403 AUTH_REQUIRED",
+        " · ".join(
+            [
+                "세션 교체" if session_cookie.value != original_session else "세션 유지",
+                "CSRF 토큰 교체"
+                if response.cookies[settings.CSRF_COOKIE_NAME].value != old_cookie
+                else "CSRF 토큰 유지",
+                f"로그아웃 {logged_out.status_code}",
+                f"이후 조회 {after_logout.status_code} {refused['code']}",
+            ]
+        ),
     )
 
 
@@ -239,3 +289,129 @@ def test_seed_rerun_preserves_existing_accounts_and_roles(browser, seeded, monke
     assert response.json() == {
         "organizations": [{"id": ORG_A_ID, "name": "편집한 회사 이름", "role": "ADMIN"}]
     }
+
+
+# Generated by /gstack-ship test coverage audit (extension of this file).
+# Value: protects=unknown path, wrong method, unsupported Accept and untrusted Host each
+#   return the sanitized problem document with request ID and no-store;
+#   fails_when=a handler (handler404, DRF code map, DisallowedHost guard) is removed or
+#   starts returning Django's default HTML or debug page;
+#   why_new=existing problem tests reach only 400/403/415 through the login and session
+#   views; seam=none;
+#   no_claim=nginx or browser behavior for these requests (Django test client only).
+@pytest.mark.parametrize(
+    "path, headers, status, code",
+    [
+        (f"{AUTH}absent/", {}, 404, "NOT_FOUND"),
+        (f"{AUTH}login/", {}, 405, "METHOD_NOT_ALLOWED"),
+        (f"{AUTH}csrf/", {"Accept": "text/html"}, 406, "NOT_ACCEPTABLE"),
+        ("/api/v1/health/live/", {"Host": "untrusted.example"}, 400, "INVALID_INPUT"),
+    ],
+)
+def test_requests_rejected_outside_a_view_keep_the_problem_contract(browser, path, headers, status, code):
+    response = browser.get(path, headers=headers)
+    assert_problem(response, status, code)
+    assert "untrusted.example" not in response.content.decode()
+    if status == 405:
+        assert "POST" in response.headers["Allow"]
+
+
+# Generated by /gstack-ship test coverage audit (extension of this file).
+# Value: protects=a database outage during login returns 503 STORAGE_BUSY as a problem
+#   document without driver or connection text;
+#   fails_when=the OperationalError branch of the DRF exception handler is removed, so
+#   login answers with an unhandled 500;
+#   why_new=test_health.py covers the outage only through the plain Django readiness view;
+#   seam=none;
+#   no_claim=real PostgreSQL outage behavior (connection.cursor is patched to raise).
+def test_login_reports_database_outage_without_connection_details(browser, monkeypatch):
+    from django.db import OperationalError, connection
+
+    def unavailable():
+        raise OperationalError("private connection details")
+
+    token = csrf(browser)
+    with monkeypatch.context() as outage:
+        outage.setattr(connection, "cursor", unavailable)
+        response = login(browser, "admin-a", token=token)
+    assert_problem(response, 503, "STORAGE_BUSY")
+    assert "private connection details" not in response.content.decode()
+
+
+# Generated by /gstack-ship test coverage audit (extension of this file).
+# Value: protects=seed_demo refuses to run without a non-blank DEMO_PASSWORD and writes
+#   no account or organization;
+#   fails_when=the password guard is removed or stops stripping whitespace, so demo
+#   accounts get an empty or blank password;
+#   why_new=the seeded fixture and the rerun test always set DEMO_PASSWORD; seam=none;
+#   no_claim=none beyond protects.
+@pytest.mark.parametrize("password", [None, "", "   "])
+def test_seed_refuses_missing_or_blank_demo_password(monkeypatch, password):
+    from django.core.management.base import CommandError
+
+    from organizations.models import Organization, User
+
+    if password is None:
+        monkeypatch.delenv("DEMO_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("DEMO_PASSWORD", password)
+    with pytest.raises(CommandError):
+        call_command("seed_demo", stdout=StringIO())
+    assert not User.objects.exists()
+    assert not Organization.objects.exists()
+
+
+# Generated by /gstack-ship test coverage audit (extension of this file, pass 2).
+# Value: protects=an unexpected exception inside a view returns the 500 INTERNAL_ERROR
+#   problem document with request ID and no exception text or traceback;
+#   fails_when=handler500 is removed or the exception handler starts exposing the error
+#   message or Django's debug page;
+#   why_new=no existing test raises an error the exception handler does not map;
+#   seam=none;
+#   no_claim=real crash causes (organization_projection is patched to raise) and the
+#   server log content.
+def test_unexpected_error_returns_internal_error_problem_without_details(seeded, monkeypatch):
+    def broken(user):
+        raise RuntimeError("private failure detail")
+
+    monkeypatch.setattr("organizations.views.organization_projection", broken)
+    browser = Client(enforce_csrf_checks=True, raise_request_exception=False)
+    response = login(browser, "admin-a")
+    assert_problem(response, 500, "INTERNAL_ERROR")
+    body = response.content.decode()
+    assert "private failure detail" not in body
+    assert "Traceback" not in body
+    assert "RuntimeError" not in body
+
+
+# Generated by /gstack-ship test coverage audit (extension of this file, pass 2).
+# Value: protects=a membership cannot be stored with a role outside ADMIN, SALES,
+#   WAREHOUSE, and a user or organization that still has memberships cannot be deleted;
+#   fails_when=the valid_membership_role constraint is dropped from the model or
+#   migration, or a foreign key changes from PROTECT to CASCADE;
+#   why_new=existing tests only read and update memberships with valid roles; seam=none;
+#   no_claim=deletes issued by raw SQL outside the ORM (PROTECT is checked through
+#   Django's delete).
+def test_database_rejects_unknown_role_and_deleting_rows_with_memberships(seeded):
+    from django.db import IntegrityError, transaction
+    from django.db.models import ProtectedError
+
+    from organizations.models import Membership, Organization, User
+
+    organization = Organization.objects.get(pk=ORG_A_ID)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Membership.objects.create(
+            org=organization, user=User.objects.get(username="no-org"), role="OWNER"
+        )
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Membership.objects.filter(user__username="admin-a").update(role="OWNER")
+
+    with pytest.raises(ProtectedError):
+        User.objects.get(username="admin-a").delete()
+    with pytest.raises(ProtectedError):
+        organization.delete()
+
+    assert User.objects.count() == 6
+    assert Organization.objects.count() == 2
+    assert Membership.objects.count() == 6
+    assert not Membership.objects.filter(role="OWNER").exists()
