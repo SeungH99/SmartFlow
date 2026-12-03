@@ -1,0 +1,22 @@
+Design/
+Docs/
+AGENTS.md
+CLAUDE.md
+TODOS.md
+
+.codex/
+.gstack/
+
+# Local secrets and build outputs
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+.next/
+coverage/
+*.tsbuildinfo
+_archive/
