@@ -1,0 +1,18 @@
+# 운영 오버라이드. compose.yaml 위에 겹쳐서 쓴다.
+#   docker compose -f compose.yaml -f compose.prod.yaml up --build --detach --wait
+# backend와 migrate를 prod 타깃 이미지(gunicorn, root 아닌 사용자)로 바꾼다.
+# HTTPS, 인증서, 백업은 이 파일에 아직 없다.
+
+services:
+  migrate:
+    image: &django-prod-image ${COMPOSE_PROJECT_NAME:-smartflow-erp}-backend:prod
+
+  backend:
+    build:
+      target: prod
+    image: *django-prod-image
+    # gunicorn은 종료 신호를 받으면 처리 중인 요청을 최대 30초 기다린다. Compose 기본값 10초보다 길게 둔다.
+    stop_grace_period: 35s
+    environment:
+      # gunicorn 워커 수. 성능을 측정하기 전의 임시값이다.
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}

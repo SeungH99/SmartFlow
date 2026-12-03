@@ -110,3 +110,25 @@ npm run build
 시작에 실패하면 `docker compose ps -a`와 해당 서비스 로그에서 중단 지점을 확인합니다. Nginx 액세스 로그에는 HTTP 메서드, 응답 상태, 처리 시간과 Django가 반환한 요청 ID를 기록합니다. 진단 내용을 공유할 때는 `.env`, 요청 본문, 비밀번호, 쿠키 및 CSRF 토큰을 제외합니다.
 
 현재 로컬 작업공간의 설계 문서를 참고할 수 있습니다. [시스템 아키텍처](<Docs/시스템 아키텍처.md>) · [API 명세서](<Docs/API 명세서.md>)
+
+## 운영 이미지
+
+`backend/Dockerfile`에는 타깃이 두 개 있습니다.
+
+| 타깃 | 용도 | 실행 방식 |
+| --- | --- | --- |
+| `dev` | 로컬 실행과 테스트 | Django 개발 서버, 개발 의존성 포함 |
+| `prod` | 운영 | gunicorn, root가 아닌 사용자, pytest와 테스트 코드 없음 |
+
+`compose.yaml`은 `dev`를 씁니다. 타깃을 지정하지 않고 `docker build backend`를 실행하면 마지막 스테이지인 `prod`가 만들어집니다. 운영 구성은 `compose.prod.yaml`을 겹쳐서 올리고, 확인 스크립트를 컨테이너 안에서 실행합니다.
+
+```sh
+docker compose -f compose.yaml -f compose.prod.yaml up --build --detach --wait --wait-timeout 120
+docker compose -f compose.yaml -f compose.prod.yaml exec -T backend python - < deploy/check_prod_image.py
+```
+
+PowerShell은 `<` 리디렉션을 지원하지 않으므로 두 번째 명령을 `cmd /c "..."`로 감싸서 실행합니다.
+
+확인 스크립트는 프로세스가 root가 아닌지, 컨테이너의 첫 프로세스가 gunicorn인지, pytest와 테스트 코드가 없는지 검사합니다. 모두 맞으면 통과 문구를 출력하고 0으로 끝납니다. CI도 운영 구성으로 스택을 올린 뒤 같은 확인 스크립트를 실행합니다.
+
+gunicorn 워커 수는 `WEB_CONCURRENCY` 환경 변수로 바꿉니다. `compose.prod.yaml`의 기본값 2는 성능을 측정하기 전의 임시값입니다. 이 변수 없이 이미지만 실행하면 워커는 1개입니다. 이 구성에는 HTTPS와 인증서가 아직 없습니다. 운영 이미지에는 pytest가 없으므로, 테스트를 실행하려면 `docker compose up --build --detach --wait`로 로컬 구성을 다시 올립니다.

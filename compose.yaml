@@ -42,7 +42,9 @@ services:
         condition: service_healthy
 
   backend:
-    build: ./backend
+    build: &django-build
+      context: ./backend
+      target: dev
     image: *django-image
     environment:
       <<: *django-environment
@@ -71,7 +73,7 @@ services:
   # 컨테이너가 쓸 수 있는 파일은 README.md뿐이다. 코드는 읽기 전용이고 .git과 .env는 마운트하지 않는다.
   evidence:
     profiles: ["evidence"]
-    build: ./backend
+    build: *django-build
     image: *django-image
     working_dir: /repo/backend
     command:

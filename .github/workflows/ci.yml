@@ -53,6 +53,15 @@ jobs:
       - name: README 증거 표가 최신인지 검사
         run: git diff --exit-code README.md
 
+      # 운영 오버라이드로 다시 올린다. backend와 migrate가 prod 타깃 이미지로 바뀐다.
+      - name: 운영 이미지로 스택 기동
+        run: docker compose -f compose.yaml -f compose.prod.yaml up --build --detach --wait --wait-timeout 180
+
+      - name: 운영 이미지 확인
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:3000/api/v1/health/ready/
+          docker compose -f compose.yaml -f compose.prod.yaml exec -T backend python - < deploy/check_prod_image.py
+
       - name: 실패 시 서비스 상태와 로그
         if: failure()
         run: |
