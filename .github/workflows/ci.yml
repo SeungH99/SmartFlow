@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: 백엔드 테스트 반복 횟수. 증거 테스트를 새로 넣을 때 20으로 한 번 실행한다.
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: 백엔드와 Compose 스택
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      REPEAT: ${{ inputs.repeat || '1' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # .env.example에는 로컬 가상 데이터용 예제 값만 있다. 실제 비밀값은 CI에 넣지 않는다.
+      - name: 예제 값으로 .env 생성
+        run: cp .env.example .env
+
+      - name: 스택 빌드와 기동
+        run: docker compose up --build --detach --wait --wait-timeout 180
+
+      - name: 게이트웨이 스모크
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:3000/healthz
+          curl --fail --silent --show-error http://127.0.0.1:3000/api/v1/health/ready/
+
+      - name: 마이그레이션 누락 검사
+        run: docker compose exec -T backend python manage.py makemigrations --check --dry-run
+
+      - name: 백엔드 테스트
+        run: docker compose exec -T backend pytest --count="$REPEAT"
+
+      # 테스트 결과로 README 증거 표를 다시 만든다. 저장소의 표와 다르면 실패한다.
+      # CI는 README를 커밋하지 않는다. 표가 다르면 로컬에서 같은 명령을 실행해 커밋한다.
+      - name: README 증거 표 재생성
+        run: docker compose --profile evidence run --rm evidence
+
+      - name: README 증거 표가 최신인지 검사
+        run: git diff --exit-code README.md
+
+      - name: 실패 시 서비스 상태와 로그
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail 200
+
+  frontend:
+    name: 프런트엔드
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
