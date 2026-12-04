@@ -19,6 +19,8 @@ try:
 except RuntimeError:
     logger.error("Internal Server Error: /probe/", exc_info=True)
 logger.warning("Not Found: /probe-missing/")
+# runserver writes one line per request through django.server, at INFO.
+logging.getLogger("django.server").info('"GET /probe-request/ HTTP/1.1" 200 2')
 """
 
 
@@ -51,3 +53,10 @@ def test_debug_mode_still_prints_client_errors():
     assert result.returncode == 0, result.stderr
     assert "Not Found: /probe-missing/" in result.stderr
     assert "Internal Server Error: /probe/" in result.stderr
+
+
+def test_development_server_still_logs_every_request_when_debug_is_off():
+    result = run_with_debug("0")
+    assert result.returncode == 0, result.stderr
+    assert '"GET /probe-request/ HTTP/1.1" 200 2' in result.stderr
+    assert "INFO django.server" not in result.stderr
