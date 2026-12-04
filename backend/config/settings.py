@@ -59,6 +59,41 @@ CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 CSRF_FAILURE_VIEW = "config.problems.csrf_failure"
 
+# Django의 기본 설정은 DEBUG=False일 때 오류를 관리자 메일로만 보낸다. 이 프로젝트는 메일을
+# 보내지 않으므로 오류를 stderr로 보내 컨테이너 로그에 스택 추적을 남긴다. DEBUG=True일 때는
+# 기본 설정처럼 INFO 이상(4xx 경고 포함)을 보낸다.
+# 부모 django 로거를 다시 정의하면 dictConfig가 자식 django.server 로거의 핸들러를 지운다.
+# 개발 서버의 요청 로그가 사라지지 않도록 django.server 항목을 Django 기본값 그대로 다시 적는다.
+# 잘못된 Host 헤더(django.security.DisallowedHost)도 ERROR라서 운영 로그에 남는다. 의도한 동작이다.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "plain": {"format": "{levelname} {name} {message}", "style": "{"},
+        "django.server": {
+            "()": "django.utils.log.ServerFormatter",
+            "format": "[{server_time}] {message}",
+            "style": "{",
+        },
+    },
+    "handlers": {
+        "stderr": {
+            "class": "logging.StreamHandler",
+            "formatter": "plain",
+            "level": "INFO" if DEBUG else "ERROR",
+        },
+        "django.server": {
+            "class": "logging.StreamHandler",
+            "formatter": "django.server",
+            "level": "INFO",
+        },
+    },
+    "loggers": {
+        "django": {"handlers": ["stderr"], "level": "INFO"},
+        "django.server": {"handlers": ["django.server"], "level": "INFO", "propagate": False},
+    },
+}
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["organizations.authentication.SessionAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
