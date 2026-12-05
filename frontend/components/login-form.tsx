@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { entryPath, login, readSession } from "@/lib/auth";
 
 type LoginError = "username" | "password" | "credentials" | "csrf" | "network" | "session" | null;
@@ -20,10 +21,12 @@ const messages = {
 export function LoginForm() {
   const [phase, setPhase] = useState<"form" | "login" | "session" | "retry">("form");
   const [error, setError] = useState<LoginError>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const busy = useRef(false);
   const username = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
+  // 요청 중에도 입력은 잠그지 않는다. 같은 동작만 막으면 되므로 버튼만 막는다(DESIGN Decisions 35, 2026-12-06 사용자 결정).
   const loading = phase === "login" || phase === "session";
 
   useEffect(() => {
@@ -31,6 +34,12 @@ export function LoginForm() {
     else if (error === "password" || error === "credentials") password.current?.focus();
     else if (error) feedback.current?.focus();
   }, [error]);
+
+  // 비밀번호를 지울 때는 보기 상태도 함께 되돌린다(DESIGN Decisions 34). 요청 중에 다시 켰더라도 다음에 치는 비밀번호가 드러나지 않는다.
+  function clearPassword() {
+    if (password.current) password.current.value = "";
+    setShowPassword(false);
+  }
 
   async function finishSession() {
     setPhase("session");
@@ -64,14 +73,16 @@ export function LoginForm() {
 
     busy.current = true;
     setError(null);
+    // 보이게 해 둔 비밀번호가 응답을 기다리는 동안과 연결 실패 뒤에 평문으로 남지 않게 한다.
+    setShowPassword(false);
     setPhase("login");
     const result = await login(account, secret);
     if (result === "ok") {
-      if (password.current) password.current.value = "";
+      clearPassword();
       await finishSession();
     } else {
       const credentials = result === "signed-out" || result === "invalid";
-      if (credentials && password.current) password.current.value = "";
+      if (credentials) clearPassword();
       setPhase("form");
       setError(credentials ? "credentials" : result === "csrf" ? "csrf" : "network");
       busy.current = false;
@@ -91,24 +102,24 @@ export function LoginForm() {
     <>
       {error && <InlineAlert tone="danger" id="login-error" ref={feedback} title={messages[error]} />}
       <p className="sr-only" role="status">
-        {phase === "login" ? "로그인 중" : phase === "session" ? "소속을 불러오는 중" : ""}
+        {phase === "login" ? "로그인하는 중입니다" : phase === "session" ? "소속을 불러오는 중" : ""}
       </p>
       {phase === "retry" || phase === "session" ? (
         <Button type="button" variant="primary" className="w-full" onClick={retry} loading={loading}>
           {loading ? "소속을 불러오는 중" : "소속 다시 불러오기"}
         </Button>
       ) : (
-        <form className="login-form" method="post" noValidate onSubmit={submit} aria-busy={loading}>
+        <form className="login-form" method="post" noValidate onSubmit={submit}>
           <div className="grid gap-2">
             <label htmlFor="username" className="text-label text-muted">계정</label>
             <Input id="username" name="username" type="text" autoComplete="username" autoCapitalize="none"
-              spellCheck={false} autoFocus required readOnly={loading} ref={username}
+              spellCheck={false} autoFocus required ref={username}
               aria-invalid={usernameInvalid || undefined} aria-describedby={usernameInvalid ? "login-error" : undefined} />
           </div>
           <div className="grid gap-2">
             <label htmlFor="password" className="text-label text-muted">비밀번호</label>
-            <Input id="password" name="password" type="password" autoComplete="current-password"
-              required readOnly={loading} ref={password}
+            <PasswordInput id="password" name="password" autoComplete="current-password"
+              required ref={password} visible={showPassword} onVisibleChange={setShowPassword}
               aria-invalid={passwordInvalid || undefined} aria-describedby={passwordInvalid ? "login-error" : undefined} />
           </div>
           <Button type="submit" variant="primary" className="w-full" loading={loading}>
