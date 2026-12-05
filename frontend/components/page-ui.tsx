@@ -3,10 +3,7 @@ import { FocusHeading } from "./navigation-focus";
 
 export function Brand() {
   return (
-    <div className="brand">
-      <span aria-hidden="true" className="brand-mark"><i /><i /><i /><i /></span>
-      <span>SmartFlow ERP</span>
-    </div>
+    <div className="brand">SmartFlow ERP</div>
   );
 }
 

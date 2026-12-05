@@ -1,0 +1,51 @@
+import { clsx, type ClassValue } from "clsx";
+import { extendTailwindMerge } from "tailwind-merge";
+
+// app/globals.css의 @theme와 @utility가 만드는 토큰 클래스의 이름이다.
+// tests/design-tokens.test.mjs가 이 목록이 app/tokens.css, app/globals.css와 같은지 확인한다.
+export const tokenNames = {
+  color: [
+    "canvas", "surface-1", "surface-2", "surface-3", "scrim",
+    "hairline", "panel", "control", "control-hover",
+    "strong", "default", "muted", "subtle", "disabled", "on-accent", "link", "link-hover",
+    "accent", "accent-hover", "accent-active",
+    "success-text", "success-bg", "success-border",
+    "info-text", "info-bg", "info-border",
+    "warning-text", "warning-bg", "warning-border",
+    "danger-text", "danger-bg", "danger-border",
+    "danger-solid", "danger-solid-hover", "danger-solid-active",
+  ],
+  text: [
+    "page-title", "section-title", "panel-title", "body", "body-strong", "label", "caption", "button",
+    "num", "num-key", "num-lg", "mono", "mono-sm",
+  ],
+  radius: ["xs", "sm", "md", "lg"],
+  shadow: ["popover", "overlay"],
+  ease: ["enter", "move"],
+  layer: ["sticky", "nav", "popover", "panel", "dialog", "toast"],
+  duration: ["press", "control", "overlay"],
+  motion: ["scrim", "dialog", "drawer-left", "drawer-right", "sheet", "popover"],
+} as const;
+
+// tailwind-merge는 모르는 text-* 클래스를 글자 색으로 본다. 글자 크기 이름을 등록하지 않으면
+// cn("text-strong", "text-num-key")에서 색이 지워져 판매 가능 수량의 강조가 사라진다.
+const merge = extendTailwindMerge<"motion">({
+  extend: {
+    theme: {
+      color: [...tokenNames.color],
+      text: [...tokenNames.text],
+      radius: [...tokenNames.radius],
+      shadow: [...tokenNames.shadow],
+      ease: [...tokenNames.ease],
+    },
+    classGroups: {
+      z: [{ z: [...tokenNames.layer] }],
+      duration: [{ duration: [...tokenNames.duration] }],
+      motion: [{ motion: [...tokenNames.motion] }],
+    },
+  },
+});
+
+export function cn(...inputs: ClassValue[]) {
+  return merge(clsx(inputs));
+}

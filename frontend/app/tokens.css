@@ -1,0 +1,170 @@
+/* SmartFlow ERP — design tokens (dark, default theme)
+ * This file is the source of truth for token values (Design/DESIGN.md).
+ * Layer 1 primitive: raw values. Never reference from components.
+ * Layer 2 semantic: what components use. A future light theme re-points
+ *   these under [data-theme="light"] without touching components.
+ * Components do not read these variables directly. globals.css exposes the
+ *   semantic layer as Tailwind utilities (@theme inline), and
+ *   tests/design-tokens.test.mjs checks that the two files stay in sync.
+ * Fonts: load with next/font/local and expose --font-pretendard and
+ *   --font-jetbrains-mono on <html>; the stacks below fall back safely. */
+
+/* ---------- 1. primitive ---------- */
+:root {
+  --gray-950: #0b0c0e;
+  --gray-925: #111214;
+  --gray-900: #17181b;
+  --gray-875: #1d1e22;
+  --gray-850: #26282d;
+  --gray-800: #34363c;
+  --gray-600: #62666d;
+  --gray-550: #6b707a;
+  --gray-500: #80858f;
+  --gray-450: #8d929b;
+  --gray-400: #a3a8b1;
+  --gray-200: #d6d9de;
+  --gray-100: #eceef1;
+  --white: #ffffff;
+  --black-a60: rgba(0, 0, 0, 0.6);
+  --lavender-200: #b4b9f6;
+  --lavender-300: #8f97f0;
+  --lavender-500: #5e6ad2;
+  --lavender-600: #4f5bc4;
+  --lavender-700: #4652b3;
+  --green-400: #5ccb7d;
+  --green-700: #2f8048;
+  --green-950: #0e2316;
+  --cyan-400: #5bc0de;
+  --cyan-700: #2a7a94;
+  --cyan-950: #0b1f27;
+  --amber-400: #e8b84f;
+  --amber-700: #94712a;
+  --amber-950: #271e0c;
+  --red-400: #f3857d;
+  --red-500: #b0473f;
+  --red-600: #c2413a;
+  --red-700: #ad3831;
+  --red-800: #9a2f29;
+  --red-950: #2a1312;
+}
+
+/* ---------- 2. semantic (dark) ---------- */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: var(--gray-950);
+  --bg-surface-1: var(--gray-925);
+  --bg-surface-2: var(--gray-900);
+  --bg-surface-3: var(--gray-875);
+  --bg-scrim: var(--black-a60);
+  --border-hairline: var(--gray-850);
+  --border-panel: var(--gray-800);
+  --border-control: var(--gray-550);
+  --border-control-hover: var(--gray-500);
+  --text-strong: var(--gray-100);
+  --text-default: var(--gray-200);
+  --text-muted: var(--gray-400);
+  --text-subtle: var(--gray-450);
+  --text-disabled: var(--gray-600);
+  --text-on-accent: var(--white);
+  --text-link: var(--lavender-300);
+  --text-link-hover: var(--lavender-200);
+  --accent: var(--lavender-500);
+  --accent-hover: var(--lavender-600);
+  --accent-active: var(--lavender-700);
+  --focus-ring: var(--lavender-300);
+  --success-text: var(--green-400);
+  --success-bg: var(--green-950);
+  --success-border: var(--green-700);
+  --info-text: var(--cyan-400);
+  --info-bg: var(--cyan-950);
+  --info-border: var(--cyan-700);
+  --warning-text: var(--amber-400);
+  --warning-bg: var(--amber-950);
+  --warning-border: var(--amber-700);
+  --danger-text: var(--red-400);
+  --danger-bg: var(--red-950);
+  --danger-border: var(--red-500);
+  --danger-solid: var(--red-600);
+  --danger-solid-hover: var(--red-700);
+  --danger-solid-active: var(--red-800);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-overlay: 0 16px 48px rgba(0, 0, 0, 0.55);
+}
+
+/* ---------- 3. scale (theme-independent) ---------- */
+:root {
+  /* spacing (4px base) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  /* radius */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+  /* border */
+  --border-1: 1px;
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  /* z-index */
+  --z-sticky: 10;
+  --z-nav: 20;
+  --z-popover: 30;
+  --z-panel: 40;
+  --z-dialog: 60;
+  --z-toast: 70;
+  /* motion: duration */
+  --dur-press: 120ms;
+  --dur-control: 200ms;
+  --dur-overlay: 300ms;
+  /* motion: easing */
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-move: cubic-bezier(0.65, 0, 0.35, 1);
+  /* layout */
+  --nav-width: 240px;
+  --rail-width: 64px;
+  --mobile-width: 390px;
+  --touch-target: 44px;
+  --control-height: 36px;
+  --panel-width: 440px;
+  --panel-width-narrow: 360px;
+  --pin-name-width: 200px;
+  --bp-dock: 1280px;
+  --bp-narrow: 1024px;
+  --dialog-width: 480px;
+  --content-max: 1440px;
+  /* table density */
+  --row-default: 44px;
+  --row-compact: 36px;
+  --cell-x: 12px;
+  /* type: families */
+  --font-sans: var(--font-pretendard, "Pretendard Variable"), Pretendard, system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --font-mono: var(--font-jetbrains-mono, "JetBrains Mono"), ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* type: styles (size / line-height / weight). letter-spacing is always 0. */
+  --fs-page-title: 24px; --lh-page-title: 32px; --fw-page-title: 600;
+  --fs-section-title: 18px; --lh-section-title: 26px; --fw-section-title: 600;
+  --fs-panel-title: 16px; --lh-panel-title: 24px; --fw-panel-title: 600;
+  --fs-body: 14px; --lh-body: 22px; --fw-body: 400;
+  --fs-body-strong: 14px; --lh-body-strong: 22px; --fw-body-strong: 600;
+  --fs-label: 13px; --lh-label: 18px; --fw-label: 500;
+  --fs-caption: 12px; --lh-caption: 18px; --fw-caption: 400;
+  --fs-button: 14px; --lh-button: 20px; --fw-button: 500;
+  --fs-num: 14px; --lh-num: 20px; --fw-num: 400;
+  --fs-num-key: 15px; --lh-num-key: 20px; --fw-num-key: 600;
+  --fs-num-lg: 20px; --lh-num-lg: 28px; --fw-num-lg: 600;
+  --fs-mono: 13px; --lh-mono: 20px; --fw-mono: 400;
+  --fs-mono-sm: 12px; --lh-mono-sm: 16px; --fw-mono-sm: 400;
+}
+
+/* ---------- 4. reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-press: 0ms; --dur-control: 0ms; --dur-overlay: 0ms; }
+}
