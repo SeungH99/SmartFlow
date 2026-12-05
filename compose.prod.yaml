@@ -1,11 +1,16 @@
 # 운영 오버라이드. compose.yaml 위에 겹쳐서 쓴다.
 #   docker compose -f compose.yaml -f compose.prod.yaml up --build --detach --wait
-# backend와 migrate를 prod 타깃 이미지(gunicorn, root 아닌 사용자)로 바꾼다.
-# HTTPS, 인증서, 백업은 이 파일에 아직 없다.
+# - backend와 migrate를 prod 타깃 이미지(gunicorn, root 아닌 사용자)로 바꾼다.
+# - gateway가 80과 443을 열고 HTTPS로 응답한다. 인증서는 SMARTFLOW_STATE_DIR 아래에 있어야 한다.
+#   로컬과 CI는 deploy/dev-cert.sh로 자체 서명 인증서를 만들고, EC2는 deploy/issue-cert.sh로
+#   Let's Encrypt 인증서를 받는다.
+# - certbot이 12시간마다 인증서 갱신을 시도한다.
+# EC2에서는 SMARTFLOW_IMAGE_PREFIX와 SMARTFLOW_TAG로 GHCR 이미지를 가리킨다(deploy/README.md).
+# DB 백업은 이 파일에 아직 없다.
 
 services:
   migrate:
-    image: &django-prod-image ${COMPOSE_PROJECT_NAME:-smartflow-erp}-backend:prod
+    image: &django-prod-image ${SMARTFLOW_IMAGE_PREFIX:-smartflow-erp}-backend:${SMARTFLOW_TAG:-prod}
 
   backend:
     build:
@@ -16,3 +21,46 @@ services:
     environment:
       # gunicorn 워커 수. 성능을 측정하기 전의 임시값이다.
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      DJANGO_HSTS_SECONDS: ${DJANGO_HSTS_SECONDS:-0}
+
+  frontend:
+    image: ${SMARTFLOW_IMAGE_PREFIX:-smartflow-erp}-frontend:${SMARTFLOW_TAG:-prod}
+
+  gateway:
+    environment:
+      SMARTFLOW_HOST: ${SMARTFLOW_HOST:?Set SMARTFLOW_HOST to the public host name}
+      SMARTFLOW_HSTS_SECONDS: ${DJANGO_HSTS_SECONDS:-0}
+      NGINX_ENVSUBST_FILTER: ^SMARTFLOW_
+    # !override: compose.yaml의 값에 더하지 않고 바꾼다. 로컬용 127.0.0.1:3000과 default.conf를 뺀다.
+    ports: !override
+      - "${SMARTFLOW_HTTP_PORT:-80}:80"
+      - "${SMARTFLOW_HTTPS_PORT:-443}:443"
+    volumes: !override
+      - ./deploy/nginx/prod.conf.template:/etc/nginx/templates/prod.conf.template:ro
+      # 갱신된 인증서를 읽도록 12시간마다 설정을 다시 읽는다. 이미지의 시작 스크립트가 실행한다.
+      - ./deploy/nginx/40-reload-certificates.sh:/docker-entrypoint.d/40-reload-certificates.sh:ro
+      - ${SMARTFLOW_STATE_DIR:-./deploy/.state}/letsencrypt:/etc/letsencrypt:ro
+      - ${SMARTFLOW_STATE_DIR:-./deploy/.state}/acme:/var/www/certbot:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1:8081/healthz &&
+          wget -q -O /dev/null http://127.0.0.1:8081/api/v1/health/ready/
+
+  certbot:
+    image: certbot/certbot:v5.10.0
+    restart: unless-stopped
+    # 갱신 대상이 없으면(자체 서명 인증서) 아무 일도 하지 않는다. 종료 신호를 바로 받도록 sleep을 기다린다.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        trap exit TERM;
+        while :; do
+        certbot renew --webroot --webroot-path /var/www/certbot --quiet;
+        sleep 12h & wait $$!;
+        done
+    volumes:
+      - ${SMARTFLOW_STATE_DIR:-./deploy/.state}/letsencrypt:/etc/letsencrypt
+      - ${SMARTFLOW_STATE_DIR:-./deploy/.state}/acme:/var/www/certbot

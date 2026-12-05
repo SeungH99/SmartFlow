@@ -32,6 +32,7 @@ MIDDLEWARE = [
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 AUTH_USER_MODEL = "organizations.User"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -58,6 +59,16 @@ CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 CSRF_FAILURE_VIEW = "config.problems.csrf_failure"
+
+# HSTS는 운영에서만 켠다(EC2 .env의 DJANGO_HSTS_SECONDS). 처음에는 짧게 두고 HTTPS가 안정되면 늘린다.
+SECURE_HSTS_SECONDS = int(os.getenv("DJANGO_HSTS_SECONDS") or "0")
+SECURE_HSTS_INCLUDE_SUBDOMAINS = SECURE_HSTS_SECONDS > 0
+# HTTP→HTTPS 리다이렉트는 Nginx가 한다(deploy/nginx/prod.conf.template). Django까지 오는 요청은
+# 이미 HTTPS이므로 Django가 다시 리다이렉트하지 않는다. 그래서 W008 경고를 끈다.
+# W021(HSTS preload)도 끈다. preload 목록에 오르면 되돌리기 어렵고 도메인의 모든 하위 도메인에
+# HTTPS가 강제된다. 개인 도메인을 쓰는 데모라 preload를 약속하지 않는다.
+SECURE_SSL_REDIRECT = False
+SILENCED_SYSTEM_CHECKS = ["security.W008", "security.W021"]
 
 # Django의 기본 설정은 DEBUG=False일 때 오류를 관리자 메일로만 보낸다. 이 프로젝트는 메일을
 # 보내지 않으므로 오류를 stderr로 보내 컨테이너 로그에 스택 추적을 남긴다. DEBUG=True일 때는

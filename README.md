@@ -111,7 +111,7 @@ npm run build
 
 현재 로컬 작업공간의 설계 문서를 참고할 수 있습니다. [시스템 아키텍처](<Docs/시스템 아키텍처.md>) · [API 명세서](<Docs/API 명세서.md>)
 
-## 운영 이미지
+## 운영 구성
 
 `backend/Dockerfile`에는 타깃이 두 개 있습니다.
 
@@ -120,15 +120,24 @@ npm run build
 | `dev` | 로컬 실행과 테스트 | Django 개발 서버, 개발 의존성 포함 |
 | `prod` | 운영 | gunicorn, root가 아닌 사용자, pytest와 테스트 코드 없음 |
 
-`compose.yaml`은 `dev`를 씁니다. 타깃을 지정하지 않고 `docker build backend`를 실행하면 마지막 스테이지인 `prod`가 만들어집니다. 운영 구성은 `compose.prod.yaml`을 겹쳐서 올리고, 확인 스크립트를 컨테이너 안에서 실행합니다.
+`compose.yaml`은 `dev`를 씁니다. 타깃을 지정하지 않고 `docker build backend`를 실행하면 마지막 스테이지인 `prod`가 만들어집니다. 운영 구성은 `compose.prod.yaml`을 겹쳐서 올립니다. 게이트웨이가 HTTPS로 응답하므로 호스트 이름과 인증서가 필요합니다. 로컬에서는 가상 호스트 이름 `smartflow.test`와 자체 서명 인증서로 올리고, 확인 스크립트 두 개를 실행합니다. 아래 명령은 Git Bash 기준입니다.
 
 ```sh
-docker compose -f compose.yaml -f compose.prod.yaml up --build --detach --wait --wait-timeout 120
-docker compose -f compose.yaml -f compose.prod.yaml exec -T backend python - < deploy/check_prod_image.py
+export COMPOSE_FILE="compose.yaml;compose.prod.yaml"   # Linux와 macOS는 ; 대신 :
+export SMARTFLOW_HOST=smartflow.test SMARTFLOW_HTTP_PORT=8080 SMARTFLOW_HTTPS_PORT=8443
+export DJANGO_ALLOWED_HOSTS=smartflow.test,127.0.0.1 DJANGO_SECURE_COOKIES=1 DJANGO_HSTS_SECONDS=300
+
+deploy/dev-cert.sh smartflow.test
+docker compose up --build --detach --wait --wait-timeout 180
+docker compose exec -T backend python - < deploy/check_prod_image.py
+
+SMOKE_HTTP_CONNECT=127.0.0.1:8080 SMOKE_HTTPS_CONNECT=127.0.0.1:8443 \
+SMOKE_CACERT=deploy/.state/letsencrypt/live/smartflow.test/fullchain.pem \
+deploy/smoke.sh smartflow.test
 ```
 
-PowerShell은 `<` 리디렉션을 지원하지 않으므로 두 번째 명령을 `cmd /c "..."`로 감싸서 실행합니다.
+`deploy/smoke.sh`는 HTTP가 HTTPS로 301 리다이렉트되는지, 모르는 Host를 거부하는지, 백엔드가 준비됐는지, 쿠키에 `Secure; HttpOnly; SameSite=Lax`가 붙는지, HTTPS에서 CSRF 검증이 통과하는지 확인합니다. EC2 배포 절차와 되돌리기는 [deploy/README.md](deploy/README.md)에 있습니다.
 
-확인 스크립트는 프로세스가 root가 아닌지, 컨테이너의 첫 프로세스가 gunicorn인지, pytest와 테스트 코드가 없는지 검사합니다. 모두 맞으면 통과 문구를 출력하고 0으로 끝납니다. CI도 운영 구성으로 스택을 올린 뒤 같은 확인 스크립트를 실행합니다.
+확인 스크립트는 프로세스가 root가 아닌지, 컨테이너의 첫 프로세스가 gunicorn인지, pytest와 테스트 코드가 없는지 검사합니다. 모두 맞으면 통과 문구를 출력하고 0으로 끝납니다. CI도 운영 구성으로 스택을 올린 뒤 같은 확인 스크립트 두 개를 실행합니다.
 
-gunicorn 워커 수는 `WEB_CONCURRENCY` 환경 변수로 바꿉니다. `compose.prod.yaml`의 기본값 2는 성능을 측정하기 전의 임시값입니다. 이 변수 없이 이미지만 실행하면 워커는 1개입니다. 이 구성에는 HTTPS와 인증서가 아직 없습니다. 운영 이미지에는 pytest가 없으므로, 테스트를 실행하려면 `docker compose up --build --detach --wait`로 로컬 구성을 다시 올립니다.
+gunicorn 워커 수는 `WEB_CONCURRENCY` 환경 변수로 바꿉니다. `compose.prod.yaml`의 기본값 2는 성능을 측정하기 전의 임시값입니다. 이 변수 없이 이미지만 실행하면 워커는 1개입니다. 운영 이미지에는 pytest가 없으므로, 테스트를 실행하려면 위 환경 변수를 지운 새 셸에서 `docker compose up --build --detach --wait`로 로컬 구성을 다시 올립니다.

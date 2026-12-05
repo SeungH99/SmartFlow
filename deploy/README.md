@@ -1,0 +1,75 @@
+# 배포
+
+EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹쳐 실행합니다. 이미지는 GitHub Actions가 빌드해 GHCR에 올리고, EC2는 인증 없이 받습니다. SSH는 쓰지 않고 AWS Systems Manager(SSM)로 명령을 실행합니다.
+
+호스트 이름, 인스턴스 ID, 역할 ARN은 저장소에 적지 않습니다. GitHub Secrets와 EC2의 `.env`에만 둡니다.
+
+## 구성 요소
+
+| 파일 | 역할 |
+| --- | --- |
+| `deploy/aws/skeleton.yaml` | EC2, 보안 그룹, Elastic IP, 인스턴스 역할, GitHub OIDC 배포 역할을 만드는 CloudFormation 템플릿 |
+| `deploy/nginx/prod.conf.template` | 80 → 443 리다이렉트, TLS, 모르는 Host 거부 |
+| `deploy/issue-cert.sh` | EC2에서 첫 Let's Encrypt 인증서 발급 |
+| `deploy/deploy.sh` | 한 커밋 배포: DB 스냅샷 → 이미지 받기 → migrate와 기동 → smoke → `LAST_GOOD` 기록, 실패하면 되돌리기 |
+| `deploy/smoke.sh` | 배포된 스택을 바깥에서 확인 |
+| `deploy/dev-cert.sh` | 로컬과 CI용 자체 서명 인증서 |
+| `deploy/tests/test_deploy.sh` | `deploy.sh`의 순서와 되돌리기 테스트(가짜 docker와 git 사용) |
+| `.github/workflows/deploy.yml` | 이미지 빌드, 비밀값 검사, GHCR push, SSM으로 `deploy.sh` 실행 |
+
+## 처음 한 번 하는 준비
+
+1. `deploy/aws/skeleton.yaml`로 CloudFormation 스택을 만듭니다. 출력에서 인스턴스 ID, Elastic IP, 배포 역할 ARN을 확인합니다.
+2. 도메인 등록업체에서 배포할 호스트 이름의 A 레코드를 Elastic IP로 설정합니다.
+3. SSM Session Manager로 인스턴스에 들어가 `/opt/smartflow/app/.env`를 만듭니다(아래 표). 파일 권한은 `chmod 600`으로 둡니다.
+4. 같은 세션에서 인증서를 받습니다. DNS가 Elastic IP를 가리킨 뒤에 실행해야 합니다.
+
+   ```sh
+   cd /opt/smartflow/app
+   SMARTFLOW_STATE_DIR=/opt/smartflow/state deploy/issue-cert.sh <호스트 이름>
+   ```
+
+5. GitHub 저장소 Secrets에 `AWS_DEPLOY_ROLE_ARN`, `DEPLOY_INSTANCE_ID`, `DEPLOY_HOST`를 넣습니다.
+6. GitHub Actions에서 Deploy 워크플로를 `main`으로 수동 실행합니다. 첫 push 뒤 GHCR 패키지 두 개(`smartflow-backend`, `smartflow-frontend`)를 패키지 설정에서 공개로 바꿉니다. 공개 전환은 되돌릴 수 없습니다. 공개로 바꾸기 전의 첫 배포는 이미지를 받지 못해 실패하므로, 바꾼 뒤 워크플로를 다시 실행합니다.
+
+### EC2의 `.env`
+
+| 변수 | 값 |
+| --- | --- |
+| `COMPOSE_FILE` | `compose.yaml:compose.prod.yaml` |
+| `SMARTFLOW_HOST` | 배포할 호스트 이름 |
+| `SMARTFLOW_STATE_DIR` | `/opt/smartflow/state` |
+| `SMARTFLOW_IMAGE_PREFIX` | `ghcr.io/<소문자 소유자>/smartflow` |
+| `POSTGRES_PASSWORD` | 새로 만든 무작위 값 |
+| `DJANGO_SECRET_KEY` | 새로 만든 무작위 값(50자 이상) |
+| `DJANGO_ALLOWED_HOSTS` | `<호스트 이름>,127.0.0.1` (`127.0.0.1`은 컨테이너 안의 상태 검사용) |
+| `DJANGO_SECURE_COOKIES` | `1` |
+| `DJANGO_HSTS_SECONDS` | 처음에는 `300`. HTTPS가 안정된 뒤 늘립니다 |
+| `DJANGO_DEBUG` | `0` |
+
+`.env.example`의 값은 로컬 가상 데이터용이므로 운영에 쓰지 않습니다.
+
+## 배포와 되돌리기
+
+Deploy 워크플로는 `main`에서만 AWS 역할을 맡을 수 있습니다. 워크플로가 SSM으로 아래 명령을 실행합니다.
+
+```sh
+cd /opt/smartflow/app && git fetch --quiet origin && git checkout --quiet --detach <SHA> && deploy/deploy.sh <SHA>
+```
+
+- smoke까지 통과하면 `/opt/smartflow/state/LAST_GOOD`에 커밋 SHA를 적습니다.
+- 이미지 받기, 기동, smoke 중 하나라도 실패하면 `LAST_GOOD` 커밋의 코드와 이미지로 다시 올리고 실패로 끝납니다.
+- DB는 되돌리지 않습니다. 그래서 마이그레이션은 직전 배포의 코드와 호환돼야 합니다. 컬럼 삭제, 이름 변경, NOT NULL 추가는 두 번의 배포로 나눕니다.
+- 배포 전 DB 스냅샷은 `/opt/smartflow/state/snapshots/`에 최근 5개가 남습니다. 스냅샷으로 복원하는 것은 수동 최후 수단입니다.
+
+직접 되돌릴 때는 SSM 세션에서 `deploy/deploy.sh <되돌릴 SHA>`를 실행합니다.
+
+## 인증서 갱신
+
+`certbot` 서비스가 12시간마다 갱신을 시도하고, 게이트웨이가 12시간마다 설정을 다시 읽습니다. 갱신 확인 요청(`/.well-known/acme-challenge/`)만 80 포트에서 평문으로 받습니다.
+
+## 알려진 한계
+
+- DB 스냅샷은 인스턴스 디스크에만 있습니다. S3 백업은 아직 없습니다.
+- smoke는 로그인에 성공한 뒤의 세션 쿠키를 확인하지 않습니다. 같은 설정을 쓰는 CSRF 쿠키의 속성과, 없는 계정의 로그인 거부만 확인합니다.
+- CloudFormation 스택을 지우면 인스턴스 디스크의 DB 데이터도 사라집니다.
