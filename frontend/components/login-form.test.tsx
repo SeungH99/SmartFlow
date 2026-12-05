@@ -96,7 +96,25 @@ test("인증에 실패하면 비밀번호를 지우고 다시 가린다", async 
   expect(account().value).toBe("admin");
 });
 
-test("연결에 실패하면 입력한 비밀번호와 보기 상태를 그대로 둔다", async () => {
+test("제출하면 보이던 비밀번호를 다시 가린다", async () => {
+  const user = userEvent.setup();
+  const request = pending<string>();
+  auth.login.mockReturnValue(request.promise);
+  render(<LoginForm />);
+  await fill(user);
+  await user.click(toggle());
+  expect(password().getAttribute("type")).toBe("text");
+
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  // 응답을 기다리는 동안과 그 뒤에 비밀번호가 평문으로 남지 않게 한다.
+  expect(password().getAttribute("type")).toBe("password");
+  expect(toggle().getAttribute("aria-pressed")).toBe("false");
+
+  request.resolve("network");
+  await screen.findByText("연결 상태를 확인한 후 다시 시도하세요.");
+});
+
+test("연결에 실패하면 입력한 비밀번호는 남기고 가린 채로 둔다", async () => {
   const user = userEvent.setup();
   auth.login.mockResolvedValue("network");
   render(<LoginForm />);
@@ -107,7 +125,7 @@ test("연결에 실패하면 입력한 비밀번호와 보기 상태를 그대�
   await screen.findByText("연결 상태를 확인한 후 다시 시도하세요.");
 
   expect(password().value).toBe("secret");
-  expect(password().getAttribute("type")).toBe("text");
+  expect(password().getAttribute("type")).toBe("password");
 });
 
 test("로그인 뒤 세션이 없어 폼으로 돌아오면 비밀번호는 가려져 있다", async () => {

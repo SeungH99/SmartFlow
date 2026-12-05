@@ -26,6 +26,7 @@ export function LoginForm() {
   const username = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
+  // 요청 중에도 입력은 잠그지 않는다. 같은 동작만 막으면 되므로 버튼만 막는다(DESIGN Decisions 35, 2026-12-06 사용자 결정).
   const loading = phase === "login" || phase === "session";
 
   useEffect(() => {
@@ -34,7 +35,7 @@ export function LoginForm() {
     else if (error) feedback.current?.focus();
   }, [error]);
 
-  // 비밀번호를 지울 때는 보기 상태도 함께 되돌린다. 다음에 치는 비밀번호가 그대로 드러나지 않게 한다.
+  // 비밀번호를 지울 때는 보기 상태도 함께 되돌린다(DESIGN Decisions 34). 요청 중에 다시 켰더라도 다음에 치는 비밀번호가 드러나지 않는다.
   function clearPassword() {
     if (password.current) password.current.value = "";
     setShowPassword(false);
@@ -72,6 +73,8 @@ export function LoginForm() {
 
     busy.current = true;
     setError(null);
+    // 보이게 해 둔 비밀번호가 응답을 기다리는 동안과 연결 실패 뒤에 평문으로 남지 않게 한다.
+    setShowPassword(false);
     setPhase("login");
     const result = await login(account, secret);
     if (result === "ok") {

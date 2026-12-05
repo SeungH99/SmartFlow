@@ -113,3 +113,26 @@ test("visible을 준 동안에는 스스로 바꾸지 않고 바뀔 값만 알�
   expect(change).toHaveBeenCalledWith(true);
   expect(screen.getByLabelText("비밀번호").getAttribute("type")).toBe("password");
 });
+
+test("보이는 동안에도 맞춤법 검사, 자동 대문자, 자동 교정을 끈다", async () => {
+  const user = userEvent.setup();
+  render(<PasswordInput aria-label="비밀번호" />);
+  const input = screen.getByLabelText("비밀번호");
+
+  await user.click(screen.getByRole("button", { name: "비밀번호 보기" }));
+  // type="text"가 되면 브라우저와 확장이 일반 글처럼 다룬다. 첫 글자를 대문자로 바꾸거나 맞춤법 서버로 보내지 않게 한다.
+  expect(input.getAttribute("type")).toBe("text");
+  expect(input.getAttribute("spellcheck")).toBe("false");
+  expect(input.getAttribute("autocapitalize")).toBe("none");
+  expect(input.getAttribute("autocorrect")).toBe("off");
+});
+
+test("입력이 disabled면 토글도 눌리지 않는다", async () => {
+  const user = userEvent.setup();
+  render(<PasswordInput aria-label="비밀번호" disabled defaultValue="secret" />);
+  const toggle = screen.getByRole("button", { name: "비밀번호 보기" }) as HTMLButtonElement;
+  expect(toggle.disabled).toBe(true);
+
+  await user.click(toggle);
+  expect(screen.getByLabelText("비밀번호").getAttribute("type")).toBe("password");
+});
