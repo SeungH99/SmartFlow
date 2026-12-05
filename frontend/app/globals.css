@@ -6,7 +6,7 @@
 
 /* 토큰 값의 정본은 tokens.css다. 여기서는 semantic 토큰만 Tailwind 유틸리티로 노출한다.
    클래스 이름은 역할 접두를 뗀 토큰 이름이다: text-strong, bg-surface-1, border-control, text-page-title.
-   Tailwind 기본 색·글자 크기·모서리·그림자·서체·easing·애니메이션은 끈다.
+   Tailwind 기본 색·글자 크기·모서리·그림자·서체·easing·애니메이션·자간은 끈다.
    inline이라 유틸리티가 tokens.css의 변수를 직접 읽는다. 라이트 테마를 더할 때는 tokens.css의
    semantic 값만 다시 가리키면 된다.
    이 목록을 고치면 lib/utils.ts의 tokenNames도 고친다(tests/design-tokens.test.mjs가 확인한다). */
@@ -15,9 +15,14 @@
   --text-*: initial;
   --radius-*: initial;
   --shadow-*: initial;
+  --inset-shadow-*: initial;
+  --drop-shadow-*: initial;
+  --text-shadow-*: initial;
   --font-*: initial;
   --ease-*: initial;
   --animate-*: initial;
+  /* 자간은 항상 0이다. */
+  --tracking-*: initial;
 
   /* 간격은 4px 단위다. p-4는 16px이다. */
   --spacing: var(--space-1);
@@ -124,6 +129,12 @@
   --ease-enter: var(--ease-enter);
   --ease-move: var(--ease-move);
 
+  /* 반복 애니메이션은 두 가지뿐이다. 스피너는 한 바퀴 800ms linear, 스켈레톤 맥박은 1600ms 주기다.
+     keyframes(spin, pulse)는 Tailwind의 것을 쓴다. reduced-motion에서 돌지 않도록 컴포넌트는
+     motion-safe:animate-spin, motion-safe:animate-pulse로만 쓴다. */
+  --animate-spin: spin 800ms linear infinite;
+  --animate-pulse: pulse 1600ms var(--ease-move) infinite;
+
   /* transition-colors 같은 유틸리티의 기본 시간. reduced-motion에서 0ms가 된다. */
   --default-transition-duration: var(--dur-press);
   --default-transition-timing-function: var(--ease-enter);
@@ -168,23 +179,45 @@
   z-index: var(--z-toast);
 }
 
-/* transition 시간도 토큰 이름으로 쓴다. duration-200 같은 숫자는 reduced-motion을 따르지 않는다. */
+/* transition 시간도 토큰 이름으로 쓴다. duration-200 같은 숫자는 reduced-motion을 따르지 않는다.
+   Tailwind의 transition-* 유틸리티는 --tw-duration을 읽는다. 이 변수를 함께 정하지 않으면 변형 뒤에 붙은
+   transition 유틸리티(hover:transition-opacity 등)가 시간을 기본값으로 되돌린다.
+   등록하지 않은 변수는 자식에게 상속되므로 상속을 끈다. */
+@property --tw-duration {
+  syntax: "*";
+  inherits: false;
+}
+
 @utility duration-press {
+  --tw-duration: var(--dur-press);
   transition-duration: var(--dur-press);
 }
 
 @utility duration-control {
+  --tw-duration: var(--dur-control);
   transition-duration: var(--dur-control);
 }
 
 @utility duration-overlay {
+  --tw-duration: var(--dur-overlay);
   transition-duration: var(--dur-overlay);
 }
 
 /* 진입·퇴장 모션. Radix는 data-state를 바꾼 뒤 animationend를 기다려 요소를 내린다. transition으로
    만들면 퇴장이 잘리므로 keyframes로 만든다. 투명도와 이동만 쓰고 크기는 바꾸지 않는다.
    시간이 토큰이라 prefers-reduced-motion에서는 0ms로 끝난다.
-   --motion-x, --motion-y는 시작(퇴장은 끝) 위치다. */
+   --motion-x, --motion-y는 시작(퇴장은 끝) 위치다. 상속을 끈다. 켜 두면 서랍 안의 popover가 서랍의
+   위치 값(100%)을 물려받아 자기 폭만큼 옆에서 들어온다. */
+@property --motion-x {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --motion-y {
+  syntax: "*";
+  inherits: false;
+}
+
 @keyframes motion-enter {
   from {
     opacity: 0;
@@ -474,12 +507,12 @@
     color: var(--text-on-accent);
   }
 
-  .button.primary:hover {
+  .button.primary:hover:not(:disabled) {
     background: var(--accent-hover);
     color: var(--text-on-accent);
   }
 
-  .button.primary:active {
+  .button.primary:active:not(:disabled) {
     background: var(--accent-active);
   }
 
@@ -489,16 +522,17 @@
     color: var(--text-default);
   }
 
-  .button.secondary:hover {
+  .button.secondary:hover:not(:disabled) {
     border-color: var(--border-control-hover);
     background: var(--bg-surface-3);
     color: var(--text-default);
   }
 
-  .button.secondary:active {
+  .button.secondary:active:not(:disabled) {
     background: var(--bg-surface-1);
   }
 
+  /* disabled 버튼에도 :hover는 맞는다. 위의 hover·active 규칙은 :not(:disabled)로 이 상태를 뺀다. */
   .button:disabled {
     border-color: var(--border-hairline);
     background: var(--bg-surface-1);
