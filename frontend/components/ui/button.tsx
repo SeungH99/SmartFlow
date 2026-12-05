@@ -53,11 +53,13 @@ function block(event: MouseEvent) {
 }
 
 // primary는 화면당 하나, danger는 입력 폐기에만 쓴다. 그래서 기본값은 secondary다.
-function Button({ className, variant, size, asChild = false, loading = false, loadingLabel, onClick, children, ...props }: ButtonProps) {
+// type을 주지 않으면 button이다. 기본 변형이 보조 동작이라, 폼 안에서 제출 버튼이 되지 않게 한다.
+function Button({ className, variant, size, type, asChild = false, loading = false, loadingLabel, onClick, children, ...props }: ButtonProps) {
   const Comp = asChild ? Slot.Root : "button";
   return (
     <Comp
       data-slot="button"
+      type={asChild ? type : (type ?? "button")}
       aria-busy={loading || undefined}
       aria-disabled={loading || undefined}
       onClick={loading ? block : onClick}

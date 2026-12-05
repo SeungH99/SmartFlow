@@ -64,3 +64,11 @@ test("입력 버리기는 danger 버튼이고 누르면 동작을 실행한 뒤 
   expect(onDiscard).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alertdialog")).toBeNull();
 });
+
+test("열자마자 Shift+Tab을 누르면 마지막 버튼으로 간다", async () => {
+  const user = userEvent.setup();
+  render(<DiscardDialog onDiscard={() => {}} />);
+  await user.click(trigger());
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "입력 버리고 전환" }));
+});

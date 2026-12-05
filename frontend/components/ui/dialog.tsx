@@ -1,6 +1,6 @@
 "use client";
 
-import type { ComponentProps } from "react";
+import type { ComponentProps, KeyboardEvent } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 
@@ -12,13 +12,37 @@ const contentClass =
 const titleClass = "text-panel-title text-strong";
 const descriptionClass = "text-body text-muted";
 
-// DESIGN Dialog 포커스: 열리면 제목으로 간다. 제목이 없으면 Radix의 기본 동작(첫 포커스 가능 요소)에 맡긴다.
+const tabbable = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+// DESIGN Dialog 포커스: 열리면 제목으로 간다. 제목이 없으면 Radix의 기본 동작에 맡긴다(링크가 아닌 첫 포커스 가능 요소).
 function focusTitle(event: Event) {
   const content = event.currentTarget ?? event.target;
   const title = content instanceof HTMLElement ? content.querySelector<HTMLElement>("[data-slot$='-title']") : null;
   if (!title) return;
   event.preventDefault();
   title.focus();
+}
+
+// 열릴 때 링크를 포함한 첫 포커스 가능 요소로 보낸다. Radix의 기본 동작은 링크를 건너뛰어서,
+// 링크가 앞에 오는 내비게이션 서랍에서는 첫 버튼(로그아웃)에 포커스가 놓인다.
+function focusFirst(event: Event) {
+  const content = event.currentTarget ?? event.target;
+  const first = content instanceof HTMLElement ? content.querySelector<HTMLElement>(tabbable) : null;
+  if (!first) return;
+  event.preventDefault();
+  first.focus();
+}
+
+// DESIGN: 포커스는 안에서 순환한다. 열린 직후 포커스는 제목(tabindex="-1")에 있고, Radix는 첫 요소에서만
+// 뒤로 순환시킨다. 제목에서 Shift+Tab을 누르면 마지막 요소로 보낸다.
+function wrapFromTitle(event: KeyboardEvent<HTMLElement>) {
+  if (event.key !== "Tab" || !event.shiftKey || event.defaultPrevented) return;
+  if (!(event.target instanceof HTMLElement) || !event.target.matches("[data-slot$='-title']")) return;
+  const items = event.currentTarget.querySelectorAll<HTMLElement>(tabbable);
+  const last = items[items.length - 1];
+  if (!last) return;
+  event.preventDefault();
+  last.focus();
 }
 
 function Dialog(props: ComponentProps<typeof DialogPrimitive.Root>) {
@@ -34,11 +58,12 @@ function DialogClose(props: ComponentProps<typeof DialogPrimitive.Close>) {
 }
 
 type DialogContentProps = ComponentProps<typeof DialogPrimitive.Content> & {
-  // false면 바깥(scrim)을 눌러도 닫히지 않는다. 출고 확인이 이렇게 쓴다. Esc와 취소 버튼은 그대로 닫는다.
+  // 기본은 바깥(scrim)을 눌러도 닫히지 않는다(DESIGN: 출고 확인). Esc와 취소 버튼은 그대로 닫는다.
+  // 잘못 닫혀도 잃을 것이 없는 대화상자만 true로 켠다.
   dismissOnOutside?: boolean;
 };
 
-function DialogContent({ className, dismissOnOutside = true, onOpenAutoFocus, onInteractOutside, ...props }: DialogContentProps) {
+function DialogContent({ className, dismissOnOutside = false, onOpenAutoFocus, onInteractOutside, onKeyDown, ...props }: DialogContentProps) {
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay data-slot="dialog-overlay" className={overlayClass} />
@@ -51,6 +76,10 @@ function DialogContent({ className, dismissOnOutside = true, onOpenAutoFocus, on
         onInteractOutside={(event) => {
           onInteractOutside?.(event);
           if (!dismissOnOutside) event.preventDefault();
+        }}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          wrapFromTitle(event);
         }}
         className={cn(contentClass, className)}
         {...props}
@@ -91,7 +120,9 @@ export {
   DialogTrigger,
   contentClass,
   descriptionClass,
+  focusFirst,
   focusTitle,
   overlayClass,
   titleClass,
+  wrapFromTitle,
 };

@@ -98,3 +98,21 @@ test("진행 라벨을 주면 두 라벨을 같은 칸에 겹쳐 버튼 폭이 �
   expect(cells.map((cell) => cell.className.split(/\s+/).includes("invisible"))).toEqual([true, false]);
   expect(cells[1].querySelector("[data-slot='spinner']")).not.toBeNull();
 });
+
+test("type을 주지 않으면 button이라 폼 안에서도 제출하지 않는다", async () => {
+  const user = userEvent.setup();
+  const onSubmit = vi.fn((event: Event) => event.preventDefault());
+  render(
+    <form onSubmit={onSubmit as never}>
+      <Button>행 추가</Button>
+      <Button type="submit" variant="primary">저장</Button>
+      <Button asChild><a href="/orders">목록</a></Button>
+    </form>,
+  );
+  expect(screen.getByRole("button", { name: "행 추가" }).getAttribute("type")).toBe("button");
+  expect(screen.getByRole("link", { name: "목록" }).hasAttribute("type")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "행 추가" }));
+  expect(onSubmit).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "저장" }));
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+});

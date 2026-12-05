@@ -21,10 +21,12 @@ type InlineAlertProps = Omit<ComponentProps<"div">, "title" | "role"> & {
 
 // DESIGN InlineAlert: 틴트 면 + 1px 테두리 + 16px 아이콘. 왼쪽 색 세로줄은 쓰지 않는다. toast가 아니라
 // 다음 행동이 끝날 때까지 남는다. 그래서 범용 Alert를 내보내지 않는다.
-// 오류(danger)는 role="alert"이고 tabindex="-1"이라 제출 실패 때 포커스를 받을 수 있다. 나머지는 role="status"다.
+// 제출 실패를 알리는 danger와 warning은 role="alert"이고 tabindex="-1"이라 포커스를 받을 수 있다.
+// (DESIGN 쓰기 결과: 409 상태 충돌, 503 결과 미확정은 warning이고 포커스를 알림으로 보낸다.)
+// 성공과 안내는 role="status"다.
 function InlineAlert({ tone, title, meta, actions, className, children, ...props }: InlineAlertProps) {
   const { icon, box, ink } = tones[tone];
-  const urgent = tone === "danger";
+  const urgent = tone === "danger" || tone === "warning";
   return (
     <div
       data-slot="inline-alert"

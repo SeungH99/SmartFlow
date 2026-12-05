@@ -4,7 +4,7 @@ import type { ComponentProps } from "react";
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
-import { contentClass, descriptionClass, focusTitle, overlayClass, titleClass } from "./dialog";
+import { contentClass, descriptionClass, focusTitle, overlayClass, titleClass, wrapFromTitle } from "./dialog";
 
 // DESIGN Dialog "입력 폐기 확인": role="alertdialog"다. 바깥을 눌러도 닫히지 않고(Radix 기본), 취소나 Esc로 닫는다.
 // 머리·본문·바닥 영역은 dialog.tsx의 DialogHeader, DialogBody, DialogFooter를 같이 쓴다.
@@ -17,7 +17,7 @@ function AlertDialogTrigger(props: ComponentProps<typeof AlertDialogPrimitive.Tr
 }
 
 // Radix는 열릴 때 취소 버튼으로 포커스를 보낸다. DESIGN은 제목으로 보내라고 정했으므로 바꾼다.
-function AlertDialogContent({ className, onOpenAutoFocus, ...props }: ComponentProps<typeof AlertDialogPrimitive.Content>) {
+function AlertDialogContent({ className, onOpenAutoFocus, onKeyDown, ...props }: ComponentProps<typeof AlertDialogPrimitive.Content>) {
   return (
     <AlertDialogPrimitive.Portal>
       <AlertDialogPrimitive.Overlay data-slot="alert-dialog-overlay" className={overlayClass} />
@@ -26,6 +26,10 @@ function AlertDialogContent({ className, onOpenAutoFocus, ...props }: ComponentP
         onOpenAutoFocus={(event) => {
           onOpenAutoFocus?.(event);
           if (!event.defaultPrevented) focusTitle(event);
+        }}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          wrapFromTitle(event);
         }}
         className={cn(contentClass, className)}
         {...props}

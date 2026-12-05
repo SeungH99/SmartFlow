@@ -15,9 +15,10 @@ function Skeleton({ className, ...props }: ComponentProps<"span">) {
 }
 
 // 막대들을 감싸고, 화면에 보이지 않는 진행 문구를 함께 둔다.
+// aria-busy는 걸지 않는다. busy인 live region은 보조 기술이 읽기를 미루는데, 이 문구는 바로 읽혀야 한다.
 function SkeletonGroup({ label = "목록을 불러오는 중입니다", className, children, ...props }: ComponentProps<"div"> & { label?: string }) {
   return (
-    <div data-slot="skeleton-group" role="status" aria-busy="true" className={className} {...props}>
+    <div data-slot="skeleton-group" role="status" className={className} {...props}>
       <span className="sr-only">{label}</span>
       {children}
     </div>

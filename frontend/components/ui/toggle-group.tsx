@@ -27,7 +27,8 @@ function ToggleGroupItem({ className, ...props }: ComponentProps<typeof ToggleGr
         "min-h-8.5 cursor-pointer border-r border-control bg-transparent px-3 text-label whitespace-nowrap text-muted transition-colors last:border-r-0",
         "focus-visible:focus-ring focus-visible:-outline-offset-3",
         "data-[state=on]:bg-surface-3 data-[state=on]:text-strong data-[state=on]:shadow-[inset_0_-2px_0_currentColor]",
-        "disabled:cursor-not-allowed disabled:text-disabled",
+        // data-* 변형은 disabled: 뒤에 나와서 이긴다. 선택된 비활성 항목은 두 조건을 겹친 변형으로 다시 덮는다.
+        "disabled:cursor-not-allowed disabled:text-disabled disabled:data-[state=on]:text-disabled",
         "pointer-coarse:min-h-10.5 max-md:min-h-10.5",
         className,
       )}

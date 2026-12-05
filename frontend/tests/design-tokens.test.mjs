@@ -398,14 +398,15 @@ test("금지 클래스 검사는 토큰 유틸리티를 막지 않는다", () =>
   for (const source of allowed) assert.deepEqual(findForbidden(`className="${source}"`), [], source);
 });
 
-// Tailwind는 frontend/의 소스 파일을 모두 읽는다(tests/는 globals.css에서 뺐다). 검사도 같은 범위를 본다.
+// Tailwind는 frontend/의 소스 파일을 모두 읽는다(tests/와 컴포넌트 테스트 파일은 globals.css에서 뺐다).
+// 검사도 같은 범위를 본다.
 function sourceFiles(directory) {
   const files = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     if (entry.isDirectory()) {
       if (["node_modules", ".next", "tests"].includes(entry.name)) continue;
       files.push(...sourceFiles(new URL(`${entry.name}/`, directory)));
-    } else if (/\.(?:[cm]?[jt]sx?|mdx?|html)$/.test(entry.name)) {
+    } else if (!entry.name.includes(".test.") && /\.(?:[cm]?[jt]sx?|mdx?|html)$/.test(entry.name)) {
       files.push(new URL(entry.name, directory));
     }
   }
@@ -459,6 +460,20 @@ test("cn은 같은 종류의 토큰 클래스 중 뒤의 것을 남긴다", () =
   assert.equal(cn("duration-press", "duration-overlay"), "duration-overlay");
   assert.equal(cn("ease-enter", "ease-move"), "ease-move");
   assert.equal(cn("motion-dialog", "motion-drawer-right"), "motion-drawer-right");
+});
+
+test("cn은 num이 뒤에 오면 앞의 글자 정렬을 지운다", () => {
+  // num은 오른쪽 정렬을 함께 정한다. 표 머리글의 text-left가 CSS에서 num보다 뒤에 나와 이기므로 지워야 한다.
+  assert.equal(cn("px-3 text-left", "num"), "px-3 num");
+  assert.equal(cn("num", "text-num-key", "text-strong"), "num text-num-key text-strong");
+});
+
+test("컴포넌트 테스트 파일은 Tailwind가 읽지 않는다", () => {
+  // 테스트에만 있는 클래스(금지 예시 포함)가 배포 CSS에 실리지 않게 한다.
+  assert.ok(globals.includes('@source not "../components/**/*.test.tsx";'));
+  const names = sourceFiles(new URL("../", import.meta.url)).map(({ href }) => href);
+  assert.deepEqual(names.filter((name) => name.includes(".test.")), []);
+  assert.ok(names.some((name) => name.endsWith("/components/ui/button.tsx")));
 });
 
 test("cn은 거짓 값을 버린다", () => {

@@ -3,7 +3,7 @@
 import type { ComponentProps } from "react";
 import { Dialog as SheetPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
-import { descriptionClass, focusTitle, titleClass } from "./dialog";
+import { descriptionClass, focusFirst, focusTitle, titleClass, wrapFromTitle } from "./dialog";
 
 // DESIGN: 서랍은 화면을 덮고(scrim), 포커스를 가두고, Esc로 닫는다(Radix Dialog).
 // - left: 내비게이션 서랍(768px 미만). 폭은 쓰는 쪽이 준다.
@@ -30,11 +30,11 @@ function SheetClose(props: ComponentProps<typeof SheetPrimitive.Close>) {
 
 type SheetContentProps = ComponentProps<typeof SheetPrimitive.Content> & {
   side?: keyof typeof sides;
-  // 기본은 열릴 때 제목으로 포커스를 보낸다(이력 패널). false면 첫 포커스 가능 요소로 간다(내비게이션 서랍).
+  // 기본은 열릴 때 제목으로 포커스를 보낸다(이력 패널). false면 링크를 포함한 첫 포커스 가능 요소로 간다(내비게이션 서랍).
   focusTitleOnOpen?: boolean;
 };
 
-function SheetContent({ side = "right", focusTitleOnOpen = true, className, onOpenAutoFocus, ...props }: SheetContentProps) {
+function SheetContent({ side = "right", focusTitleOnOpen = true, className, onOpenAutoFocus, onKeyDown, ...props }: SheetContentProps) {
   const { layer, box } = sides[side];
   return (
     <SheetPrimitive.Portal>
@@ -44,7 +44,13 @@ function SheetContent({ side = "right", focusTitleOnOpen = true, className, onOp
         data-side={side}
         onOpenAutoFocus={(event) => {
           onOpenAutoFocus?.(event);
-          if (focusTitleOnOpen && !event.defaultPrevented) focusTitle(event);
+          if (event.defaultPrevented) return;
+          if (focusTitleOnOpen) focusTitle(event);
+          else focusFirst(event);
+        }}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          wrapFromTitle(event);
         }}
         className={cn("fixed flex flex-col overflow-y-auto border-panel bg-surface-3 text-default shadow-overlay", layer, box, className)}
         {...props}

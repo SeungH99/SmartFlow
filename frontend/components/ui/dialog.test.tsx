@@ -65,17 +65,17 @@ test("취소로 닫으면 여는 버튼으로 포커스가 돌아간다", async 
   expect(document.activeElement).toBe(trigger());
 });
 
-test("바깥을 누르면 닫힌다", async () => {
+test("dismissOnOutside를 켜면 바깥을 눌러 닫힌다", async () => {
   const user = userEvent.setup();
-  render(<ShipDialog />);
+  render(<ShipDialog dismissOnOutside />);
   await user.click(trigger());
   await user.click(document.querySelector<HTMLElement>("[data-slot='dialog-overlay']")!);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-test("dismissOnOutside가 false면 바깥을 눌러도 닫히지 않고 Esc로는 닫힌다", async () => {
+test("기본은 바깥을 눌러도 닫히지 않고 Esc로는 닫힌다(출고 확인)", async () => {
   const user = userEvent.setup();
-  render(<ShipDialog dismissOnOutside={false} />);
+  render(<ShipDialog />);
   await user.click(trigger());
   await user.click(document.querySelector<HTMLElement>("[data-slot='dialog-overlay']")!);
   expect(screen.getByRole("dialog")).not.toBeNull();
@@ -91,4 +91,16 @@ test("면과 층, 모션은 토큰 유틸리티를 쓴다", async () => {
     "z-dialog", "max-w-dialog", "rounded-lg", "border-panel", "bg-surface-3", "shadow-overlay", "motion-dialog",
   ]));
   expect(document.querySelector("[data-slot='dialog-overlay']")!.className.split(/\s+/)).toEqual(expect.arrayContaining(["z-dialog", "bg-scrim", "motion-scrim"]));
+});
+
+test("열자마자 Shift+Tab을 누르면 마지막 요소로 간다", async () => {
+  // 열리면 포커스는 제목(tabindex=-1)에 있다. 여기서 뒤로 가면 Radix의 순환 조건에 걸리지 않는다.
+  const user = userEvent.setup();
+  render(<ShipDialog />);
+  await user.click(trigger());
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "출고 확인" }));
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "기록" }));
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "취소" }));
 });

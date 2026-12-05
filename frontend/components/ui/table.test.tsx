@@ -58,3 +58,16 @@ test("머리글 고정은 스크롤 래퍼가 세로로도 스크롤할 때 동�
   expect(region.querySelector("table")!.className.split(/\s+/)).not.toContain("max-h-96");
   expect(screen.getByRole("columnheader", { name: "SKU" }).className.split(/\s+/)).toEqual(expect.arrayContaining(["sticky", "top-0", "z-sticky"]));
 });
+
+test("수량 열 머리글에 num을 주면 왼쪽 정렬이 빠진다", () => {
+  render(
+    <Table label="재고 목록">
+      <TableHeader><TableRow><TableHead className="num">판매 가능</TableHead><TableHead>상품</TableHead></TableRow></TableHeader>
+      <TableBody><TableRow><TableCell className="num">12</TableCell><TableCell>적재 팔레트</TableCell></TableRow></TableBody>
+    </Table>,
+  );
+  const numeric = screen.getByRole("columnheader", { name: "판매 가능" }).className.split(" ");
+  expect(numeric).toContain("num");
+  expect(numeric).not.toContain("text-left");
+  expect(screen.getByRole("columnheader", { name: "상품" }).className.split(" ")).toContain("text-left");
+});

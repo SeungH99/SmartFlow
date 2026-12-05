@@ -64,3 +64,16 @@ test("선택된 항목은 면 색과 글자 색, 아래 막대로 보인다", ()
     "focus-visible:focus-ring",
   ]));
 });
+
+test("비활성 묶음에서는 선택된 항목도 disabled 글자색이다", () => {
+  render(
+    <ToggleGroup type="single" aria-label="주문 상태" value="ALL" disabled>
+      <ToggleGroupItem value="ALL">전체</ToggleGroupItem>
+      <ToggleGroupItem value="DRAFT">초안</ToggleGroupItem>
+    </ToggleGroup>,
+  );
+  const selected = item("전체");
+  expect(selected.hasAttribute("disabled")).toBe(true);
+  // data-* 변형은 disabled: 뒤에 나와서 이긴다. 두 조건을 겹친 변형으로 다시 덮는다.
+  expect(selected.className.split(" ")).toEqual(expect.arrayContaining(["disabled:text-disabled", "disabled:data-[state=on]:text-disabled"]));
+});
