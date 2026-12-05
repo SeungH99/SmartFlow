@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { InlineAlert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { entryPath, login, readSession } from "@/lib/auth";
 
 type LoginError = "username" | "password" | "credentials" | "csrf" | "network" | "session" | null;
@@ -20,7 +23,7 @@ export function LoginForm() {
   const busy = useRef(false);
   const username = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
-  const feedback = useRef<HTMLParagraphElement>(null);
+  const feedback = useRef<HTMLDivElement>(null);
   const loading = phase === "login" || phase === "session";
 
   useEffect(() => {
@@ -86,35 +89,31 @@ export function LoginForm() {
 
   return (
     <>
-      {error && (
-        <p id="login-error" className="notice error" ref={feedback} role="alert" tabIndex={-1}>
-          {messages[error]}
-        </p>
-      )}
+      {error && <InlineAlert tone="danger" id="login-error" ref={feedback} title={messages[error]} />}
       <p className="sr-only" role="status">
         {phase === "login" ? "로그인 중" : phase === "session" ? "소속을 불러오는 중" : ""}
       </p>
       {phase === "retry" || phase === "session" ? (
-        <button type="button" className="button primary full-width" onClick={retry} disabled={loading}>
+        <Button type="button" variant="primary" className="w-full" onClick={retry} loading={loading}>
           {loading ? "소속을 불러오는 중" : "소속 다시 불러오기"}
-        </button>
+        </Button>
       ) : (
         <form className="login-form" method="post" noValidate onSubmit={submit} aria-busy={loading}>
-          <div className="field">
-            <label htmlFor="username">계정</label>
-            <input id="username" name="username" type="text" autoComplete="username" autoCapitalize="none"
+          <div className="grid gap-2">
+            <label htmlFor="username" className="text-label text-muted">계정</label>
+            <Input id="username" name="username" type="text" autoComplete="username" autoCapitalize="none"
               spellCheck={false} autoFocus required readOnly={loading} ref={username}
               aria-invalid={usernameInvalid || undefined} aria-describedby={usernameInvalid ? "login-error" : undefined} />
           </div>
-          <div className="field">
-            <label htmlFor="password">비밀번호</label>
-            <input id="password" name="password" type="password" autoComplete="current-password"
+          <div className="grid gap-2">
+            <label htmlFor="password" className="text-label text-muted">비밀번호</label>
+            <Input id="password" name="password" type="password" autoComplete="current-password"
               required readOnly={loading} ref={password}
               aria-invalid={passwordInvalid || undefined} aria-describedby={passwordInvalid ? "login-error" : undefined} />
           </div>
-          <button className="button primary full-width" type="submit" disabled={loading}>
+          <Button type="submit" variant="primary" className="w-full" loading={loading}>
             {loading ? "로그인 중" : "로그인"}
-          </button>
+          </Button>
         </form>
       )}
     </>

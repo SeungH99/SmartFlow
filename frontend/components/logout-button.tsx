@@ -1,6 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { InlineAlert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { logout, readSession } from "@/lib/auth";
 
 export function LogoutButton() {
@@ -29,10 +31,8 @@ export function LogoutButton() {
 
   return (
     <div className="logout-control">
-      <button className="button secondary logout-button" type="button" disabled={loading} onClick={submit}>
-        {loading ? "로그아웃 중" : "로그아웃"}
-      </button>
-      {error && <p className="notice error" role="alert">{error}</p>}
+      <Button type="button" loading={loading} loadingLabel="로그아웃 중" onClick={submit}>로그아웃</Button>
+      {error && <InlineAlert tone="danger" title={error} />}
     </div>
   );
 }

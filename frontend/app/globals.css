@@ -126,6 +126,11 @@
   --shadow-popover: var(--shadow-popover);
   --shadow-overlay: var(--shadow-overlay);
 
+  /* 폭: max-w-dialog(확인 대화상자), max-w-panel(이력 패널·서랍), max-w-panel-narrow */
+  --container-dialog: var(--dialog-width);
+  --container-panel: var(--panel-width);
+  --container-panel-narrow: var(--panel-width-narrow);
+
   --ease-enter: var(--ease-enter);
   --ease-move: var(--ease-move);
 
@@ -453,109 +458,6 @@
     gap: 24px;
   }
 
-  .field {
-    display: grid;
-    gap: 8px;
-  }
-
-  .field label {
-    color: var(--text-muted);
-    font-size: var(--fs-label);
-    font-weight: var(--fw-label);
-    line-height: var(--lh-label);
-  }
-
-  .field input {
-    width: 100%;
-    min-height: var(--control-height);
-    padding: 6px 12px;
-    border: 1px solid var(--border-control);
-    border-radius: var(--radius-md);
-    background: var(--bg-surface-1);
-    color: var(--text-default);
-  }
-
-  .field input:hover,
-  .field input:focus-visible {
-    border-color: var(--border-control-hover);
-  }
-
-  .field input[aria-invalid="true"] {
-    border-color: var(--danger-border);
-  }
-
-  .button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    justify-self: start;
-    min-height: var(--control-height);
-    padding: 7px 14px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-md);
-    font-size: var(--fs-button);
-    font-weight: var(--fw-button);
-    line-height: var(--lh-button);
-    text-align: center;
-    text-decoration-line: none;
-    cursor: pointer;
-    transition: background-color var(--dur-press) var(--ease-enter), border-color var(--dur-press) var(--ease-enter);
-  }
-
-  .button.primary {
-    background: var(--accent);
-    color: var(--text-on-accent);
-  }
-
-  .button.primary:hover:not(:disabled) {
-    background: var(--accent-hover);
-    color: var(--text-on-accent);
-  }
-
-  .button.primary:active:not(:disabled) {
-    background: var(--accent-active);
-  }
-
-  .button.secondary {
-    border-color: var(--border-control);
-    background: var(--bg-surface-2);
-    color: var(--text-default);
-  }
-
-  .button.secondary:hover:not(:disabled) {
-    border-color: var(--border-control-hover);
-    background: var(--bg-surface-3);
-    color: var(--text-default);
-  }
-
-  .button.secondary:active:not(:disabled) {
-    background: var(--bg-surface-1);
-  }
-
-  /* disabled 버튼에도 :hover는 맞는다. 위의 hover·active 규칙은 :not(:disabled)로 이 상태를 뺀다. */
-  .button:disabled {
-    border-color: var(--border-hairline);
-    background: var(--bg-surface-1);
-    color: var(--text-disabled);
-    cursor: default;
-  }
-
-  .button.full-width {
-    width: 100%;
-  }
-
-  .notice {
-    padding: 12px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-md);
-  }
-
-  .notice.error {
-    border-color: var(--danger-border);
-    background: var(--danger-bg);
-    color: var(--danger-text);
-  }
-
   .logout-control {
     display: grid;
     justify-items: start;
@@ -567,7 +469,8 @@
     justify-items: end;
   }
 
-  .top-bar > .logout-control .notice {
+  /* 상단 바의 로그아웃 오류 알림은 버튼 아래에 띄운다. */
+  .top-bar > .logout-control [data-slot="inline-alert"] {
     position: absolute;
     z-index: var(--z-popover);
     top: calc(100% + 8px);
@@ -750,8 +653,6 @@
   }
 
   @media (pointer: coarse), (max-width: 767px) {
-    .field input,
-    .button,
     .workspace-navigation a {
       min-height: var(--touch-target);
     }

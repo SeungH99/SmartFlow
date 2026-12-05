@@ -138,6 +138,21 @@ test("모서리·그림자·서체·간격·easing은 토큰 값만 노출한다
   assert.deepEqual(exposed("--ease-"), sorted(scale("ease").map((name) => `--ease-${name}`)));
 });
 
+test("폭 토큰은 max-w-*로 노출되고 tailwind-merge에 등록된다", () => {
+  const widths = { dialog: "--dialog-width", panel: "--panel-width", "panel-narrow": "--panel-width-narrow" };
+  for (const [name, variable] of Object.entries(widths)) {
+    assert.ok(tokens.includes(`${variable}:`), variable);
+    assert.equal(theme[`--container-${name}`], `var(${variable})`, name);
+    assert.ok(ruleOf(`max-w-${name}`).includes(`max-width: var(${variable})`), name);
+  }
+  const exposed = Object.keys(theme).filter((name) => name.startsWith("--container-") && !name.endsWith("*"));
+  assert.deepEqual(sorted(exposed), sorted(Object.keys(widths).map((name) => `--container-${name}`)));
+  assert.deepEqual(sorted(tokenNames.container), sorted(Object.keys(widths)));
+  // 등록하지 않으면 tailwind-merge가 max-w-dialog를 폭으로 보지 않아 앞의 max-w-*가 남는다.
+  assert.equal(cn("max-w-full", "max-w-dialog"), "max-w-dialog");
+  assert.equal(cn("max-w-panel", "max-w-panel-narrow"), "max-w-panel-narrow");
+});
+
 test("반복 애니메이션은 스피너와 스켈레톤 두 가지만 있다", () => {
   const animations = Object.keys(theme).filter((name) => name.startsWith("--animate-") && !name.endsWith("*"));
   assert.deepEqual(sorted(animations), ["--animate-pulse", "--animate-spin"]);
@@ -237,11 +252,20 @@ test("globals.css는 색 값을 직접 쓰지 않는다", () => {
   assert.doesNotMatch(globals, /var\(--(gray|lavender|green|cyan|amber|red|white|black)\b/);
 });
 
-test("disabled 버튼은 hover와 active 모양을 받지 않는다", () => {
-  // .button.primary:hover(0,3,0)는 .button:disabled(0,2,0)를 이긴다. hover와 active 규칙이 disabled를 빼야 한다.
-  const selectors = [...globals.matchAll(/^\s*(\.button[^\n{,]*:(?:hover|active)[^\n{,]*)[,{]/gm)].map(([, text]) => text.trim());
-  assert.ok(selectors.length >= 4, selectors.join(" | "));
-  for (const text of selectors) assert.match(text, /:not\(:disabled\)/, text);
+test("disabled·제출 중·오류 모양은 hover·active·포커스 모양보다 뒤에 와서 이긴다", () => {
+  // 변형 클래스는 구체성이 같아 CSS에서 뒤에 오는 규칙이 이긴다. Button과 Input은 Tailwind가 변형을
+  // hover → focus-visible → active → disabled → aria-* 순서로 내는 것에 기대어, disabled 버튼이
+  // hover 색을 받지 않게 한다(옛 .button 규칙에서 실제로 났던 버그다).
+  const order = [
+    "hover:bg-accent-hover", "focus-visible:border-control-hover", "active:bg-accent-active",
+    "disabled:bg-surface-1", "aria-busy:bg-accent-active", "aria-invalid:border-danger-border",
+  ];
+  const css = compiler.build(order);
+  const positions = order.map((name) => css.indexOf(selector(name)));
+  for (const [index, position] of positions.entries()) assert.notEqual(position, -1, order[index]);
+  assert.deepEqual(positions, [...positions].sort((left, right) => left - right), order.join(" < "));
+  // 옛 규칙은 남기지 않는다.
+  assert.doesNotMatch(globals, /^\s*\.(?:button|field|notice)\b/m);
 });
 
 // ---------- 금지 클래스 ----------

@@ -1,0 +1,52 @@
+import type { ComponentProps, ReactNode } from "react";
+import { CircleAlert, CircleCheck, Info, TriangleAlert } from "lucide-react";
+import { Icon } from "@/components/icon";
+import { cn } from "@/lib/utils";
+
+const tones = {
+  danger: { icon: CircleAlert, box: "border-danger-border bg-danger-bg", ink: "text-danger-text" },
+  warning: { icon: TriangleAlert, box: "border-warning-border bg-warning-bg", ink: "text-warning-text" },
+  info: { icon: Info, box: "border-info-border bg-info-bg", ink: "text-info-text" },
+  success: { icon: CircleCheck, box: "border-success-border bg-success-bg", ink: "text-success-text" },
+} as const;
+
+type InlineAlertProps = Omit<ComponentProps<"div">, "title" | "role"> & {
+  tone: keyof typeof tones;
+  title?: ReactNode;
+  // 코드, 요청 ID 같은 보조 정보.
+  meta?: ReactNode;
+  // 재시도 같은 다음 행동.
+  actions?: ReactNode;
+};
+
+// DESIGN InlineAlert: 틴트 면 + 1px 테두리 + 16px 아이콘. 왼쪽 색 세로줄은 쓰지 않는다. toast가 아니라
+// 다음 행동이 끝날 때까지 남는다. 그래서 범용 Alert를 내보내지 않는다.
+// 오류(danger)는 role="alert"이고 tabindex="-1"이라 제출 실패 때 포커스를 받을 수 있다. 나머지는 role="status"다.
+function InlineAlert({ tone, title, meta, actions, className, children, ...props }: InlineAlertProps) {
+  const { icon, box, ink } = tones[tone];
+  const urgent = tone === "danger";
+  return (
+    <div
+      data-slot="inline-alert"
+      data-tone={tone}
+      role={urgent ? "alert" : "status"}
+      tabIndex={urgent ? -1 : undefined}
+      className={cn(
+        "grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 rounded-md border px-3.5 py-3 text-body text-default",
+        box,
+        className,
+      )}
+      {...props}
+    >
+      <Icon icon={icon} className={cn("mt-0.75", ink)} />
+      <div className="grid min-w-0 gap-1">
+        {title && <p className={cn("text-body-strong", ink)}>{title}</p>}
+        {children && <div>{children}</div>}
+        {actions && <div className="mt-1.5 flex flex-wrap gap-2">{actions}</div>}
+        {meta && <p className="text-caption text-muted">{meta}</p>}
+      </div>
+    </div>
+  );
+}
+
+export { InlineAlert };

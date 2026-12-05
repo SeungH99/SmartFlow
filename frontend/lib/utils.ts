@@ -21,6 +21,7 @@ export const tokenNames = {
   ],
   radius: ["xs", "sm", "md", "lg"],
   shadow: ["popover", "overlay"],
+  container: ["dialog", "panel", "panel-narrow"],
   ease: ["enter", "move"],
   layer: ["sticky", "nav", "popover", "panel", "dialog", "toast"],
   duration: ["press", "control", "overlay"],
@@ -36,6 +37,7 @@ const merge = extendTailwindMerge<"motion">({
       text: [...tokenNames.text],
       radius: [...tokenNames.radius],
       shadow: [...tokenNames.shadow],
+      container: [...tokenNames.container],
       ease: [...tokenNames.ease],
     },
     classGroups: {

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ordersPath, roleLabels, type Organization } from "@/lib/auth";
 import { LogoutButton } from "./logout-button";
+import { Button } from "./ui/button";
 
 export type WorkspaceNavigationProps = {
   organization: Organization;
@@ -60,10 +61,10 @@ export function MobileWorkspaceNavigation(props: WorkspaceNavigationProps) {
     <div className="mobile-navigation" onKeyDown={(event) => {
       if (open && event.key === "Escape") close();
     }}>
-      <button type="button" className="button secondary" aria-expanded={open} aria-controls="mobile-menu"
+      <Button type="button" aria-expanded={open} aria-controls="mobile-menu"
         ref={toggle} onClick={() => open ? close() : setOpen(true)}>
         {open ? "닫기" : "업무 메뉴"}
-      </button>
+      </Button>
       <div id="mobile-menu" className="mobile-panel" hidden={!open}>
         {open && <WorkspaceNavigation {...props} mobile />}
       </div>
