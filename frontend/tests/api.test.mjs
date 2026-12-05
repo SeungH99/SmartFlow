@@ -38,6 +38,16 @@ function serve(main, csrf = (response) => response.writeHead(200).end(JSON.strin
 
 const json = (status, body) => (response) => response.writeHead(status).end(JSON.stringify(body));
 
+// Waits until the stub has received count requests, and fails instead of hanging when a
+// request is never sent.
+async function requestsReceived(count) {
+  const deadline = Date.now() + 2000;
+  while (received.length < count) {
+    if (Date.now() > deadline) assert.fail(`expected ${count} requests, received ${received.length}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 // The backend keeps every problem code as a key of PROBLEMS in config/problems.py. The frontend
 // branches on the same strings, so a code added or renamed on one side only fails here.
 test("the frontend problem codes are exactly the backend PROBLEMS keys", () => {
@@ -125,7 +135,7 @@ test("a request cancelled through the caller's signal reports aborted, not unava
   serve(() => {});
   const controller = new AbortController();
   const pending = apiFetch("/api/v1/products/", { origin: serverUrl, signal: controller.signal });
-  while (received.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  await requestsReceived(1);
   controller.abort();
   assert.deepEqual(await pending, { kind: "aborted" });
 
@@ -149,6 +159,39 @@ test("an expired time limit reports unavailable even when the caller also passed
   const caller = new AbortController();
   assert.deepEqual(await apiFetch("/api/v1/products/", { origin: serverUrl, signal: caller.signal }), { kind: "unavailable" });
   assert.equal(caller.signal.aborted, false);
+});
+
+// Next.js 16 supports Chrome 111+ and Safari 16.4+, which lack AbortSignal.any (Chrome 116,
+// Safari 17.4). Without it the caller's signal and the time limit must still both work.
+test("cancelling and the time limit still work where AbortSignal.any is missing", async (t) => {
+  const any = AbortSignal.any;
+  delete AbortSignal.any;
+  try {
+    serve(() => {});
+    const controller = new AbortController();
+    const pending = apiFetch("/api/v1/products/", { origin: serverUrl, signal: controller.signal });
+    await requestsReceived(1);
+    controller.abort();
+    assert.deepEqual(await pending, { kind: "aborted" });
+
+    const cancelled = new AbortController();
+    cancelled.abort();
+    assert.deepEqual(await apiFetch("/api/v1/products/", { origin: serverUrl, signal: cancelled.signal }), { kind: "aborted" });
+
+    const limits = [];
+    t.mock.method(AbortSignal, "timeout", () => {
+      limits.push(new AbortController());
+      return limits.at(-1).signal;
+    });
+    serve(() => {
+      for (const limit of limits.splice(0)) limit.abort(new DOMException("time limit expired", "TimeoutError"));
+    });
+    assert.deepEqual(await apiFetch("/api/v1/products/", { origin: serverUrl, signal: new AbortController().signal }), {
+      kind: "unavailable",
+    });
+  } finally {
+    AbortSignal.any = any;
+  }
 });
 
 test("apiWrite posts JSON with a fresh CSRF token and the idempotency key when one is given", async () => {
@@ -193,6 +236,32 @@ test("apiWrite never posts when the CSRF token cannot be obtained", async () => 
   serve(json(201, {}), () => controller.abort());
   assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, body: {}, signal: controller.signal }), { kind: "aborted" });
   assert.deepEqual(received.map(({ url }) => url), ["/api/v1/auth/csrf/"]);
+  // Cancelled after the token arrived but before the POST went out: still nothing written.
+  const late = new AbortController();
+  serve(json(201, {}), (response) => {
+    response.writeHead(200).end(JSON.stringify({ csrf_token: "virtual-token" }));
+    late.abort();
+  });
+  assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, body: {}, signal: late.signal }), { kind: "aborted" });
+  assert.deepEqual(received.map(({ url }) => url), ["/api/v1/auth/csrf/"]);
+});
+
+// Once the POST is sent the server may already have applied it. Reporting "aborted" would let
+// the caller treat the write as never sent; "unavailable" tells it to retry with the same key.
+test("apiWrite reports unavailable, not aborted, when cancelled after the POST was sent", async () => {
+  serve(() => {});
+  const controller = new AbortController();
+  const pending = apiWrite("/api/v1/orders/", { origin: serverUrl, body: {}, idempotencyKey: "virtual-key-2", signal: controller.signal });
+  await requestsReceived(2);
+  controller.abort();
+  assert.deepEqual(await pending, { kind: "unavailable" });
+});
+
+test("apiWrite resolves to unavailable instead of throwing when the request cannot be built", async () => {
+  serve(json(201, {}));
+  assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, body: { quantity: 10n } }), { kind: "unavailable" });
+  assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, headers: { "Bad Header": "x" } }), { kind: "unavailable" });
+  assert.ok(received.every(({ method }) => method !== "POST"), "a request that could not be built was posted");
 });
 
 test("requests stay uncached, on the same origin for credentials, and relative when no origin is given", async (t) => {
