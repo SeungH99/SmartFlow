@@ -20,3 +20,6 @@ node_modules/
 coverage/
 *.tsbuildinfo
 _archive/
+
+# 로컬 운영 구성의 인증서와 배포 상태
+deploy/.state/

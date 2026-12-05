@@ -1,0 +1,121 @@
+name: Deploy
+
+# 이미지를 빌드해 GHCR에 올리고, SSM으로 EC2에서 deploy/deploy.sh를 실행한다.
+# 골격 배포가 통과하기 전에는 수동 실행만 한다. 통과한 뒤 main push 트리거를 더한다.
+# 필요한 저장소 Secrets(deploy/README.md): AWS_DEPLOY_ROLE_ARN, DEPLOY_INSTANCE_ID, DEPLOY_HOST.
+# 장기 AWS 키는 쓰지 않는다. GitHub OIDC 토큰으로 역할을 잠시 맡는다.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 배포는 한 번에 하나만 한다. 진행 중인 배포를 취소하지 않는다.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 이미지 빌드와 push
+    # main이 아닌 브랜치에서 실행하면 이미지를 올리지 않는다. 배포 역할도 main에서만 맡을 수 있다.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      # GHCR 이미지 이름은 소문자여야 한다.
+      - name: 이미지 이름 설정
+        run: echo "IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/smartflow" >> "$GITHUB_ENV"
+
+      - name: 이미지 빌드
+        run: |
+          docker build --target prod --tag "$IMAGE_PREFIX-backend:$GITHUB_SHA" backend
+          docker build --tag "$IMAGE_PREFIX-frontend:$GITHUB_SHA" frontend
+
+      # 이미지는 공개된다. 비밀값이 들어 있으면 올리지 않는다.
+      - name: 이미지 비밀값 검사
+        run: |
+          for image in backend frontend; do
+            docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
+              ghcr.io/aquasecurity/trivy:0.77.0 image --scanners secret --exit-code 1 --no-progress \
+              "$IMAGE_PREFIX-$image:$GITHUB_SHA"
+          done
+
+      - name: GHCR push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE_PREFIX-backend:$GITHUB_SHA"
+          docker push "$IMAGE_PREFIX-frontend:$GITHUB_SHA"
+
+  deploy:
+    name: EC2 배포
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      INSTANCE_ID: ${{ secrets.DEPLOY_INSTANCE_ID }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-southeast-2
+
+      # deploy.sh가 스냅샷, 기동, smoke를 하고 실패하면 LAST_GOOD으로 되돌린다.
+      - name: SSM으로 배포 실행
+        env:
+          DEPLOY_COMMAND: >-
+            cd /opt/smartflow/app &&
+            git fetch --quiet origin &&
+            git checkout --quiet --detach ${{ github.sha }} &&
+            deploy/deploy.sh ${{ github.sha }}
+        run: |
+          command_id=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "deploy $GITHUB_SHA" \
+            --parameters "{\"commands\":[\"$DEPLOY_COMMAND\"],\"executionTimeout\":[\"900\"]}" \
+            --query Command.CommandId --output text)
+
+          status=Pending
+          for attempt in $(seq 1 100); do
+            sleep 10
+            # 명령이 인스턴스에 아직 전달되지 않았을 때만 기다린다. 권한 오류 같은 다른 실패는 바로 보여 준다.
+            if ! status=$(aws ssm get-command-invocation \
+              --command-id "$command_id" --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2> "$RUNNER_TEMP/ssm-error"); then
+              if grep -q InvocationDoesNotExist "$RUNNER_TEMP/ssm-error"; then
+                status=Pending
+              else
+                cat "$RUNNER_TEMP/ssm-error" >&2
+                exit 1
+              fi
+            fi
+            case "$status" in
+              Pending|InProgress|Delayed) ;;
+              *) break ;;
+            esac
+          done
+
+          aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" \
+            --query StandardOutputContent --output text
+          aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" \
+            --query StandardErrorContent --output text >&2
+          echo "SSM 상태: $status"
+          [ "$status" = "Success" ]
+
+      # EC2 밖에서 한 번 더 확인한다. 여기서 실패해도 자동으로 되돌리지 않는다.
+      - name: 외부에서 smoke
+        run: deploy/smoke.sh "$DEPLOY_HOST"
