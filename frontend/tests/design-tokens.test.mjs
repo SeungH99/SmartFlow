@@ -138,6 +138,21 @@ test("모서리·그림자·서체·간격·easing은 토큰 값만 노출한다
   assert.deepEqual(exposed("--ease-"), sorted(scale("ease").map((name) => `--ease-${name}`)));
 });
 
+test("폭 토큰은 max-w-*로 노출되고 tailwind-merge에 등록된다", () => {
+  const widths = { dialog: "--dialog-width", panel: "--panel-width", "panel-narrow": "--panel-width-narrow" };
+  for (const [name, variable] of Object.entries(widths)) {
+    assert.ok(tokens.includes(`${variable}:`), variable);
+    assert.equal(theme[`--container-${name}`], `var(${variable})`, name);
+    assert.ok(ruleOf(`max-w-${name}`).includes(`max-width: var(${variable})`), name);
+  }
+  const exposed = Object.keys(theme).filter((name) => name.startsWith("--container-") && !name.endsWith("*"));
+  assert.deepEqual(sorted(exposed), sorted(Object.keys(widths).map((name) => `--container-${name}`)));
+  assert.deepEqual(sorted(tokenNames.container), sorted(Object.keys(widths)));
+  // 등록하지 않으면 tailwind-merge가 max-w-dialog를 폭으로 보지 않아 앞의 max-w-*가 남는다.
+  assert.equal(cn("max-w-full", "max-w-dialog"), "max-w-dialog");
+  assert.equal(cn("max-w-panel", "max-w-panel-narrow"), "max-w-panel-narrow");
+});
+
 test("반복 애니메이션은 스피너와 스켈레톤 두 가지만 있다", () => {
   const animations = Object.keys(theme).filter((name) => name.startsWith("--animate-") && !name.endsWith("*"));
   assert.deepEqual(sorted(animations), ["--animate-pulse", "--animate-spin"]);
@@ -237,11 +252,20 @@ test("globals.css는 색 값을 직접 쓰지 않는다", () => {
   assert.doesNotMatch(globals, /var\(--(gray|lavender|green|cyan|amber|red|white|black)\b/);
 });
 
-test("disabled 버튼은 hover와 active 모양을 받지 않는다", () => {
-  // .button.primary:hover(0,3,0)는 .button:disabled(0,2,0)를 이긴다. hover와 active 규칙이 disabled를 빼야 한다.
-  const selectors = [...globals.matchAll(/^\s*(\.button[^\n{,]*:(?:hover|active)[^\n{,]*)[,{]/gm)].map(([, text]) => text.trim());
-  assert.ok(selectors.length >= 4, selectors.join(" | "));
-  for (const text of selectors) assert.match(text, /:not\(:disabled\)/, text);
+test("disabled·제출 중·오류 모양은 hover·active·포커스 모양보다 뒤에 와서 이긴다", () => {
+  // 변형 클래스는 구체성이 같아 CSS에서 뒤에 오는 규칙이 이긴다. Button과 Input은 Tailwind가 변형을
+  // hover → focus-visible → active → disabled → aria-* 순서로 내는 것에 기대어, disabled 버튼이
+  // hover 색을 받지 않게 한다(옛 .button 규칙에서 실제로 났던 버그다).
+  const order = [
+    "hover:bg-accent-hover", "focus-visible:border-control-hover", "active:bg-accent-active",
+    "disabled:bg-surface-1", "aria-busy:bg-accent-active", "aria-invalid:border-danger-border",
+  ];
+  const css = compiler.build(order);
+  const positions = order.map((name) => css.indexOf(selector(name)));
+  for (const [index, position] of positions.entries()) assert.notEqual(position, -1, order[index]);
+  assert.deepEqual(positions, [...positions].sort((left, right) => left - right), order.join(" < "));
+  // 옛 규칙은 남기지 않는다.
+  assert.doesNotMatch(globals, /^\s*\.(?:button|field|notice)\b/m);
 });
 
 // ---------- 금지 클래스 ----------
@@ -374,14 +398,15 @@ test("금지 클래스 검사는 토큰 유틸리티를 막지 않는다", () =>
   for (const source of allowed) assert.deepEqual(findForbidden(`className="${source}"`), [], source);
 });
 
-// Tailwind는 frontend/의 소스 파일을 모두 읽는다(tests/는 globals.css에서 뺐다). 검사도 같은 범위를 본다.
+// Tailwind는 frontend/의 소스 파일을 모두 읽는다(tests/와 컴포넌트 테스트 파일은 globals.css에서 뺐다).
+// 검사도 같은 범위를 본다.
 function sourceFiles(directory) {
   const files = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     if (entry.isDirectory()) {
       if (["node_modules", ".next", "tests"].includes(entry.name)) continue;
       files.push(...sourceFiles(new URL(`${entry.name}/`, directory)));
-    } else if (/\.(?:[cm]?[jt]sx?|mdx?|html)$/.test(entry.name)) {
+    } else if (!entry.name.includes(".test.") && /\.(?:[cm]?[jt]sx?|mdx?|html)$/.test(entry.name)) {
       files.push(new URL(entry.name, directory));
     }
   }
@@ -435,6 +460,20 @@ test("cn은 같은 종류의 토큰 클래스 중 뒤의 것을 남긴다", () =
   assert.equal(cn("duration-press", "duration-overlay"), "duration-overlay");
   assert.equal(cn("ease-enter", "ease-move"), "ease-move");
   assert.equal(cn("motion-dialog", "motion-drawer-right"), "motion-drawer-right");
+});
+
+test("cn은 num이 뒤에 오면 앞의 글자 정렬을 지운다", () => {
+  // num은 오른쪽 정렬을 함께 정한다. 표 머리글의 text-left가 CSS에서 num보다 뒤에 나와 이기므로 지워야 한다.
+  assert.equal(cn("px-3 text-left", "num"), "px-3 num");
+  assert.equal(cn("num", "text-num-key", "text-strong"), "num text-num-key text-strong");
+});
+
+test("컴포넌트 테스트 파일은 Tailwind가 읽지 않는다", () => {
+  // 테스트에만 있는 클래스(금지 예시 포함)가 배포 CSS에 실리지 않게 한다.
+  assert.ok(globals.includes('@source not "../components/**/*.test.tsx";'));
+  const names = sourceFiles(new URL("../", import.meta.url)).map(({ href }) => href);
+  assert.deepEqual(names.filter((name) => name.includes(".test.")), []);
+  assert.ok(names.some((name) => name.endsWith("/components/ui/button.tsx")));
 });
 
 test("cn은 거짓 값을 버린다", () => {

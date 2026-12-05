@@ -21,6 +21,7 @@ export const tokenNames = {
   ],
   radius: ["xs", "sm", "md", "lg"],
   shadow: ["popover", "overlay"],
+  container: ["dialog", "panel", "panel-narrow"],
   ease: ["enter", "move"],
   layer: ["sticky", "nav", "popover", "panel", "dialog", "toast"],
   duration: ["press", "control", "overlay"],
@@ -29,19 +30,25 @@ export const tokenNames = {
 
 // tailwind-merge는 모르는 text-* 클래스를 글자 색으로 본다. 글자 크기 이름을 등록하지 않으면
 // cn("text-strong", "text-num-key")에서 색이 지워져 판매 가능 수량의 강조가 사라진다.
-const merge = extendTailwindMerge<"motion">({
+const merge = extendTailwindMerge<"motion" | "num">({
   extend: {
     theme: {
       color: [...tokenNames.color],
       text: [...tokenNames.text],
       radius: [...tokenNames.radius],
       shadow: [...tokenNames.shadow],
+      container: [...tokenNames.container],
       ease: [...tokenNames.ease],
     },
     classGroups: {
       z: [{ z: [...tokenNames.layer] }],
       duration: [{ duration: [...tokenNames.duration] }],
       motion: [{ motion: [...tokenNames.motion] }],
+      num: ["num"],
+    },
+    // num은 오른쪽 정렬을 함께 정한다. 뒤에 온 num이 앞의 text-left를 지운다(반대 방향은 지우지 않는다).
+    conflictingClassGroups: {
+      num: ["text-alignment"],
     },
   },
 });

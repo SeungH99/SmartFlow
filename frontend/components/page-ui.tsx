@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { FocusHeading } from "./navigation-focus";
+import { Button } from "./ui/button";
 
 export function Brand() {
   return (
@@ -32,7 +33,7 @@ export function SessionUnavailable() {
   return (
     <AccountPage title="소속을 불러오지 못했습니다">
       <p>연결 상태를 확인한 후 다시 시도하세요.</p>
-      <a className="button primary" href="">소속 다시 불러오기</a>
+      <Button asChild variant="primary" className="justify-self-start"><a href="">소속 다시 불러오기</a></Button>
     </AccountPage>
   );
 }

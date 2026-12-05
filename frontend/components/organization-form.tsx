@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { Button } from "@/components/ui/button";
 import { ordersPath, roleLabels, type Organization } from "@/lib/auth";
 
 export function OrganizationForm({ organizations, cancelPath }: { organizations: Organization[]; cancelPath?: string }) {
@@ -29,10 +30,10 @@ export function OrganizationForm({ organizations, cancelPath }: { organizations:
         ))}
       </fieldset>
       <div className="organization-actions">
-        <button className="button primary" type="submit" disabled={!selection || opening}>
-          {opening ? "조직을 여는 중" : "조직 열기"}
-        </button>
-        {cancelPath && <a className="button secondary" href={`${cancelPath}#switch-organization`}>취소</a>}
+        <Button type="submit" variant="primary" disabled={!selection} loading={opening} loadingLabel="조직을 여는 중">
+          조직 열기
+        </Button>
+        {cancelPath && <Button asChild><a href={`${cancelPath}#switch-organization`}>취소</a></Button>}
       </div>
       <p className="sr-only" role="status">{opening ? "조직 접근 권한을 확인하는 중" : ""}</p>
     </form>
