@@ -9,6 +9,7 @@ import { descriptionClass, focusTitle, titleClass } from "./dialog";
 // - left: 내비게이션 서랍(768px 미만). 폭은 쓰는 쪽이 준다.
 // - right: 이력 서랍(1024px 미만). 폭은 min(panel-width, 100%)다.
 // - bottom: 390px 전체 화면 시트.
+// 안쪽 여백과 배치는 쓰는 쪽이 준다. 이력 패널은 도킹할 때와 서랍일 때 같은 내용을 그대로 넣는다.
 const sides = {
   left: { layer: "z-nav", box: "inset-y-0 left-0 max-w-full border-r motion-drawer-left" },
   right: { layer: "z-panel", box: "inset-y-0 right-0 w-full max-w-panel border-l motion-drawer-right" },

@@ -3,6 +3,8 @@ import { cn } from "@/lib/utils";
 
 // DESIGN DataTable: 가로 스크롤 래퍼는 tabindex="0", role="region", aria-label을 가져서 키보드로 스크롤할 수 있고
 // 포커스 링이 보인다. 그래서 label은 필수다.
+// 머리글 고정(sticky)의 기준은 이 래퍼다. overflow-x만 주어도 브라우저가 세로를 auto로 바꾸기 때문이다.
+// 그래서 래퍼가 세로로도 스크롤해야 머리글이 남는다. 화면이 className으로 래퍼의 높이를 정한다(max-h-*, flex 높이).
 function Table({ label, className, ...props }: ComponentProps<"table"> & { label: string }) {
   return (
     <div
@@ -10,9 +12,9 @@ function Table({ label, className, ...props }: ComponentProps<"table"> & { label
       role="region"
       aria-label={label}
       tabIndex={0}
-      className="overflow-x-auto rounded-lg border border-panel bg-surface-1 focus-visible:focus-ring"
+      className={cn("overflow-auto rounded-lg border border-panel bg-surface-1 focus-visible:focus-ring", className)}
     >
-      <table data-slot="table" className={cn("w-full border-separate border-spacing-0 text-body", className)} {...props} />
+      <table data-slot="table" className="w-full border-separate border-spacing-0 text-body" {...props} />
     </div>
   );
 }

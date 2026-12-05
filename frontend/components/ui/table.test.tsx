@@ -25,7 +25,7 @@ test("가로 스크롤 영역은 키보드로 닿을 수 있고 이름이 있다
   renderTable();
   const region = screen.getByRole("region", { name: "재고 목록" });
   expect(region.getAttribute("tabindex")).toBe("0");
-  expect(region.className.split(/\s+/)).toEqual(expect.arrayContaining(["overflow-x-auto", "focus-visible:focus-ring"]));
+  expect(region.className.split(/\s+/)).toEqual(expect.arrayContaining(["overflow-auto", "focus-visible:focus-ring"]));
   region.focus();
   expect(document.activeElement).toBe(region);
   expect(region.querySelector("table")).not.toBeNull();
@@ -43,4 +43,18 @@ test("행은 hairline으로 구분하고 선택한 행은 bg-surface-3이다", (
   const row = screen.getByRole("row", { selected: true });
   expect(row.className.split(/\s+/)).toEqual(expect.arrayContaining(["hover:bg-surface-2", "aria-selected:bg-surface-3"]));
   expect(screen.getByRole("cell", { name: "SF-0001" }).className.split(/\s+/)).toEqual(expect.arrayContaining(["border-b", "border-hairline", "h-11"]));
+});
+
+test("머리글 고정은 스크롤 래퍼가 세로로도 스크롤할 때 동작하므로 높이는 래퍼에 준다", () => {
+  render(
+    <Table label="재고 목록" className="max-h-96">
+      <TableHeader><TableRow><TableHead>SKU</TableHead></TableRow></TableHeader>
+      <TableBody><TableRow><TableCell>SB-1001</TableCell></TableRow></TableBody>
+    </Table>,
+  );
+  const region = screen.getByRole("region", { name: "재고 목록" });
+  // overflow-x만 주어도 브라우저는 세로를 auto로 바꿔 이 래퍼를 sticky의 기준으로 삼는다. 바깥이 스크롤하면 머리글이 따라 올라간다.
+  expect(region.className.split(/\s+/)).toEqual(expect.arrayContaining(["overflow-auto", "max-h-96"]));
+  expect(region.querySelector("table")!.className.split(/\s+/)).not.toContain("max-h-96");
+  expect(screen.getByRole("columnheader", { name: "SKU" }).className.split(/\s+/)).toEqual(expect.arrayContaining(["sticky", "top-0", "z-sticky"]));
 });

@@ -5,6 +5,8 @@ import { Popover as PopoverPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 
 // DESIGN: Popover는 콤보박스 목록의 위치와 포털에만 쓴다. 안쪽 모양(목록, 옵션)은 쓰는 쪽이 그린다.
+// 층은 z-popover(30)다. 서랍·패널(z-panel 40)이나 대화상자(z-dialog 60) 안에서 열면 그 뒤에 가려진다.
+// DESIGN의 z-index 단계에 그 조합이 없다. 필요해지면 단계를 먼저 정한다.
 function Popover(props: ComponentProps<typeof PopoverPrimitive.Root>) {
   return <PopoverPrimitive.Root data-slot="popover" {...props} />;
 }
