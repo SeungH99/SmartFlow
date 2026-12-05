@@ -20,6 +20,16 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 ## 처음 한 번 하는 준비
 
 1. `deploy/aws/skeleton.yaml`로 CloudFormation 스택을 만듭니다. 출력에서 인스턴스 ID, Elastic IP, 배포 역할 ARN을 확인합니다.
+
+   ```sh
+   # 배포 역할의 신뢰 조건에 넣을 값. 저장소마다 형식이 다르므로 조회해서 씁니다.
+   gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+
+   # 템플릿에 한글이 있으므로 Windows에서는 AWS_CLI_FILE_ENCODING=UTF-8을 먼저 설정합니다.
+   aws cloudformation deploy --region ap-southeast-2 --stack-name <스택 이름>      --template-file deploy/aws/skeleton.yaml --capabilities CAPABILITY_IAM      --parameter-overrides GitHubRepository=<owner/repo> GitHubOidcSubjectPrefix=<위에서 조회한 값>
+   ```
+
+   인스턴스의 첫 부팅 스크립트(docker, Compose, 저장소 clone)는 실패해도 스택 생성이 성공으로 끝납니다. SSM 세션에서 `/var/log/cloud-init-output.log`를 확인합니다.
 2. 도메인 등록업체에서 배포할 호스트 이름의 A 레코드를 Elastic IP로 설정합니다.
 3. SSM Session Manager로 인스턴스에 들어가 `/opt/smartflow/app/.env`를 만듭니다(아래 표). 파일 권한은 `chmod 600`으로 둡니다.
 4. 같은 세션에서 인증서를 받습니다. DNS가 Elastic IP를 가리킨 뒤에 실행해야 합니다.
@@ -73,3 +83,5 @@ cd /opt/smartflow/app && git fetch --quiet origin && git checkout --quiet --deta
 - DB 스냅샷은 인스턴스 디스크에만 있습니다. S3 백업은 아직 없습니다.
 - smoke는 로그인에 성공한 뒤의 세션 쿠키를 확인하지 않습니다. 같은 설정을 쓰는 CSRF 쿠키의 속성과, 없는 계정의 로그인 거부만 확인합니다.
 - CloudFormation 스택을 지우면 인스턴스 디스크의 DB 데이터도 사라집니다.
+- 스택을 업데이트하면 최신 AMI를 다시 조회해 인스턴스가 교체될 수 있습니다. 옛 인스턴스는 지워지지 않고 남아 계속 과금되므로, 업데이트 전에 change set을 확인하고 교체된 뒤에는 데이터를 옮기고 직접 종료합니다.
+- 배포 역할은 인스턴스에서 root로 명령을 실행할 수 있습니다. `main` 브랜치에 push할 수 있는 사람이 곧 서버를 바꿀 수 있는 사람입니다.

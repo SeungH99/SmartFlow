@@ -1,0 +1,245 @@
+# SmartFlow ERP 배포 골격이다. 기본 VPC에 EC2 한 대를 만들고, GitHub Actions가 SSM으로 배포할 수 있게 한다.
+# 만드는 것은 보안 그룹, 인스턴스 역할과 프로파일, EC2 인스턴스, Elastic IP, GitHub OIDC provider, 배포 역할이다.
+# 리전은 ap-southeast-2 하나만 쓴다. SSH는 쓰지 않는다. 22번 포트를 열지 않고 키 페어도 두지 않는다.
+#
+# 스택은 AWS에 쓰기 권한이 있는 사람이 만든다. IAM 역할을 만들므로 CAPABILITY_IAM이 필요하다.
+#   aws cloudformation deploy --region ap-southeast-2 --stack-name <스택 이름> \
+#     --template-file deploy/aws/skeleton.yaml --capabilities CAPABILITY_IAM \
+#     --parameter-overrides GitHubRepository=<owner/repo> GitHubOidcSubjectPrefix=<sub 접두사>
+# 이 파일에는 한글이 있다. Windows의 AWS CLI는 파일을 로캘 인코딩으로 읽으므로 AWS_CLI_FILE_ENCODING=UTF-8을 설정한다.
+#
+# 알아 둘 것:
+# - 스택을 지우면 인스턴스와 루트 볼륨이 함께 지워진다. DB 데이터가 루트 볼륨에 있으므로 데이터도 사라진다.
+# - 스택을 업데이트하면 인스턴스가 교체될 수 있다(LatestAmiId 파라미터의 주석). 업데이트 전에 change set으로 확인한다.
+# - .env는 만들지 않는다. 비밀값이 들어가므로 사람이 SSM 세션에서 직접 쓴다(deploy/README.md).
+
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: >-
+  SmartFlow ERP 배포 골격이다. 기본 VPC에 Docker Compose를 실행할 EC2 한 대와 Elastic IP를 만든다.
+  GitHub Actions는 OIDC로 배포 역할을 맡아 SSM Run Command로 배포한다. SSH와 장기 액세스 키는 쓰지 않는다.
+
+Metadata:
+  # aws-cloudformation 스킬이 템플릿에 남기도록 정한 표시다. 리소스에는 영향을 주지 않는다.
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  GitHubRepository:
+    Type: String
+    Description: 배포할 GitHub 공개 저장소다. owner/repo 형식으로 적는다. 인스턴스가 첫 부팅 때 이 저장소를 https로 clone한다.
+    AllowedPattern: '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
+    ConstraintDescription: owner/repo 형식이어야 한다.
+
+  # 배포 역할의 신뢰 조건에 쓰는 값이다. GitHub는 2026-07-15 이후에 만든 저장소의 sub 클레임에
+  # 소유자 ID와 저장소 ID를 넣는다(repo:owner@소유자ID/repo@저장소ID). 그 전에 만든 저장소는 repo:owner/repo를 쓴다.
+  # 저장소가 실제로 쓰는 값은 아래 명령으로 확인한다.
+  #   gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+  # 저장소 이름을 바꾸거나 저장소를 옮기면 이 값이 달라진다. 그때는 새 값으로 스택을 업데이트한다.
+  GitHubOidcSubjectPrefix:
+    Type: String
+    Description: 'GitHub OIDC 토큰 sub 클레임의 저장소 부분이다. repo:owner@소유자ID/repo@저장소ID 또는 repo:owner/repo 형식으로 적는다.'
+    AllowedPattern: '^repo:[A-Za-z0-9-]+(@[0-9]+)?/[A-Za-z0-9._-]+(@[0-9]+)?$'
+    ConstraintDescription: 'repo:owner@소유자ID/repo@저장소ID 또는 repo:owner/repo 형식이어야 한다.'
+
+  InstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t3.medium
+      - t3.large
+    Description: EC2 인스턴스 유형이다. AMI와 Compose 바이너리가 x86_64용이므로 x86_64 유형만 허용한다.
+
+  # CloudFormation은 스택을 만들 때와 업데이트할 때마다 이 SSM 공개 파라미터를 다시 조회한다.
+  # 새 AMI가 나온 뒤에 스택을 업데이트하면 ImageId가 바뀌어 인스턴스가 교체된다. 다른 것을 고치려는 업데이트도 마찬가지다.
+  # 새 인스턴스는 빈 디스크로 시작한다. 업데이트 전에 change set에서 Instance의 Replacement 값을 확인한다.
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: Amazon Linux 2023 x86_64 최신 AMI를 가리키는 SSM 공개 파라미터의 이름이다. 기본값을 그대로 쓴다.
+
+Mappings:
+  # Docker Compose CLI 플러그인의 버전과 체크섬이다. 버전을 바꿀 때는 두 값을 함께 바꾼다.
+  # compose.prod.yaml이 !override 태그를 쓰므로 2.24.4 이상이어야 한다.
+  # AL2023 기본 저장소에는 Compose 패키지가 없다. 보조 저장소(SPAL)에는 있지만 AWS 지원과 CVE 추적을 받지 않는다.
+  # 그래서 Docker 문서의 수동 설치 방법대로 GitHub 릴리스 바이너리를 받고 체크섬을 검증한다.
+  # 체크섬은 해당 릴리스의 docker-compose-linux-x86_64.sha256 파일에 있는 값이다.
+  # v5.1.3은 이 파일을 쓸 때 CI 러너(ubuntu-latest)에 설치된 버전이다. CI가 운영 구성을 이 버전으로 검증한다.
+  # UserData는 첫 부팅 때만 실행된다. 이미 만든 인스턴스의 Compose는 여기를 고쳐도 바뀌지 않는다.
+  Tools:
+    Compose:
+      Version: v5.1.3
+      Sha256: a0298760c9772d2c06888fc8703a487c94c3c3b0134adeef830742a2fc7647b4
+
+Resources:
+  # 인바운드는 80과 443만 모든 IPv4에 연다. 공개 웹 서비스이고, 80은 인증서 갱신 확인과 HTTPS 리다이렉트에 쓴다.
+  # 22번은 열지 않는다. 아웃바운드는 기본값(모두 허용)이다.
+  # VpcId를 적지 않으면 리전의 기본 VPC에 만든다. 기본 VPC가 없으면 스택 생성이 실패한다.
+  # EC2가 보안 그룹 설명에 ASCII 문자만 받으므로 설명은 영어로 적는다.
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow inbound HTTP and HTTPS only. No SSH.
+      SecurityGroupIngress:
+        - Description: HTTP for certificate renewal and redirect to HTTPS
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - Description: HTTPS
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+
+  # 인스턴스가 SSM에 등록되어 Run Command와 Session Manager를 받게 한다.
+  # 권한은 AmazonSSMManagedInstanceCore뿐이다. S3 백업 권한은 백업을 만들 때 더한다.
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref InstanceRole
+
+  # Docker Compose를 실행하는 서버다. DB 데이터가 루트 볼륨의 Docker 볼륨에 있다.
+  # 스택을 지우면 인스턴스와 루트 볼륨이 지워지고 DB 데이터도 사라진다(DeletionPolicy: Delete, DeleteOnTermination: true).
+  # 지우기 전에 /opt/smartflow/state/snapshots의 DB 스냅샷을 인스턴스 밖으로 옮긴다.
+  # 스택 업데이트로 인스턴스가 교체될 때는 옛 인스턴스를 지우지 않고 남긴다(UpdateReplacePolicy: Retain).
+  # 남은 인스턴스는 스택 밖에서 계속 과금된다. 데이터를 옮긴 뒤 직접 종료한다.
+  # ImageId(LatestAmiId의 주석)나 루트 볼륨의 크기와 유형이 바뀌면 인스턴스가 교체된다.
+  # 종료 방지(DisableApiTermination)는 켜지 않는다.
+  Instance:
+    Type: AWS::EC2::Instance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      # SubnetId를 적지 않으면 EC2가 기본 VPC의 기본 서브넷 중 하나를 고른다.
+      # VpcId가 없는 보안 그룹의 Ref는 ID가 아니라 이름을 돌려주므로 GetAtt로 ID를 가져온다.
+      SecurityGroupIds:
+        - !GetAtt InstanceSecurityGroup.GroupId
+      # /dev/xvda는 AL2023 AMI의 루트 디바이스 이름이다. 이름이 다르면 루트 볼륨이 아니라 새 볼륨이 붙는다.
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 20
+            Encrypted: true
+            DeleteOnTermination: true
+      # IMDSv2만 허용한다.
+      MetadataOptions:
+        HttpTokens: required
+      Tags:
+        - Key: Name
+          Value: !Ref AWS::StackName
+      # cloud-init이 첫 부팅 때 root로 한 번만 실행한다. 출력은 /var/log/cloud-init-output.log에 남는다.
+      # 스크립트가 실패해도 스택 생성은 성공으로 끝난다. 첫 배포 전에 로그를 확인한다.
+      # 하는 일: docker와 git 설치, docker 서비스 시작, Compose 플러그인 설치, 저장소 clone, state 디렉터리 생성.
+      # Compose 바이너리는 체크섬이 맞을 때만 모든 사용자용 플러그인 경로에 설치한다.
+      # 저장소와 state 디렉터리는 root 소유다. SSM Run Command는 root로 실행한다. Session Manager 세션에서는 sudo를 쓴다.
+      # .env는 만들지 않는다.
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            set -euxo pipefail
+
+            dnf install -y docker git
+            systemctl enable --now docker
+
+            compose_tmp=$(mktemp)
+            curl --fail --silent --show-error --location --retry 5 --output "$compose_tmp" \
+              "https://github.com/docker/compose/releases/download/${ComposeVersion}/docker-compose-linux-x86_64"
+            echo "${ComposeSha256}  $compose_tmp" | sha256sum --check
+            install -D -m 0755 "$compose_tmp" /usr/local/lib/docker/cli-plugins/docker-compose
+            rm -f "$compose_tmp"
+            docker compose version
+
+            mkdir -p /opt/smartflow/state
+            git clone "https://github.com/${GitHubRepository}.git" /opt/smartflow/app
+          - ComposeVersion: !FindInMap [Tools, Compose, Version]
+            ComposeSha256: !FindInMap [Tools, Compose, Sha256]
+
+  # 인스턴스를 멈췄다 켜도 주소가 바뀌지 않게 한다. 호스트 이름의 A 레코드가 이 주소를 가리킨다.
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Instance
+
+  # IAM이 GitHub Actions의 OIDC 토큰을 믿게 한다. 한 계정에 같은 URL의 provider는 하나만 둘 수 있다.
+  # ThumbprintList는 적지 않는다. CloudFormation에서 선택 항목이다. IAM은 신뢰하는 루트 CA 목록으로
+  # GitHub의 인증서를 검증하므로 thumbprint가 필요하지 않다.
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  # GitHub Actions의 Deploy 워크플로가 맡는 역할이다.
+  # 신뢰 조건은 StringEquals로 정확히 비교한다. 이 저장소의 main 브랜치에서 실행한 워크플로만 역할을 맡을 수 있다.
+  # 워크플로 job에 environment를 지정하면 sub 형식이 달라져 역할을 맡지 못한다.
+  # 이 역할은 인스턴스에서 root로 임의의 셸 명령을 실행할 수 있다. main 브랜치를 보호해야 서버도 보호된다.
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !GetAtt GitHubOidcProvider.Arn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                'token.actions.githubusercontent.com:aud': sts.amazonaws.com
+                'token.actions.githubusercontent.com:sub': !Sub '${GitHubOidcSubjectPrefix}:ref:refs/heads/main'
+      Policies:
+        - PolicyName: SsmDeploy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # 이 인스턴스에 AWS-RunShellScript 문서로만 명령을 보낼 수 있다.
+              # AWS가 제공하는 문서의 ARN에는 계정 ID가 없다.
+              - Sid: SendDeployCommand
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript
+              # ssm:GetCommandInvocation은 리소스 단위 권한을 지원하지 않는다. 그래서 Resource를 *로 둔다.
+              # 읽기 전용이지만 이 계정의 다른 명령 결과도 읽을 수 있다.
+              - Sid: ReadCommandResult
+                Effect: Allow
+                Action: ssm:GetCommandInvocation
+                Resource: '*'
+
+Outputs:
+  InstanceId:
+    Description: EC2 인스턴스 ID다. GitHub Secrets의 DEPLOY_INSTANCE_ID에 넣는다.
+    Value: !Ref Instance
+
+  ElasticIpAddress:
+    Description: Elastic IP 주소다. 호스트 이름의 A 레코드가 이 주소를 가리키게 한다.
+    Value: !GetAtt ElasticIp.PublicIp
+
+  DeployRoleArn:
+    Description: GitHub Actions 배포 역할의 ARN이다. GitHub Secrets의 AWS_DEPLOY_ROLE_ARN에 넣는다.
+    Value: !GetAtt DeployRole.Arn
