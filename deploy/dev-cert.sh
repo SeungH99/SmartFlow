@@ -10,5 +10,7 @@ live_dir=$state_dir/letsencrypt/live/$host
 
 mkdir -p "$live_dir" "$state_dir/acme"
 # MSYS_NO_PATHCONV: Git Bash가 -subj 값을 Windows 경로로 바꾸지 않게 한다.
-MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -days 7   -subj "/CN=$host" -addext "subjectAltName=DNS:$host"   -keyout "$live_dir/privkey.pem" -out "$live_dir/fullchain.pem" 2>/dev/null
+MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -days 7 \
+  -subj "/CN=$host" -addext "subjectAltName=DNS:$host" \
+  -keyout "$live_dir/privkey.pem" -out "$live_dir/fullchain.pem" 2>/dev/null
 echo "자체 서명 인증서: $live_dir/fullchain.pem"

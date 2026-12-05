@@ -35,7 +35,10 @@ STUB
 #!/usr/bin/env bash
 case "$2" in
   ps) if [ -f "$STUB/db_running" ]; then echo db-container; fi ;;
-  exec) echo "dump for $(cat "$STUB/current" 2>/dev/null)" ;;
+  exec)
+    echo "dump for $(cat "$STUB/current" 2>/dev/null)"
+    [ ! -f "$STUB/dump_fails" ] ;;
+  prune) echo "prune" >> "$STUB/calls" ;;
   pull)
     echo "pull $SMARTFLOW_TAG" >> "$STUB/calls"
     ! grep -qx "$SMARTFLOW_TAG" "$STUB/pull_fails" 2>/dev/null ;;
@@ -67,7 +70,7 @@ last_good() { cat "$work/state/LAST_GOOD" 2>/dev/null || echo none; }
 
 setup
 check "첫 배포: 종료 코드" "$(deploy aaa)" 0
-check "첫 배포: 받기 → 기동 → smoke 순서" "$(calls)" "pull aaa;up aaa;smoke aaa erp.demo.example;"
+check "첫 배포: 받기 → 기동 → smoke 순서" "$(calls)" "pull aaa;up aaa;smoke aaa erp.demo.example;prune;"
 check "첫 배포: LAST_GOOD 기록" "$(last_good)" aaa
 check "첫 배포: DB가 없으면 스냅샷 없음" "$(ls "$work/state/snapshots" 2>/dev/null | wc -l | tr -d ' ')" 0
 
@@ -101,6 +104,15 @@ echo aaa > "$work/stub/smoke_fails"
 check "첫 배포 실패: 0이 아닌 종료 코드" "$(deploy aaa)" 1
 check "첫 배포 실패: 되돌릴 곳이 없어 다시 기동하지 않음" "$(calls)" "pull aaa;up aaa;smoke aaa erp.demo.example;"
 check "첫 배포 실패: LAST_GOOD 없음" "$(last_good)" none
+
+setup
+check "스냅샷 실패 준비: 첫 배포" "$(deploy aaa)" 0
+touch "$work/stub/db_running" "$work/stub/dump_fails"
+: > "$work/stub/calls"
+check "스냅샷 실패: 0이 아닌 종료 코드" "$(deploy bbb)" 1
+check "스냅샷 실패: 배포를 시작하지 않음" "$(calls)" ""
+check "스냅샷 실패: 실패한 덤프 파일을 남기지 않음" "$(ls "$work/state/snapshots" | wc -l | tr -d ' ')" 0
+check "스냅샷 실패: LAST_GOOD 유지" "$(last_good)" aaa
 
 if [ "$failures" -gt 0 ]; then
   echo "deploy.sh 테스트 실패: $failures건" >&2

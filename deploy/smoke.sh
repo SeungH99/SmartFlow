@@ -25,10 +25,13 @@ redirect=$(request "${http[@]}" --output /dev/null --write-out '%{http_code} %{r
 [ "$redirect" = "301 https://$host/login" ] || fail "HTTP 리다이렉트가 '301 https://$host/login'이 아니다: $redirect"
 pass "HTTP → HTTPS 301"
 
-# 2. 모르는 Host로 온 평문 요청은 응답하지 않는다.
-if request "${http[@]}" --output /dev/null --header "Host: unknown.invalid" "http://$host/" 2>/dev/null; then
-  fail "모르는 Host 요청에 응답했다"
-fi
+# 2. 모르는 Host로 온 평문 요청은 응답하지 않는다. localhost는 nginx 이미지의 기본 설정이
+#    남아 있으면 환영 페이지로 응답하는 이름이다.
+for unknown in unknown.invalid localhost; do
+  if request "${http[@]}" --output /dev/null --header "Host: $unknown" "http://$host/" 2>/dev/null; then
+    fail "모르는 Host($unknown) 요청에 응답했다"
+  fi
+done
 pass "모르는 Host 거부"
 
 # 3. 백엔드가 DB까지 준비됐다.
@@ -42,7 +45,13 @@ grep -qi '^HTTP/[0-9.]* 200' "$work/login.headers" || fail "/login이 200이 아
 grep -qi '^strict-transport-security:' "$work/login.headers" || fail "/login 응답에 HSTS 헤더가 없다"
 pass "/login 200, HSTS 헤더"
 
-# 5. 쿠키에 Secure, HttpOnly, SameSite=Lax가 붙는다. 세션 쿠키도 같은 설정을 쓴다.
+# 5. 화면 서버가 내부 주소로 백엔드에서 세션을 읽는다. 세션이 없으면 로그인으로 보낸다.
+#    백엔드가 화면 서버의 요청을 거부하면 리다이렉트가 아니라 오류 화면(200)이 온다.
+session=$(request "${https[@]}" --output /dev/null --write-out '%{http_code} %{redirect_url}' "https://$host/organizations")
+[ "$session" = "307 https://$host/login" ] || fail "/organizations가 로그인으로 리다이렉트되지 않는다: $session"
+pass "화면 서버의 세션 조회"
+
+# 6. 쿠키에 Secure, HttpOnly, SameSite=Lax가 붙는다. 세션 쿠키도 같은 설정을 쓴다.
 request "${https[@]}" --dump-header "$work/csrf.headers" --output "$work/csrf.json" "https://$host/api/v1/auth/csrf/"
 cookie_line=$(grep -i '^set-cookie: csrftoken=' "$work/csrf.headers" || true)
 [ -n "$cookie_line" ] || fail "CSRF 쿠키가 없다"
@@ -51,7 +60,7 @@ for flag in Secure HttpOnly SameSite=Lax; do
 done
 pass "쿠키 Secure; HttpOnly; SameSite=Lax"
 
-# 6. HTTPS에서 CSRF 검증이 통과한다. 없는 계정으로 로그인하면 CSRF 거부(CSRF_FAILED)가 아니라
+# 7. HTTPS에서 CSRF 검증이 통과한다. 없는 계정으로 로그인하면 CSRF 거부(CSRF_FAILED)가 아니라
 #    인증 실패(AUTH_REQUIRED)가 와야 한다. 브라우저처럼 Origin을 보낸다.
 token=$(sed -n 's/.*"csrf_token": *"\([^"]*\)".*/\1/p' "$work/csrf.json")
 cookie=$(echo "$cookie_line" | sed 's/^[^=]*=\([^;]*\);.*/\1/')

@@ -52,7 +52,7 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 | `SMARTFLOW_IMAGE_PREFIX` | `ghcr.io/<소문자 소유자>/smartflow` |
 | `POSTGRES_PASSWORD` | 새로 만든 무작위 값 |
 | `DJANGO_SECRET_KEY` | 새로 만든 무작위 값(50자 이상) |
-| `DJANGO_ALLOWED_HOSTS` | `<호스트 이름>,127.0.0.1` (`127.0.0.1`은 컨테이너 안의 상태 검사용) |
+| `DJANGO_ALLOWED_HOSTS` | `<호스트 이름>,127.0.0.1,backend` (`127.0.0.1`은 컨테이너 안의 상태 검사용, `backend`는 화면 서버가 내부에서 부르는 이름) |
 | `DJANGO_SECURE_COOKIES` | `1` |
 | `DJANGO_HSTS_SECONDS` | 처음에는 `300`. HTTPS가 안정된 뒤 늘립니다 |
 | `DJANGO_DEBUG` | `0` |
@@ -70,9 +70,18 @@ cd /opt/smartflow/app && git fetch --quiet origin && git checkout --quiet --deta
 - smoke까지 통과하면 `/opt/smartflow/state/LAST_GOOD`에 커밋 SHA를 적습니다.
 - 이미지 받기, 기동, smoke 중 하나라도 실패하면 `LAST_GOOD` 커밋의 코드와 이미지로 다시 올리고 실패로 끝납니다.
 - DB는 되돌리지 않습니다. 그래서 마이그레이션은 직전 배포의 코드와 호환돼야 합니다. 컬럼 삭제, 이름 변경, NOT NULL 추가는 두 번의 배포로 나눕니다.
-- 배포 전 DB 스냅샷은 `/opt/smartflow/state/snapshots/`에 최근 5개가 남습니다. 스냅샷으로 복원하는 것은 수동 최후 수단입니다.
+- 배포 전 DB 스냅샷은 `/opt/smartflow/state/snapshots/`에 최근 5개가 남습니다. 스냅샷에 실패하면 배포를 시작하지 않습니다. 스냅샷으로 복원하는 것은 수동 최후 수단입니다.
+
+- 배포에 성공하면 쓰지 않는 이전 이미지를 지웁니다. 되돌릴 때는 이미지를 GHCR에서 다시 받습니다.
 
 직접 되돌릴 때는 SSM 세션에서 `deploy/deploy.sh <되돌릴 SHA>`를 실행합니다.
+
+배포한 이미지의 태그는 `.env`에 적지 않습니다. SSM 세션에서 `docker compose` 명령을 직접 실행할 때는 태그를 함께 줍니다. 서버가 재부팅되면 컨테이너는 재시작 정책으로 스스로 다시 뜹니다.
+
+```sh
+cd /opt/smartflow/app
+sudo SMARTFLOW_TAG=$(sudo cat /opt/smartflow/state/LAST_GOOD) docker compose ps
+```
 
 ## 인증서 갱신
 

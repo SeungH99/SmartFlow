@@ -16,4 +16,7 @@ else
   account=(--register-unsafely-without-email)
 fi
 
-docker run --rm --publish 80:80   --volume "$state_dir/letsencrypt:/etc/letsencrypt"   certbot/certbot:v5.10.0 certonly --standalone --non-interactive --agree-tos   "${account[@]}" --domain "$host"
+docker run --rm --publish 80:80 \
+  --volume "$state_dir/letsencrypt:/etc/letsencrypt" \
+  certbot/certbot:v5.10.0 certonly --standalone --non-interactive --agree-tos \
+  "${account[@]}" --domain "$host"

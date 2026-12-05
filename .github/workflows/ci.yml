@@ -65,7 +65,7 @@ jobs:
             echo "SMARTFLOW_HOST=smartflow.test"
             echo "SMARTFLOW_HTTP_PORT=8080"
             echo "SMARTFLOW_HTTPS_PORT=8443"
-            echo "DJANGO_ALLOWED_HOSTS=smartflow.test,127.0.0.1"
+            echo "DJANGO_ALLOWED_HOSTS=smartflow.test,127.0.0.1,backend"
             echo "DJANGO_SECURE_COOKIES=1"
             echo "DJANGO_HSTS_SECONDS=300"
           } >> "$GITHUB_ENV"

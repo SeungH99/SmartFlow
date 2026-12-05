@@ -1,5 +1,6 @@
 # 운영 게이트웨이. nginx 이미지가 컨테이너를 시작할 때 SMARTFLOW_로 시작하는 환경 변수만 치환해
-# /etc/nginx/conf.d/prod.conf로 쓴다(compose.prod.yaml의 NGINX_ENVSUBST_FILTER).
+# /etc/nginx/conf.d/default.conf로 쓴다(compose.prod.yaml의 NGINX_ENVSUBST_FILTER). 이미지에 든
+# 기본 default.conf(localhost에 환영 페이지로 응답)를 이 파일이 덮어쓴다.
 # $host 같은 nginx 변수는 그대로 남는다.
 
 log_format smartflow '$request_method $status $request_time $upstream_http_x_request_id';
@@ -48,8 +49,10 @@ server {
     absolute_redirect off;
 
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Host $host;
+    # $http_host는 포트를 포함한다. 443이 아닌 포트로 띄운 로컬 구성에서도 Django가 Origin과
+    # 같은 값을 보게 한다. 호스트 이름은 위 server_name과 맞는 요청만 여기까지 온다.
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $http_host;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Real-IP $remote_addr;

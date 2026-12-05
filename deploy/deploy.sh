@@ -29,6 +29,9 @@ main() {
   if release "$sha" && deploy/smoke.sh "$host"; then
     echo "$sha" > "$last_good_file"
     echo "배포 완료: $sha"
+    # 실행 중인 컨테이너가 쓰지 않는 이전 이미지를 지운다. 디스크가 DB와 같은 볼륨이다.
+    # 되돌릴 때는 이미지를 다시 받는다. 정리가 실패해도 배포는 성공이다.
+    docker image prune --all --force > /dev/null || echo "이전 이미지 정리에 실패했다." >&2
     return 0
   fi
 
@@ -61,7 +64,13 @@ snapshot() {
   mkdir -p "$state_dir/snapshots"
   local file
   file=$state_dir/snapshots/$(date -u +%Y%m%dT%H%M%SZ)-before-$sha.dump
-  docker compose exec -T db sh -c 'pg_dump --format=custom -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$file"
+  # 임시 이름으로 받고 성공했을 때만 이름을 바꾼다. 실패한 덤프가 스냅샷 자리를 차지하지 않는다.
+  if ! docker compose exec -T db sh -c 'pg_dump --format=custom -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$file.partial"; then
+    rm -f "$file.partial"
+    echo "DB 스냅샷에 실패했다. 배포를 시작하지 않는다." >&2
+    return 1
+  fi
+  mv "$file.partial" "$file"
   echo "DB 스냅샷: $file"
   # shellcheck disable=SC2012
   ls -1t "$state_dir/snapshots"/*.dump | tail -n +6 | xargs -r rm --

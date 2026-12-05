@@ -125,7 +125,7 @@ npm run build
 ```sh
 export COMPOSE_FILE="compose.yaml;compose.prod.yaml"   # Linux와 macOS는 ; 대신 :
 export SMARTFLOW_HOST=smartflow.test SMARTFLOW_HTTP_PORT=8080 SMARTFLOW_HTTPS_PORT=8443
-export DJANGO_ALLOWED_HOSTS=smartflow.test,127.0.0.1 DJANGO_SECURE_COOKIES=1 DJANGO_HSTS_SECONDS=300
+export DJANGO_ALLOWED_HOSTS=smartflow.test,127.0.0.1,backend DJANGO_SECURE_COOKIES=1 DJANGO_HSTS_SECONDS=300
 
 deploy/dev-cert.sh smartflow.test
 docker compose up --build --detach --wait --wait-timeout 180
@@ -136,7 +136,7 @@ SMOKE_CACERT=deploy/.state/letsencrypt/live/smartflow.test/fullchain.pem \
 deploy/smoke.sh smartflow.test
 ```
 
-`deploy/smoke.sh`는 HTTP가 HTTPS로 301 리다이렉트되는지, 모르는 Host를 거부하는지, 백엔드가 준비됐는지, 쿠키에 `Secure; HttpOnly; SameSite=Lax`가 붙는지, HTTPS에서 CSRF 검증이 통과하는지 확인합니다. EC2 배포 절차와 되돌리기는 [deploy/README.md](deploy/README.md)에 있습니다.
+`deploy/smoke.sh`는 HTTP가 HTTPS로 301 리다이렉트되는지, 모르는 Host를 거부하는지, 백엔드가 준비됐는지, 화면 서버가 백엔드에서 세션을 읽는지, 쿠키에 `Secure; HttpOnly; SameSite=Lax`가 붙는지, HTTPS에서 CSRF 검증이 통과하는지 확인합니다. EC2 배포 절차와 되돌리기는 [deploy/README.md](deploy/README.md)에 있습니다.
 
 확인 스크립트는 프로세스가 root가 아닌지, 컨테이너의 첫 프로세스가 gunicorn인지, pytest와 테스트 코드가 없는지 검사합니다. 모두 맞으면 통과 문구를 출력하고 0으로 끝납니다. CI도 운영 구성으로 스택을 올린 뒤 같은 확인 스크립트 두 개를 실행합니다.
 
