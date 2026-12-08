@@ -47,3 +47,49 @@ export async function expectStock(page: Page, product: Product, stock: Stock): P
 export function normalized(text: string | null): string {
   return (text ?? "").replace(/\s+/g, " ").trim();
 }
+
+// ---- 키보드 ----
+
+export const mobileViewport = { width: 390, height: 844 } as const;
+export const desktopViewport = { width: 1440, height: 900 } as const;
+
+// 지금 포커스가 있는 요소의 이름: aria-label이 있으면 그것, 없으면 보이는 글자.
+export async function focusedName(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const element = document.activeElement;
+    if (!element || element === document.body) return "";
+    return (element.getAttribute("aria-label") ?? element.textContent ?? "").replace(/\s+/g, " ").trim();
+  });
+}
+
+// Tab(또는 Shift+Tab)만 눌러 이름이 맞는 요소에 포커스를 옮긴다. 마우스도 focus()도 쓰지 않는다.
+// 맞는 요소를 못 찾으면 어디까지 갔는지 보이도록 실패한다.
+export async function tabTo(page: Page, name: string | RegExp, options: { back?: boolean; max?: number } = {}): Promise<void> {
+  const max = options.max ?? 80;
+  const key = options.back ? "Shift+Tab" : "Tab";
+  const seen: string[] = [];
+  for (let step = 0; step < max; step += 1) {
+    const current = await focusedName(page);
+    if (typeof name === "string" ? current === name : name.test(current)) return;
+    seen.push(current);
+    await page.keyboard.press(key);
+  }
+  throw new Error(`${key}를 ${max}번 눌러도 ${String(name)}에 닿지 못했습니다. 지나친 곳: ${seen.slice(0, 14).join(" > ")}`);
+}
+
+// Tab(또는 Shift+Tab)으로 로케이터가 가리키는 요소에 포커스를 옮긴다. 이름이 글자가 아닌 입력(콤보박스 등)에 쓴다.
+export async function tabToLocator(page: Page, target: Locator, options: { back?: boolean; max?: number } = {}): Promise<void> {
+  const max = options.max ?? 80;
+  const key = options.back ? "Shift+Tab" : "Tab";
+  for (let step = 0; step < max; step += 1) {
+    if (await target.evaluate((element) => element === document.activeElement)) return;
+    await page.keyboard.press(key);
+  }
+  throw new Error(`${key}를 ${max}번 눌러도 ${target}에 닿지 못했습니다.`);
+}
+
+// 가로 스크롤이 생기지 않았는지(390px에서 화면이 잘리거나 넘치지 않는지) 확인한다.
+export async function expectNoHorizontalScroll(page: Page): Promise<void> {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow, "가로 스크롤이 생기면 안 된다").toBeLessThanOrEqual(0);
+}

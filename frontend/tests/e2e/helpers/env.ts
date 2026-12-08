@@ -8,6 +8,8 @@ export const baseURL = process.env.E2E_BASE_URL ?? "http://127.0.0.1:3000";
 
 // seed_demo가 고정 UUID로 만드는 가상 조직 "새봄유통"(조직 A).
 export const orgAId = "a1000000-0000-4000-8000-000000000001";
+// 조직 선택 화면의 두 번째 가상 조직 "한빛유통"(조직 B). 상품 CUP-200-WH는 조직 A에 없다.
+export const orgBId = "b1000000-0000-4000-8000-000000000002";
 
 // .env.example의 예제 값. CI는 .env.example을 .env로 복사하므로 같은 값이다.
 const exampleDemoPassword = "SmartFlow-Local-Demo-2026";
@@ -31,10 +33,12 @@ function readDemoPassword(): string {
 export const demoPassword = readDemoPassword();
 
 // 역할별 시드 계정(조직 A). 이름과 역할은 backend seed_demo의 DEMO_ACCOUNTS와 같다.
+// multi는 두 조직에 속한 계정이다(A는 영업 담당, B는 창고 담당). 조직 전환 검증에만 쓴다.
 export const accounts = {
   admin: { username: "admin-a", label: "관리자" },
   sales: { username: "sales-a", label: "영업 담당" },
   warehouse: { username: "warehouse-a", label: "창고 담당" },
+  multi: { username: "multi", label: "영업 담당(A) · 창고 담당(B)" },
 } as const;
 
 export type Role = keyof typeof accounts;
