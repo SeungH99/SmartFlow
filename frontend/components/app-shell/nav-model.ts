@@ -9,9 +9,9 @@ export type NavKey = "orders" | "inventory" | "receipts";
 export type NavItem = { key: NavKey; label: string; href: string; icon: LucideIcon };
 
 // Routes that exist. An item whose page is not built yet is left out, because the catch-all route would answer it with
-// a 404 inside the shell. The receipt page (S04) and the order draft page (S06) exist, so receipts and ordersNew are true.
-// orderDetail is the order detail page (S07): until it exists an order number is text, not a link (it would answer with the in-shell 404).
-export const availableRoutes = { receipts: true, ordersNew: true, orderDetail: false };
+// a 404 inside the shell. The receipt page (S04), the order draft page (S06) and the order detail page (S07) exist, so
+// receipts, ordersNew and orderDetail are true (an order number is a link to its detail).
+export const availableRoutes = { receipts: true, ordersNew: true, orderDetail: true };
 
 export function navigationItems(organization: Organization): NavItem[] {
   const id = encodeURIComponent(organization.id);

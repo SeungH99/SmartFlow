@@ -1,0 +1,947 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft } from "lucide-react";
+import { AccessState, CsrfAlert } from "@/components/access-state";
+import { PageHead } from "@/components/app-shell/page-head";
+import { useShell } from "@/components/app-shell/shell-context";
+import { Quantity } from "@/components/data/quantity";
+import { ListError } from "@/components/data/list-states";
+import { DirtyGuard } from "@/components/dirty-guard";
+import { Icon } from "@/components/icon";
+import { InlineAlert } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { StatusBadge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { Skeleton, SkeletonGroup } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { KoreaTime } from "@/components/data/time";
+import {
+  InvalidInputAlert,
+  KeyConflictAlert,
+  NotSentAlert,
+  RejectedAlert,
+  RequestMeta,
+  StorageBusyAlert,
+  type InputProblem,
+} from "@/components/write-alerts";
+import { useNarrow } from "@/components/use-narrow";
+import { apiFetch, type Problem } from "@/lib/api";
+import { ordersPath } from "@/lib/auth";
+import { parseOrderDetail, parseStockBalancePage, type OrderDetail as Order } from "@/lib/erp";
+import { formatCount } from "@/lib/format";
+import { readFailureCause, skuSearchPath } from "@/lib/inventory";
+import {
+  clientLineErrors,
+  isDraftChanged,
+  lineProblemList,
+  linesFromOrder,
+  excessRowCount,
+  serverLineProblems,
+  shortageMessage,
+  shortageRows,
+  updateRequestBody,
+  activeLines,
+  visibleLineErrors,
+  type DraftLine,
+  type ServerLineProblems,
+  type Shortage,
+} from "@/lib/order-lines";
+import {
+  canCreateOrder,
+  draftLeaveSummary,
+  orderBackHref,
+  orderDetailHref,
+  orderPath,
+  ordersListHref,
+  peekOrderReturn,
+  takeDraftFlash,
+} from "@/lib/orders";
+import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { useWrite, type UseWrite, type WriteOutcome } from "@/lib/use-write";
+import { LinesEditor, type LinesEditorHandle } from "./lines-editor";
+import { DraftSavedAlert } from "./draft-saved-alert";
+import { OrderHistory, orderHistoryKey } from "./order-history";
+import { PendingOrderAlert } from "./pending-order-alert";
+import { ShortageAlert } from "./shortage-table";
+
+// ERP-S07 주문 상세·수정 (화면정의서 ERP-S07, SB-ERP-S07-1440-draft-unsaved / -draft-saved / -confirmed / -shipped / -409 and -390,
+// SB-09-1 number 4 수정 취소 확인, SB-09-2 and SB-09-4 쓰기 결과, SB-09-3 접근). One page for the three states of an order:
+//   DRAFT      ADMIN and SALES: the S06 lines editor on the saved lines, [초안 저장] (PATCH with the version that was read),
+//              [주문 확정] (POST confirm with the version of the last saved order) and [수정 취소]. Edits that are not saved block
+//              [주문 확정] at every width and [초안 저장] is the accent (Q9; the sheets). WAREHOUSE sees the lines as text.
+//   CONFIRMED  ADMIN and WAREHOUSE: [전체 출고]. The dialog is ERP-S08 (Task 9), so this page only calls `onShipAll`.
+//   SHIPPED    state and history, no action.
+// The order and its history are two reads: when only the history fails, the status and the lines stay and the history area has its
+// own retry (OrderHistory). A 404 (or an order outside the organization) is the access state with nothing of the order on it.
+// Every number on the page is the server's: after a save or a confirm the page reads the order and its history again.
+
+const label = { save: "초안 저장", confirm: "주문 확정" } as const;
+const wideBar = "flex items-center gap-2";
+
+export const orderKey = (scope: { userId: string; orgId: string }, orderId: string) => queryKey(scope, "order", orderId);
+
+export function OrderDetail({ orderId, onShipAll }: { orderId: string; onShipAll?: () => void }) {
+  const { organization, userId } = useShell();
+  const orgId = organization.id;
+  const scope = useQueryScope();
+  const detail = useQuery({
+    queryKey: orderKey(scope, orderId),
+    queryFn: async ({ signal }) => unwrapRead(await apiFetch(orderPath(orgId, orderId), { signal }), parseOrderDetail),
+  });
+
+  const order = detail.data;
+  const error = detail.error instanceof ReadError ? detail.error : null;
+  const missing = !order && error?.kind === "problem" && (error.problem?.status === 404 || error.problem?.code === "NOT_FOUND");
+  const listHref = ordersPath(organization);
+
+  if (missing) {
+    return <AccessState kind="not-found" href={listHref} linkLabel="주문 목록으로 돌아가기" />;
+  }
+
+  if (!order) {
+    if (detail.isError) {
+      return (
+        <div className="flex min-w-0 max-w-items flex-col gap-6">
+          <a
+            href={listHref}
+            className="inline-flex min-h-5.5 items-center gap-1 self-start text-caption pointer-coarse:min-h-11 max-md:min-h-11"
+          >
+            <Icon icon={ArrowLeft} />
+            주문 목록
+          </a>
+          <h1 id="page-title" tabIndex={-1} className="text-page-title text-strong">
+            주문 상세
+          </h1>
+          <ListError
+            title="주문 상세를 불러오지 못했습니다"
+            description={readFailureCause(error?.kind ?? "unavailable")}
+            error={detail.error}
+            occurredAt={detail.errorUpdatedAt || undefined}
+            onRetry={() => void detail.refetch()}
+            retrying={detail.isFetching}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="flex min-w-0 max-w-items flex-col gap-6" data-slot="order-detail-loading">
+        <SkeletonGroup label="주문을 불러오는 중입니다" className="grid gap-4">
+          <Skeleton className="w-20" />
+          <Skeleton className="h-6 w-72" />
+          <Skeleton className="w-56" />
+          <Skeleton className="h-36 w-full" />
+        </SkeletonGroup>
+      </div>
+    );
+  }
+
+  return (
+    <OrderView
+      key={order.id}
+      order={order}
+      orgId={orgId}
+      userId={userId}
+      orderId={orderId}
+      refreshOrder={() => detail.refetch()}
+      onShipAll={onShipAll}
+    />
+  );
+}
+
+// ---- the loaded order --------------------------------------------------------------------------------------------------
+
+type ConflictState = { current: { status: Order["status"]; version: number }; label: string; requestId?: string; keptEdits: boolean };
+type ShortageState = { rows: readonly Shortage[]; requestId?: string; code?: string; status?: number };
+
+function useDetailLinks(orgId: string, userId: string, orderNo: string, fallback: string) {
+  // The way back keeps the list's filter: the note the list left when this order was opened (ERP-S05).
+  const [href, setHref] = useState(fallback);
+  useEffect(() => {
+    try {
+      const note = peekOrderReturn(window.sessionStorage, { userId, orgId, now: Date.now(), orderNo });
+      if (note) setHref(orderBackHref(ordersListHref(orgId), note));
+    } catch {
+      // No storage: the plain list.
+    }
+  }, [orgId, userId, orderNo]);
+  return href;
+}
+
+function OrderView({
+  order,
+  orgId,
+  userId,
+  orderId,
+  refreshOrder,
+  onShipAll,
+}: {
+  order: Order;
+  orgId: string;
+  userId: string;
+  orderId: string;
+  refreshOrder: () => Promise<unknown>;
+  onShipAll?: () => void;
+}) {
+  const { organization } = useShell();
+  const role = organization.role;
+  const scope = useQueryScope();
+  const client = useQueryClient();
+  const narrow = useNarrow();
+  const editor = useRef<LinesEditorHandle>(null);
+  const backHref = useDetailLinks(orgId, userId, order.orderNo, ordersPath(organization));
+
+  const editable = order.status === "DRAFT" && canCreateOrder(role);
+  const canShip = order.status === "CONFIRMED" && (role === "ADMIN" || role === "WAREHOUSE");
+
+  // ---- the reference sellable numbers (판매 가능 (참고)): read when the page opens, again only by [재고 다시 읽기] ------------
+  const refQueries = useQueries({
+    queries: (editable ? order.lines : []).map((line) => ({
+      queryKey: queryKey(scope, "order-line-stock", line.product.id),
+      queryFn: async ({ signal }: { signal: AbortSignal }) =>
+        unwrapRead(await apiFetch(skuSearchPath(orgId, line.product.sku), { signal }), parseStockBalancePage),
+      staleTime: Infinity,
+      refetchOnWindowFocus: false,
+    })),
+  });
+  const references: Record<string, number> = {};
+  (editable ? order.lines : []).forEach((line, index) => {
+    const found = refQueries[index]?.data?.results.find((balance) => balance.product.id === line.product.id);
+    if (found) references[line.product.id] = found.available;
+  });
+  const [rereading, setRereading] = useState(false);
+
+  // ---- the lines being edited ---------------------------------------------------------------------------------------
+  const [lines, setLines] = useState<DraftLine[]>(() => linesFromOrder(order.lines));
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  // The version the edits are based on: the saved order they were read from, or the latest read after a conflict (the person's
+  // edits stay and the next save starts from the latest version).
+  const baseVersion = useRef(order.version);
+  const reseedNext = useRef(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
+  const [server, setServer] = useState<ServerLineProblems | null>(null);
+  const [shortage, setShortage] = useState<ShortageState | null>(null);
+  const [cleared, setCleared] = useState<ReadonlySet<string>>(() => new Set());
+  const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const [confirmedNote, setConfirmedNote] = useState(false);
+  const [flash, setFlash] = useState<string | null>(null);
+
+  function resetMarks() {
+    setSubmitted(false);
+    setTouched(new Set());
+    setServer(null);
+    setShortage(null);
+    setCleared(new Set());
+  }
+
+  function seed(from: Order) {
+    setLines(linesFromOrder(from.lines, references));
+    baseVersion.current = from.version;
+    reseedNext.current = false;
+    resetMarks();
+  }
+
+  // The saved order moved (a save, a confirm, another tab) and nothing is edited: take it. Edits are never replaced by a read.
+  useEffect(() => {
+    if (!editable) return;
+    if (reseedNext.current || (order.version !== baseVersion.current && !isDraftChanged(linesRef.current))) seed(order);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order]);
+
+  // The reference numbers read after the lines were made: put them on the saved lines. An added line keeps the number its search gave.
+  const editorLines = lines.map((line) => (references[line.productId] !== undefined ? { ...line, available: references[line.productId] } : line));
+  const dirty = editable && isDraftChanged(lines);
+  const shownCount = activeLines(lines).length;
+
+  function editedLine(key: string) {
+    setCleared((previous) => new Set(previous).add(key));
+    setServer((previous) => {
+      if (!previous || previous.rows[key] === undefined) return previous;
+      const rows = { ...previous.rows };
+      delete rows[key];
+      return { ...previous, rows };
+    });
+  }
+
+  function changeLines(next: DraftLine[]) {
+    if (activeLines(next).length !== activeLines(lines).length) {
+      setServer((previous) => (previous && previous.list ? { ...previous, list: null } : previous));
+    }
+    setLines(next);
+  }
+
+  // ---- the writes ---------------------------------------------------------------------------------------------------
+  const update = useWrite({ action: "draft-update", target: orderId });
+  const confirm = useWrite({ action: "confirm", target: orderId, readOrder: () => apiFetch(orderPath(orgId, orderId)) });
+  const updateAlert = useRef<HTMLDivElement>(null);
+  const confirmAlert = useRef<HTMLDivElement>(null);
+  const conflictAlert = useRef<HTMLDivElement>(null);
+  const shortageAlert = useRef<HTMLDivElement>(null);
+  const successAlert = useRef<HTMLDivElement>(null);
+  const lastTry = useRef<"save" | "confirm">("save");
+
+  const updateState = update.state;
+  const confirmState = confirm.state;
+  const updateKind = updateState.outcome?.classification.kind;
+  const confirmKind = confirmState.outcome?.classification.kind;
+  const updateChecking = updateState.status === "sending" && updateState.phase === "recheck";
+  const confirmChecking = confirmState.status === "sending" && confirmState.phase === "recheck";
+  const updateSending = updateState.status === "sending" && !updateChecking;
+  const confirmSending = confirmState.status === "sending" && !confirmChecking;
+  const updateUnconfirmed = updateState.status === "unconfirmed" || updateChecking;
+  const confirmUnconfirmed = confirmState.status === "unconfirmed" || confirmChecking;
+  const lastUpdatePending = useRef(updateState.pending);
+  if (updateState.pending) lastUpdatePending.current = updateState.pending;
+  const lastConfirmPending = useRef(confirmState.pending);
+  if (confirmState.pending) lastConfirmPending.current = confirmState.pending;
+  const updatePending = updateState.pending ?? lastUpdatePending.current;
+  const confirmPending = confirmState.pending ?? lastConfirmPending.current;
+
+  // A send of one action holds the other until it has an answer; an unconfirmed one holds only its own action (and a save of unknown
+  // result also holds [주문 확정]: the latest saved version is not known).
+  const saveHeld = update.locked || confirmSending;
+  const confirmHeld = confirm.locked || updateSending || updateUnconfirmed || update.locked;
+  const editorLocked = update.locked || confirmSending || !editable;
+
+  const denied =
+    updateKind === "access-denied" ? updateState.outcome?.problem?.status
+    : confirmKind === "access-denied" ? confirmState.outcome?.problem?.status
+    : undefined;
+
+  // The one-time note of a draft saved on ERP-S06 (the order id is the note's): taken once, on arrival.
+  const flashTaken = useRef(false);
+  useEffect(() => {
+    if (flashTaken.current) return;
+    flashTaken.current = true;
+    try {
+      const note = takeDraftFlash(window.sessionStorage, { userId, orgId, now: Date.now(), orderId });
+      if (note) setFlash(note.orderNo);
+    } catch {
+      // No storage: no alert.
+    }
+  }, [userId, orgId, orderId]);
+
+  // The focus goes to the alert a result puts up (DESIGN: 포커스는 알림). 400 goes to the first problem; a conflict waits for the read.
+  useEffect(() => {
+    if (!updateState.outcome) return;
+    if (["storage-busy", "not-sent", "rejected", "key-conflict", "unconfirmed"].includes(updateState.outcome.classification.kind)) {
+      updateAlert.current?.focus();
+    }
+  }, [updateState.outcome]);
+  useEffect(() => {
+    if (!confirmState.outcome) return;
+    if (["storage-busy", "not-sent", "rejected", "key-conflict", "unconfirmed"].includes(confirmState.outcome.classification.kind)) {
+      confirmAlert.current?.focus();
+    }
+  }, [confirmState.outcome]);
+  useEffect(() => {
+    if (shortage) shortageAlert.current?.focus();
+  }, [shortage]);
+  useEffect(() => {
+    if (conflict) (conflictAlert.current ?? document.getElementById("page-title"))?.focus();
+  }, [conflict]);
+  // The note shows once the page has read the confirmed order (the alert is not drawn over a draft), so the focus waits for it.
+  const confirmedShown = confirmedNote && order.status !== "DRAFT";
+  useEffect(() => {
+    if (confirmedShown) successAlert.current?.focus();
+  }, [confirmedShown]);
+
+  function focusTitle() {
+    document.getElementById("page-title")?.focus();
+  }
+
+  function goTo(target: string | null) {
+    if (target === null) return;
+    if (target === "list") editor.current?.focusSearch();
+    else editor.current?.focusQuantity(target);
+  }
+
+  function focusFirst(found: { list: string | null; rows: Record<string, string> }) {
+    if (found.list) {
+      editor.current?.focusSearch();
+      return;
+    }
+    const first = lines.find((line) => found.rows[line.key] !== undefined);
+    if (first) editor.current?.focusQuantity(first.key);
+  }
+
+  // The server answered with the order (or the check read it): put it in the cache and read the order and its history again, so
+  // the version, the status and the history on screen are the server's.
+  async function takeServerOrder(data: unknown) {
+    const parsed = parseOrderDetail(data);
+    if (parsed) client.setQueryData(orderKey(scope, orderId), parsed);
+    void client.invalidateQueries({ queryKey: orderHistoryKey(scope, orderId) });
+    await refreshOrder();
+  }
+
+  // A conflict names the order as it is now. The page reads it again (and the edits of a draft stay).
+  async function stateConflict(problem: Problem | undefined, which: "save" | "confirm") {
+    const found = problem?.code === "ORDER_STATE_CONFLICT" ? problem.stateConflict : undefined;
+    reseedNext.current = false;
+    await refreshOrder();
+    const latest = client.getQueryData<Order>(orderKey(scope, orderId));
+    const status = (latest?.status ?? found?.currentStatus) as Order["status"] | undefined;
+    const version = latest?.version ?? found?.currentVersion;
+    if (!status || version === undefined) return;
+    const stays = status === "DRAFT" && isDraftChanged(linesRef.current);
+    if (status === "DRAFT") baseVersion.current = version;
+    setConflict({ current: { status, version }, label: label[which], requestId: problem?.requestId, keptEdits: stays });
+  }
+
+  async function afterSave(result: WriteOutcome | null) {
+    if (!result) return;
+    const kind = result.classification.kind;
+    if (kind === "success") {
+      reseedNext.current = true;
+      resetMarks();
+      setConflict(null);
+      await takeServerOrder(result.data);
+      focusTitle();
+      return;
+    }
+    if (kind === "invalid-input" && result.problem?.code === "INVALID_INPUT") {
+      const found = serverLineProblems(result.problem.errors, activeLines(lines));
+      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0) {
+        const fallback = result.problem.detail || result.problem.title;
+        if (fallback) found.other.push(fallback);
+      }
+      setServer(found);
+      focusFirst(found);
+      return;
+    }
+    if (kind === "business-conflict") await stateConflict(result.problem, "save");
+  }
+
+  async function afterConfirm(result: WriteOutcome | null) {
+    if (!result) return;
+    const kind = result.classification.kind;
+    if (kind === "success") {
+      resetMarks();
+      setConflict(null);
+      setConfirmedNote(true);
+      await takeServerOrder(result.data);
+      return;
+    }
+    if (kind === "business-conflict") {
+      if (result.problem?.code === "INSUFFICIENT_STOCK") {
+        setCleared(new Set());
+        setShortage({
+          rows: result.problem.shortages ?? [],
+          requestId: result.requestId,
+          code: result.problem.code,
+          status: result.problem.status,
+        });
+        return;
+      }
+      await stateConflict(result.problem, "confirm");
+    }
+  }
+
+  async function save() {
+    if (saveHeld || !editable) return;
+    lastTry.current = "save";
+    setFlash(null);
+    setConfirmedNote(false);
+    setConflict(null);
+    setSubmitted(true);
+    setServer(null);
+    const found = clientLineErrors(lines);
+    if (found.list || Object.keys(found.rows).length > 0) {
+      focusFirst(found);
+      return;
+    }
+    const body = updateRequestBody(lines, baseVersion.current);
+    if (!body) return;
+    await afterSave(await update.submit(body));
+  }
+
+  async function confirmOrder() {
+    if (confirmHeld || !editable || dirty) return;
+    lastTry.current = "confirm";
+    setFlash(null);
+    setConfirmedNote(false);
+    setConflict(null);
+    setShortage(null);
+    await afterConfirm(await confirm.submit({ version: order.version }));
+  }
+
+  async function recheckSave() {
+    await afterSave(await update.recheck());
+  }
+
+  async function recheckConfirm() {
+    await afterConfirm(await confirm.recheck());
+  }
+
+  async function rereadStock() {
+    setRereading(true);
+    try {
+      await Promise.all(refQueries.map((query) => query.refetch()));
+    } finally {
+      setRereading(false);
+    }
+  }
+
+  // ---- 수정 취소 (SB-09-1 number 4) ---------------------------------------------------------------------------------
+  const [discarding, setDiscarding] = useState(false);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+
+  function discardEdits() {
+    setDiscarding(false);
+    seed(order);
+    setConflict(null);
+  }
+
+  // ---- drawing ------------------------------------------------------------------------------------------------------
+  if (denied === 403 || denied === 404) {
+    return (
+      <AccessState
+        kind={denied === 403 ? "forbidden" : "not-found"}
+        href={ordersPath(organization)}
+        linkLabel="주문 목록으로 돌아가기"
+        message="이 주문은 관리자와 영업 담당만 고칠 수 있습니다."
+      />
+    );
+  }
+
+  const excess = excessRowCount(editorLines);
+  const shortageKeys = shortage ? shortageRows(lines, shortage.rows) : {};
+  const shortageErrors: Record<string, string> = {};
+  const tinted = new Set<string>();
+  for (const [key, row] of Object.entries(shortageKeys)) {
+    if (cleared.has(key)) continue;
+    shortageErrors[key] = shortageMessage(row);
+    tinted.add(key);
+  }
+  const base = visibleLineErrors(lines, { submitted, touched, server });
+  const errors = { list: base.list, rows: { ...base.rows, ...shortageErrors } };
+
+  const serverSummary: InputProblem[] =
+    server && updateKind === "invalid-input"
+      ? lineProblemList(activeLines(lines), { list: server.list, rows: server.rows }, server.other, server.kinds).map((problem) => ({
+          label: problem.label,
+          message: problem.message,
+          fieldId: problem.target ?? undefined,
+        }))
+      : [];
+  const localSummary: InputProblem[] =
+    submitted && serverSummary.length === 0
+      ? lineProblemList(activeLines(lines), base).map((problem) => ({ label: problem.label, message: problem.message, fieldId: problem.target ?? undefined }))
+      : [];
+
+  const hintId = "order-save-hint";
+  const excessId = "order-excess-caption";
+  const confirmDescribedBy = dirty ? hintId : excess > 0 ? excessId : undefined;
+  const stateLine =
+    order.status === "DRAFT" ? (
+      <>
+        {`버전 ${order.version} · 마지막 저장 `}
+        <KoreaTime value={order.updatedAt} style="detail" />
+      </>
+    ) : order.status === "CONFIRMED" && order.confirmedAt ? (
+      <>
+        {`버전 ${order.version} · 확정 `}
+        <KoreaTime value={order.confirmedAt} style="detail" />
+      </>
+    ) : order.status === "SHIPPED" && order.shippedAt ? (
+      <>
+        {`버전 ${order.version} · 출고 `}
+        <KoreaTime value={order.shippedAt} style="detail" />
+      </>
+    ) : (
+      `버전 ${order.version}`
+    );
+
+  const saveButton = (
+    <Button
+      variant={dirty ? "primary" : "secondary"}
+      onClick={() => void save()}
+      loading={updateSending}
+      loadingLabel="저장 중"
+      disabled={!dirty || saveHeld}
+      className="min-w-30 max-md:min-w-36"
+    >
+      초안 저장
+    </Button>
+  );
+  const confirmButton = (
+    <Button
+      variant={dirty ? "secondary" : "primary"}
+      onClick={() => void confirmOrder()}
+      loading={confirmSending}
+      loadingLabel="확정 중"
+      disabled={dirty || confirmHeld}
+      aria-describedby={confirmDescribedBy}
+      className="min-w-30 max-md:min-w-36"
+    >
+      주문 확정
+    </Button>
+  );
+  const cancelEditButton = (
+    <Button ref={cancelButton} onClick={() => setDiscarding(true)} disabled={update.locked}>
+      수정 취소
+    </Button>
+  );
+
+  const actions = editable ? (
+    narrow ? (
+      <div data-bottom-bar className="bottom-bar flex items-center justify-between gap-2">
+        {saveButton}
+        {confirmButton}
+      </div>
+    ) : (
+      <div className="flex flex-col items-end gap-1">
+        <div className={wideBar}>
+          {!dirty && excess > 0 && (
+            <span id={excessId} className="text-caption text-warning-text">
+              {`판매 가능 초과 ${excess}행`}
+            </span>
+          )}
+          {dirty && cancelEditButton}
+          {confirmButton}
+          {dirty && saveButton}
+        </div>
+        {dirty && (
+          <p id={hintId} className="text-caption text-muted">
+            저장 후 확정할 수 있습니다
+          </p>
+        )}
+      </div>
+    )
+  ) : canShip ? (
+    <div data-bottom-bar className="bottom-bar flex items-center gap-2 max-md:justify-between">
+      <span className="hidden text-body-strong text-strong max-md:inline">{`품목 ${order.lines.length}개`}</span>
+      <Button variant="primary" onClick={onShipAll} className="min-w-30 max-md:min-w-36">
+        전체 출고
+      </Button>
+    </div>
+  ) : undefined;
+
+  const keyConflictHref = orderDetailHref(orgId, orderId);
+  const updateDetail = updateState.outcome?.problem;
+  const confirmDetail = confirmState.outcome?.problem;
+
+  return (
+    <div className="flex min-w-0 max-w-items flex-col gap-6 max-md:gap-4">
+      <DirtyGuard dirty={dirty && !updateUnconfirmed} summary={draftLeaveSummary(shownCount)} />
+      <a
+        href={backHref}
+        className="inline-flex min-h-5.5 items-center gap-1 self-start text-caption pointer-coarse:min-h-11 max-md:min-h-11"
+      >
+        <Icon icon={ArrowLeft} />
+        주문 목록
+      </a>
+
+      <div className="flex min-w-0 flex-col gap-2">
+        <PageHead
+          sticky={editable}
+          title={
+            <>
+              {"주문 "}
+              <span className="font-mono text-mono-title">{order.orderNo}</span>
+              {" "}
+              <StatusBadge status={order.status} className="align-middle" />
+            </>
+          }
+          actions={actions}
+        />
+        <p role="status" aria-live="polite" data-slot="order-state-line" className="text-caption text-muted">
+          {stateLine}
+        </p>
+      </div>
+
+      <div className="flex min-w-0 flex-col gap-4">
+        {editable && dirty && narrow && (
+          <div className="flex items-center gap-3">
+            {cancelEditButton}
+            <p id={hintId} className="text-caption text-muted">
+              저장 후 확정할 수 있습니다
+            </p>
+          </div>
+        )}
+        {flash && <DraftSavedAlert orderNo={flash} />}
+        {confirmedShown && (
+          <InlineAlert ref={successAlert} tabIndex={-1} tone="success" data-slot="confirm-success-alert" title="주문을 확정했습니다" />
+        )}
+        {conflict && <StateConflictAlert conflict={conflict} alertRef={conflictAlert} />}
+        {shortage && (
+          <ShortageAlert
+            alertRef={shortageAlert}
+            shortages={shortage.rows}
+            requestId={shortage.requestId}
+            code={shortage.code}
+            status={shortage.status}
+            rereading={rereading}
+            onReread={() => void rereadStock()}
+            onGoToSku={(sku) => {
+              const line = activeLines(lines).find((candidate) => candidate.sku === sku);
+              if (line) editor.current?.focusQuantity(line.key);
+            }}
+            onGoFirst={() => {
+              const first = shortage.rows.map((row) => activeLines(lines).find((line) => line.sku === row.sku)).find(Boolean);
+              if (first) editor.current?.focusQuantity(first.key);
+            }}
+          />
+        )}
+        {serverSummary.length > 0 && <InvalidInputAlert problems={serverSummary} requestId={updateState.outcome?.requestId} onGo={goTo} />}
+        {localSummary.length >= 2 && <InvalidInputAlert problems={localSummary} local onGo={goTo} />}
+
+        <WriteAlerts
+          action="save"
+          write={update}
+          kind={updateKind}
+          pending={updatePending}
+          unconfirmed={updateUnconfirmed}
+          checking={updateChecking}
+          alertRef={updateAlert}
+          keyHref={keyConflictHref}
+          problem={updateDetail}
+          requestId={updateState.outcome?.requestId}
+          onResubmit={() => void (lastTry.current === "save" ? save() : confirmOrder())}
+          onRecheck={() => void recheckSave()}
+        />
+        <WriteAlerts
+          action="confirm"
+          write={confirm}
+          kind={confirmKind}
+          pending={confirmPending}
+          unconfirmed={confirmUnconfirmed}
+          checking={confirmChecking}
+          alertRef={confirmAlert}
+          keyHref={keyConflictHref}
+          problem={confirmDetail}
+          requestId={confirmState.outcome?.requestId}
+          onResubmit={() => void (lastTry.current === "save" ? save() : confirmOrder())}
+          onRecheck={() => void recheckConfirm()}
+        />
+
+        {editable && dirty && (
+          <InlineAlert tone="info" data-slot="unsaved-alert" title="저장하지 않은 수정이 있습니다">
+            확정은 마지막으로 저장한 버전에서 진행됩니다. 먼저 초안을 저장하세요.
+          </InlineAlert>
+        )}
+
+        {editable ? (
+          <form
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+            aria-busy={updateSending || undefined}
+          >
+            <LinesEditor
+              ref={editor}
+              lines={editorLines}
+              onChange={changeLines}
+              errors={errors}
+              locked={editorLocked}
+              onEdit={editedLine}
+              onLeave={(key) => setTouched((previous) => new Set(previous).add(key))}
+              tracking
+              head="own"
+              tinted={tinted}
+            />
+          </form>
+        ) : (
+          <ReadOnlyLines order={order} narrow={narrow} />
+        )}
+      </div>
+
+      <OrderHistory orgId={orgId} orderId={orderId} status={order.status} />
+
+      <AlertDialog open={discarding} onOpenChange={setDiscarding}>
+        <AlertDialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (cancelButton.current?.isConnected) cancelButton.current.focus();
+            else focusTitle();
+          }}
+        >
+          <DialogHeader>
+            <AlertDialogTitle>저장하지 않은 수정을 버릴까요?</AlertDialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <AlertDialogDescription>
+              {`마지막으로 저장한 초안(버전 ${order.version})으로 되돌립니다. 고친 수량과 추가·삭제한 품목이 사라집니다.`}
+            </AlertDialogDescription>
+          </DialogBody>
+          <DialogFooter>
+            <AlertDialogCancel>계속 편집</AlertDialogCancel>
+            <AlertDialogAction variant="danger" onClick={discardEdits}>
+              수정 버리기
+            </AlertDialogAction>
+          </DialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+// ---- the results every order write shares --------------------------------------------------------------------------------
+
+function WriteAlerts({
+  action,
+  write,
+  kind,
+  pending,
+  unconfirmed,
+  checking,
+  alertRef,
+  keyHref,
+  problem,
+  requestId,
+  onResubmit,
+  onRecheck,
+}: {
+  action: "save" | "confirm";
+  write: UseWrite;
+  kind: WriteOutcome["classification"]["kind"] | undefined;
+  pending: { sentAt: number; requestId?: string; canRecheck: boolean } | undefined;
+  unconfirmed: boolean;
+  checking: boolean;
+  alertRef: React.Ref<HTMLDivElement>;
+  keyHref: string;
+  problem: Problem | undefined;
+  requestId: string | undefined;
+  onResubmit: () => void;
+  onRecheck: () => void;
+}) {
+  const status = write.state.status;
+  const name = label[action];
+  // 「주문은 바뀌지 않았습니다」 (the order is not changed) is DESIGN's sentence for the confirm; a save says the input is kept.
+  const order = action === "confirm";
+  return (
+    <>
+      {status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={onResubmit} loading={false} />}
+      {status === "settled" && kind === "storage-busy" && (
+        <StorageBusyAlert alertRef={alertRef} label={name} requestId={requestId} order={order} />
+      )}
+      {status === "settled" && kind === "not-sent" && <NotSentAlert alertRef={alertRef} label={name} order={order} />}
+      {status === "settled" &&
+        (kind === "rejected" ||
+          (kind === "business-conflict" && problem?.code !== "INSUFFICIENT_STOCK" && problem?.code !== "ORDER_STATE_CONFLICT")) && (
+          <RejectedAlert alertRef={alertRef} detail={problem?.detail} requestId={requestId} code={problem?.code} status={problem?.status} />
+        )}
+      {(status === "settled" || status === "unconfirmed") && kind === "key-conflict" && (
+        <KeyConflictAlert
+          alertRef={alertRef}
+          label={name}
+          verb="저장"
+          href={keyHref}
+          requestId={requestId}
+          code={problem?.code}
+          status={problem?.status}
+        />
+      )}
+      {unconfirmed && kind !== "key-conflict" && pending && (
+        <PendingOrderAlert
+          alertRef={alertRef}
+          label={name}
+          sentAt={pending.sentAt}
+          requestId={pending.requestId}
+          canRecheck={pending.canRecheck}
+          checking={checking}
+          notSent={kind === "not-sent"}
+          onRecheck={onRecheck}
+        />
+      )}
+    </>
+  );
+}
+
+// 409 ORDER_STATE_CONFLICT (DESIGN 쓰기 table: warning + the current status badge + the version; the page has read the order again).
+// The sentences are Claude's proposal: the sheets give the alert no words (listed in the Task 8 report).
+function StateConflictAlert({ conflict, alertRef }: { conflict: ConflictState; alertRef: React.Ref<HTMLDivElement> }) {
+  const sentence =
+    conflict.current.status === "CONFIRMED"
+      ? "이미 확정된 주문입니다."
+      : conflict.current.status === "SHIPPED"
+        ? "이미 출고된 주문입니다."
+        : "다른 곳에서 고쳐 버전이 달라졌습니다. 최신 버전을 불러왔습니다.";
+  return (
+    <InlineAlert
+      ref={alertRef}
+      tone="warning"
+      data-slot="state-conflict-alert"
+      title="주문 상태가 바뀌었습니다"
+      meta={<RequestMeta requestId={conflict.requestId} />}
+    >
+      <span className="inline-flex flex-wrap items-center gap-x-2">
+        <span>현재 상태</span>
+        <StatusBadge status={conflict.current.status} />
+        <span>{`· 버전 ${conflict.current.version}`}</span>
+      </span>
+      <br />
+      {`${sentence} ${conflict.label} 요청은 적용되지 않았습니다.`}
+      {conflict.keptEdits && " 고친 내용은 그대로 있습니다. 확인한 뒤 다시 저장하세요."}
+    </InlineAlert>
+  );
+}
+
+// ---- the lines as text (CONFIRMED, SHIPPED, and a draft seen by WAREHOUSE) -------------------------------------------------
+
+function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
+  const count = order.lines.length;
+  return (
+    <section aria-labelledby="order-lines-title" data-slot="order-lines" className="flex min-w-0 flex-col gap-3">
+      <h2 id="order-lines-title" className={narrow ? "sr-only" : "text-body-strong text-strong"}>
+        {`품목 ${formatCount(count)}개`}
+      </h2>
+      {narrow ? (
+        <ul aria-label="품목 목록" className="m-0 flex list-none flex-col divide-y divide-hairline rounded-md border border-panel bg-surface-1 p-0">
+          {order.lines.map((line) => (
+            <li key={line.id} className="flex flex-col gap-1 px-3 py-3">
+              <div className="flex min-w-0 items-baseline gap-2">
+                <span className="shrink-0 font-mono text-mono text-strong">{line.product.sku}</span>
+                <span className="min-w-0 truncate text-caption text-muted" title={line.product.name}>
+                  {line.product.name}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2 text-caption text-muted">
+                <span>수량(개)</span>
+                <Quantity value={line.quantity} size="key" tone="strong" />
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Table label="품목 목록" className="max-w-items">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="w-14">#</TableHead>
+              <TableHead className="w-48">SKU</TableHead>
+              <TableHead>상품</TableHead>
+              <TableHead className="num w-40">수량</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {order.lines.map((line, index) => (
+              <TableRow key={line.id}>
+                <TableCell className="num text-muted">{index + 1}</TableCell>
+                <TableCell className="font-mono text-mono text-default">{line.product.sku}</TableCell>
+                <TableCell className="max-w-0 truncate text-default" title={line.product.name}>
+                  {line.product.name}
+                </TableCell>
+                <TableCell className="num">
+                  <Quantity value={line.quantity} size="key" tone="strong" />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </section>
+  );
+}

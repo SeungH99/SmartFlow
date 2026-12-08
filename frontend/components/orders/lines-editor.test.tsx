@@ -34,8 +34,16 @@ function line(n: number, quantityText = "", available?: number): DraftLine {
 }
 
 // ---- harness ----------------------------------------------------------------------------------------------------
-type HarnessProps = { initial?: DraftLine[]; locked?: boolean; submitted?: boolean; onLines?: (lines: DraftLine[]) => void };
-function Harness({ initial = [], locked = false, submitted = false, onLines }: HarnessProps) {
+type HarnessProps = {
+  initial?: DraftLine[];
+  locked?: boolean;
+  submitted?: boolean;
+  onLines?: (lines: DraftLine[]) => void;
+  tracking?: boolean;
+  head?: "bar" | "own";
+  tinted?: ReadonlySet<string>;
+};
+function Harness({ initial = [], locked = false, submitted = false, onLines, tracking = false, head, tinted }: HarnessProps) {
   const [lines, setLines] = useState<DraftLine[]>(initial);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
   const ref = useRef<LinesEditorHandle>(null);
@@ -52,6 +60,9 @@ function Harness({ initial = [], locked = false, submitted = false, onLines }: H
         errors={errors}
         locked={locked}
         onLeave={(key) => setTouched((previous) => new Set(previous).add(key))}
+        tracking={tracking}
+        head={head}
+        tinted={tinted}
       />
     </QueryProvider>
   );
@@ -414,6 +425,81 @@ describe("below 768px", () => {
 
   test("the count heading stays for screen readers only; the sheet shows the count in the bottom bar", () => {
     render(<Harness />);
-    expect(screen.getByRole("heading", { level: 2, name: "품목 0 / 20" }).parentElement!.className).toContain("max-md:sr-only");
+    expect(screen.getByRole("heading", { level: 2, name: "품목 0 / 20" }).parentElement!.parentElement!.className).toContain("max-md:sr-only");
+  });
+});
+
+// ---- ERP-S07: the editor on the lines of a saved order (tracking) -----------------------------------------------------
+describe("tracking the saved version", () => {
+  const saved = (n: number, quantity: number): DraftLine => ({
+    key: `s-${n}`,
+    productId: `p-${n}`,
+    sku: `TWL-${4000 + n}`,
+    name: `수건 ${n}호`,
+    quantityText: String(quantity),
+    savedQuantity: quantity,
+    available: 100,
+  });
+
+  test("a changed quantity says 「수정됨 · 저장값 n」, an added line says 「추가됨」, an untouched one says nothing", async () => {
+    const user = userEvent.setup();
+    render(<Harness tracking head="own" initial={[saved(1, 360), saved(2, 12)]} />);
+    expect(screen.queryByText(/수정됨|추가됨/)).toBeNull();
+    await user.type(screen.getByRole("textbox", { name: "1행 TWL-4001 수량" }), "0");
+    expect(screen.getByText("수정됨 · 저장값 360")).toBeTruthy();
+    await user.click(skuBox());
+    await user.type(skuBox(), "TWL-4003");
+    await screen.findByRole("option", { name: /TWL-4003/ });
+    await user.keyboard("{Enter}");
+    await user.click(screen.getByRole("button", { name: /품목 추가/ }));
+    expect(screen.getByText("추가됨")).toBeTruthy();
+  });
+
+  test("deleting a saved line keeps it struck through with [되살리기] (the focus goes there) and the head says 「삭제 n」 without counting it", async () => {
+    const user = userEvent.setup();
+    const seen: DraftLine[][] = [];
+    render(<Harness tracking head="own" initial={[saved(1, 360), saved(2, 12)]} onLines={(next) => seen.push(next)} />);
+    await user.click(screen.getByRole("button", { name: "2행 TWL-4002 삭제" }));
+    expect(screen.getByRole("heading", { level: 2, name: "품목 1 / 20" })).toBeTruthy();
+    expect(screen.getByText("· 삭제 1")).toBeTruthy();
+    expect(screen.getByText("삭제됨 · 저장값 12")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "TWL-4002 되살리기" }));
+    // The line keeps its place in the list and is marked, not dropped.
+    expect(seen.at(-1)!.map((item) => [item.key, item.removed === true])).toEqual([["s-1", false], ["s-2", true]]);
+    // The head stays in every width in "own" mode.
+    expect(screen.getByRole("heading", { level: 2, name: "품목 1 / 20" }).parentElement!.parentElement!.className).not.toContain("sr-only");
+  });
+
+  test("[되살리기] puts the saved quantity back and the focus on the quantity; picking the deleted product again does the same", async () => {
+    const user = userEvent.setup();
+    render(<Harness tracking head="own" initial={[saved(1, 360), saved(2, 12)]} />);
+    await user.type(screen.getByRole("textbox", { name: "2행 TWL-4002 수량" }), "9");
+    await user.click(screen.getByRole("button", { name: "2행 TWL-4002 삭제" }));
+    await user.click(screen.getByRole("button", { name: "TWL-4002 되살리기" }));
+    const box = screen.getByRole("textbox", { name: "2행 TWL-4002 수량" }) as HTMLInputElement;
+    expect(box.value).toBe("12");
+    expect(document.activeElement).toBe(box);
+
+    await user.click(screen.getByRole("button", { name: "2행 TWL-4002 삭제" }));
+    await user.click(skuBox());
+    await user.type(skuBox(), "TWL-4002");
+    await screen.findByRole("option", { name: /TWL-4002/ });
+    await user.keyboard("{Enter}");
+    await user.click(screen.getByRole("button", { name: /품목 추가/ }));
+    expect(screen.queryByText(/삭제됨/)).toBeNull();
+    expect(screen.getAllByRole("textbox", { name: /TWL-4002 수량/ })).toHaveLength(1);
+  });
+
+  test("the lines the server named short are tinted and carry their sentence", () => {
+    render(
+      <Harness
+        tracking
+        head="own"
+        initial={[saved(1, 360), saved(2, 12)]}
+        tinted={new Set(["s-2"])}
+      />,
+    );
+    expect(screen.getByRole("textbox", { name: "2행 TWL-4002 수량" }).closest("tr")!.className).toContain("bg-danger-bg");
+    expect(screen.getByRole("textbox", { name: "1행 TWL-4001 수량" }).closest("tr")!.className).not.toContain("bg-danger-bg");
   });
 });

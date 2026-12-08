@@ -605,42 +605,14 @@ describe("the way back from a detail", () => {
   });
 });
 
-// ---- hand-off from the draft screen (Task 7) -----------------------------------------------------------------------
-describe("hand-off from the draft screen", () => {
-  const flash = { userId, orgId, orderId: "o-6", orderNo: "SO-2026-001286", savedAt: Date.now() };
-
-  test("the success alert names the order number, the new row is marked, the title keeps the focus, and the note is used once", async () => {
-    saveDraftFlash(sessionStorage, flash);
-    const view = screenFor();
-    const alert = await waitFor(() => {
-      const node = document.querySelector<HTMLElement>("[data-slot=draft-saved-alert]");
-      expect(node).not.toBeNull();
-      return node!;
-    });
-    expect(alert.getAttribute("role")).toBe("status");
-    expect(alert.textContent).toBe("초안 주문 SO-2026-001286을 저장했습니다");
-    expect(rowOf("SO-2026-001286").className).toContain("row-mark");
-    expect(rowOf("SO-2026-001286").hasAttribute("data-row-mark")).toBe(true);
-    expect(rowOf("SO-2026-001285").className).not.toContain("row-mark");
-    expect(sessionStorage.getItem(draftFlashKey)).toBeNull();
-    view.unmount();
+// ---- the draft note belongs to the detail page (Task 8) --------------------------------------------------------------
+describe("the draft note", () => {
+  test("the list leaves the note for the order detail: no alert, no row mark, and the note stays", async () => {
+    saveDraftFlash(sessionStorage, { userId, orgId, orderId: "o-6", orderNo: "SO-2026-001286", savedAt: Date.now() });
     screenFor();
     await act(async () => {});
     expect(document.querySelector("[data-slot=draft-saved-alert]")).toBeNull();
-  });
-
-  test("a note of another user or organization shows nothing and is removed", async () => {
-    saveDraftFlash(sessionStorage, { ...flash, userId: "user-2" });
-    screenFor();
-    await act(async () => {});
-    expect(document.querySelector("[data-slot=draft-saved-alert]")).toBeNull();
-    expect(sessionStorage.getItem(draftFlashKey)).toBeNull();
-  });
-
-  test("a note whose order is not on the page still shows the alert and marks nothing", async () => {
-    saveDraftFlash(sessionStorage, { ...flash, orderId: "o-404" });
-    screenFor();
-    await waitFor(() => expect(document.querySelector("[data-slot=draft-saved-alert]")).not.toBeNull());
     expect(document.querySelectorAll("[data-row-mark]")).toHaveLength(0);
+    expect(sessionStorage.getItem(draftFlashKey)).not.toBeNull();
   });
 });

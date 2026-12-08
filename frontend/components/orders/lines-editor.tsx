@@ -14,6 +14,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useNarrow } from "@/components/use-narrow";
 import { formatCount } from "@/lib/format";
 import {
+  activeLines,
+  excessRowCount,
+  lineChange,
   lineMessages,
   maxOrderLines,
   referenceExcess,
@@ -21,10 +24,17 @@ import {
   type LineErrors,
 } from "@/lib/order-lines";
 import { cleanQuantityInput, formatQuantityInput } from "@/lib/quantity";
+import { cn } from "@/lib/utils";
 
 // The line item editor (DESIGN LineItemEditor, SB-ERP-S06-1440-empty, -1440-limit and -390). ERP-S06 uses it for the new draft and
-// ERP-S07 will use it for the draft it edits. The lines are the parent's state (`lines`, `onChange`), in the order the person
-// entered them; this component owns the SKU search, the focus moves and which messages show.
+// ERP-S07 uses the same component for the draft it edits (`tracking`). The lines are the parent's state (`lines`, `onChange`), in
+// the order the person entered them; this component owns the SKU search, the focus moves and which messages show.
+//
+//   tracking  (ERP-S07, Decisions 127) the lines know what the last saved version had (`savedQuantity`). A changed quantity says
+//             「수정됨 · 저장값 n」, a new line 「추가됨」. Deleting a saved line keeps it at the bottom (struck through,
+//             「삭제됨 · 저장값 n」, [되살리기]) until the draft is saved; the head says 「삭제 n」. The focus goes to its
+//             [되살리기], and a restore puts the saved quantity back and the focus on the quantity. Adding a product whose saved line
+//             was deleted restores that line. A deleted line is not counted and is not in the request.
 //
 //   adding    pick a product in the combobox, press [품목 추가]: the line is added at the bottom (never twice for one product, up to
 //             20) and the focus goes to its quantity. The combobox is cleared and takes the next one.
@@ -58,11 +68,17 @@ type Props = {
   onEdit?: (key: string) => void;
   // The person left a quantity field that has text: its message may show from now on (visibleLineErrors).
   onLeave?: (key: string) => void;
+  // ERP-S07: show what changed against the saved version, keep deleted saved lines for [되살리기].
+  tracking?: boolean;
+  // "bar": the count lives in the fixed bottom bar below 768px (ERP-S06). "own": the head stays and carries the count (ERP-S07).
+  head?: "bar" | "own";
+  // Rows with a danger tint (409 INSUFFICIENT_STOCK). Their message is in `errors.rows`.
+  tinted?: ReadonlySet<string>;
   ref?: Ref<LinesEditorHandle>;
 };
 
 type Picked = { product: { id: string; sku: string; name: string }; available: number };
-type Target = { kind: "quantity"; key: string; token: number } | { kind: "add"; token: number };
+type Target = { kind: "quantity"; key: string; token: number } | { kind: "restore"; key: string; token: number } | { kind: "add"; token: number };
 
 function FieldError({ id, children }: { id: string; children: string }) {
   return (
@@ -99,12 +115,16 @@ export function ReferenceHelp({ side = "bottom", className }: { side?: "top" | "
   );
 }
 
-export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, onLeave, ref }: Props) {
+export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, onLeave, tracking = false, head = "bar", tinted, ref }: Props) {
   const base = useId();
   const narrow = useNarrow();
   const ids = { head: `${base}-head`, search: `${base}-search`, searchError: `${base}-search-error`, limit: `${base}-limit` };
   const qtyId = (key: string) => `${base}-q-${key}`;
   const noteId = (key: string) => `${base}-n-${key}`;
+  const restoreId = (key: string) => `${base}-r-${key}`;
+  // The lines on screen and in the request. A deleted saved line is listed after them (tracking).
+  const shown = activeLines(lines);
+  const removed = lines.filter((line) => line.removed);
   const addButton = useRef<HTMLButtonElement>(null);
   const counter = useRef(0);
 
@@ -114,8 +134,8 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   const [listOpen, setListOpen] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
   const search = useSkuSearch({ text, enabled: listOpen });
-  const atLimit = lines.length >= maxOrderLines;
-  const taken = new Set(lines.map((line) => line.productId));
+  const atLimit = shown.length >= maxOrderLines;
+  const taken = new Set(shown.map((line) => line.productId));
 
   function pick(option: SkuOption) {
     const row = search.balanceOf(option.id);
@@ -135,6 +155,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   useEffect(() => {
     if (!target) return;
     if (target.kind === "add") addButton.current?.focus();
+    else if (target.kind === "restore") document.getElementById(restoreId(target.key))?.focus();
     else document.getElementById(qtyId(target.key))?.focus();
     // qtyId is a function of the stable id base; the token makes a repeated target run again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -166,6 +187,15 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
       focusSearchQuietly();
       return;
     }
+    // A product whose saved line was deleted comes back as that line, not as a second line of the same product.
+    const gone = lines.find((line) => line.removed && line.productId === picked.product.id);
+    if (gone) {
+      restoreLine(gone.key);
+      setText("");
+      setPicked(null);
+      setPickError(null);
+      return;
+    }
     counter.current += 1;
     const key = `l${counter.current}`;
     onChange([
@@ -180,13 +210,36 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
 
   function deleteLine(key: string) {
     if (locked) return;
-    const index = lines.findIndex((line) => line.key === key);
-    if (index < 0) return;
-    const rest = lines.filter((line) => line.key !== key);
-    onChange(rest);
-    const near = rest[index] ?? rest[index - 1];
+    const line = lines.find((candidate) => candidate.key === key);
+    if (!line) return;
     const token = (target?.token ?? 0) + 1;
-    setTarget(near ? { kind: "quantity", key: near.key, token } : { kind: "add", token });
+    if (tracking && line.savedQuantity !== undefined) {
+      // A saved line stays, struck through, until the draft is saved: the focus goes to its [되살리기].
+      onChange(lines.map((candidate) => (candidate.key === key ? { ...candidate, removed: true } : candidate)));
+      onEdit?.(key);
+      setTarget({ kind: "restore", key, token });
+      return;
+    }
+    const index = shown.findIndex((candidate) => candidate.key === key);
+    const rest = lines.filter((candidate) => candidate.key !== key);
+    onChange(rest);
+    const near = shown.filter((candidate) => candidate.key !== key);
+    const next = near[index] ?? near[index - 1];
+    setTarget(next ? { kind: "quantity", key: next.key, token } : { kind: "add", token });
+  }
+
+  // Back to the saved quantity, at the line's own place; the focus goes to its quantity.
+  function restoreLine(key: string) {
+    if (locked) return;
+    const line = lines.find((candidate) => candidate.key === key);
+    if (!line || line.savedQuantity === undefined) return;
+    onEdit?.(key);
+    onChange(
+      lines.map((candidate) =>
+        candidate.key === key ? { ...candidate, removed: false, quantityText: formatQuantityInput(String(line.savedQuantity)) } : candidate,
+      ),
+    );
+    setTarget({ kind: "quantity", key, token: (target?.token ?? 0) + 1 });
   }
 
   function changeQuantity(key: string, raw: string) {
@@ -205,6 +258,16 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   // ---- drawing -----------------------------------------------------------------------------------------------------
   const searchError = pickError ?? errors.list ?? null;
   const describedBy = [searchError ? ids.searchError : null, atLimit ? ids.limit : null].filter(Boolean).join(" ") || undefined;
+  const excessRows = excessRowCount(lines);
+
+  // What changed in a line against the saved version (tracking): 「수정됨 · 저장값 n」 or 「추가됨」.
+  function changeCaption(line: DraftLine): string | null {
+    if (!tracking) return null;
+    const change = lineChange(line);
+    if (change === "added") return "추가됨";
+    if (change === "edited" && line.savedQuantity !== undefined) return `수정됨 · 저장값 ${formatCount(line.savedQuantity)}`;
+    return null;
+  }
 
   // The message of a line: its error, or (with a valid quantity) the caption that the quantity is over the reference number.
   function quantityMessage(line: DraftLine, width: string) {
@@ -261,13 +324,30 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     );
   }
 
+  function restoreButton(line: DraftLine) {
+    return (
+      <Button id={restoreId(line.key)} variant="ghost" size="sm" aria-label={`${line.sku} 되살리기`} disabled={locked} onClick={() => restoreLine(line.key)}>
+        되살리기
+      </Button>
+    );
+  }
+
+  const removedNote = (line: DraftLine) => `삭제됨 · 저장값 ${formatCount(line.savedQuantity ?? 0)}`;
+
   return (
     <section aria-labelledby={ids.head} data-slot="lines-editor" className="flex min-w-0 flex-col gap-4">
-      {/* Below 768px the count lives in the fixed bottom bar (the sheet), so this head is for screen readers only. */}
-      <div className="flex items-baseline justify-between gap-4 max-md:sr-only">
-        <h2 id={ids.head} className="text-body-strong text-strong">
-          {`품목 ${lines.length} / ${maxOrderLines}`}
-        </h2>
+      {/* ERP-S06 below 768px: the count lives in the fixed bottom bar (the sheet), so this head is for screen readers only. */}
+      <div className={cn("flex items-baseline justify-between gap-4", head === "bar" && "max-md:sr-only")}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <h2 id={ids.head} className="text-body-strong text-strong">
+            {`품목 ${shown.length} / ${maxOrderLines}`}
+          </h2>
+          {narrow && head === "own" && <ReferenceHelp side="top" />}
+          {tracking && removed.length > 0 && <span className="text-caption text-warning-text">{`· 삭제 ${removed.length}`}</span>}
+          {narrow && head === "own" && excessRows > 0 && (
+            <span className="text-caption text-warning-text">{`· 판매 가능 초과 ${excessRows}행`}</span>
+          )}
+        </div>
         <p className="text-caption text-muted max-md:hidden">최대 20개 · 서로 다른 SKU</p>
       </div>
 
@@ -308,30 +388,48 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
         {searchError && <FieldError id={ids.searchError}>{searchError}</FieldError>}
       </div>
 
-      {lines.length === 0 ? (
+      {shown.length === 0 && removed.length === 0 ? (
         <ListEmpty title="아직 품목이 없습니다" description="위 「SKU 검색」에서 상품을 고르고 [품목 추가]를 누르세요." />
       ) : narrow ? (
         <ul
           aria-label="품목 목록"
           className="m-0 flex list-none flex-col divide-y divide-hairline rounded-md border border-panel bg-surface-1 p-0"
         >
-          {lines.map((line, index) => (
-            <li key={line.key} data-line-key={line.key} className="flex flex-col gap-2 px-3 py-3">
-              <div className="flex min-w-0 items-baseline gap-2">
-                <span className="shrink-0 font-mono text-mono text-strong">{line.sku}</span>
-                <span className="min-w-0 truncate text-caption text-muted" title={line.name}>
+          {shown.map((line, index) => {
+            const caption = changeCaption(line);
+            return (
+              <li key={line.key} data-line-key={line.key} className={cn("flex flex-col gap-2 px-3 py-3", tinted?.has(line.key) && "bg-danger-bg")}>
+                <div className="flex min-w-0 items-baseline gap-2">
+                  <span className="shrink-0 font-mono text-mono text-strong">{line.sku}</span>
+                  <span className="min-w-0 truncate text-caption text-muted" title={line.name}>
+                    {line.name}
+                  </span>
+                </div>
+                <div className="flex items-start gap-2">
+                  <span className="flex min-h-11 flex-1 items-center gap-1 text-caption text-muted">
+                    판매 가능(참고)
+                    {line.available !== undefined && <Quantity value={line.available} size="key" tone="default" />}
+                  </span>
+                  {quantityInput(line, index)}
+                  {deleteButton(line, index)}
+                </div>
+                {caption && <p className="text-right text-caption text-warning-text">{caption}</p>}
+                {quantityMessage(line, "text-right")}
+              </li>
+            );
+          })}
+          {removed.map((line) => (
+            <li key={line.key} data-line-key={line.key} data-removed="" className="flex flex-col gap-2 px-3 py-3">
+              <div className="flex min-w-0 items-baseline gap-2 text-subtle line-through">
+                <span className="shrink-0 font-mono text-mono">{line.sku}</span>
+                <span className="min-w-0 truncate text-caption" title={line.name}>
                   {line.name}
                 </span>
               </div>
-              <div className="flex items-start gap-2">
-                <span className="flex min-h-11 flex-1 items-center gap-1 text-caption text-muted">
-                  판매 가능(참고)
-                  {line.available !== undefined && <Quantity value={line.available} size="key" tone="default" />}
-                </span>
-                {quantityInput(line, index)}
-                {deleteButton(line, index)}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-caption text-warning-text">{removedNote(line)}</span>
+                {restoreButton(line)}
               </div>
-              {quantityMessage(line, "text-right")}
             </li>
           ))}
         </ul>
@@ -341,37 +439,56 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
             <TableRow className="hover:bg-transparent">
               <TableHead className="w-14">#</TableHead>
               <TableHead className="w-48">SKU</TableHead>
-              <TableHead>상품</TableHead>
+              <TableHead className={tracking ? "min-w-36" : undefined}>상품</TableHead>
               <TableHead className="num w-48 border-l border-hairline">
                 <span className="inline-flex items-center gap-1">
                   판매 가능 (참고)
                   <ReferenceHelp />
                 </span>
               </TableHead>
-              <TableHead className="num w-56">주문 수량</TableHead>
+              <TableHead className={cn("num", tracking ? "w-56 xl:w-80" : "w-56")}>주문 수량</TableHead>
               <TableHead className="w-14">
                 <span className="sr-only">삭제</span>
               </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {lines.map((line, index) => (
-              <TableRow key={line.key} data-line-key={line.key}>
-                <TableCell className="num text-muted">{index + 1}</TableCell>
-                <TableCell className="font-mono text-mono text-default">{line.sku}</TableCell>
-                <TableCell className="max-w-0 truncate text-default" title={line.name}>
+            {shown.map((line, index) => {
+              const caption = changeCaption(line);
+              return (
+                <TableRow key={line.key} data-line-key={line.key} className={tinted?.has(line.key) ? "bg-danger-bg" : undefined}>
+                  <TableCell className="num text-muted">{index + 1}</TableCell>
+                  <TableCell className="font-mono text-mono text-default">{line.sku}</TableCell>
+                  <TableCell className="max-w-0 truncate text-default" title={line.name}>
+                    {line.name}
+                  </TableCell>
+                  <TableCell className="num border-l border-hairline">
+                    {line.available !== undefined && <Quantity value={line.available} size="key" tone="default" />}
+                  </TableCell>
+                  <TableCell className="py-2 whitespace-normal">
+                    <div className="ml-auto flex flex-col gap-1">
+                      {/* The change caption is left of the input from 1280px and under it below, where the column is narrower. */}
+                      <div className="flex flex-col items-end gap-1 xl:flex-row-reverse xl:items-center xl:justify-start xl:gap-3">
+                        {quantityInput(line, index)}
+                        {caption && <span className="text-caption whitespace-nowrap text-warning-text">{caption}</span>}
+                      </div>
+                      <div className={tracking ? "ml-auto" : "ml-auto w-44"}>{quantityMessage(line, tracking ? "whitespace-nowrap" : "")}</div>
+                    </div>
+                  </TableCell>
+                  <TableCell className="px-1">{deleteButton(line, index)}</TableCell>
+                </TableRow>
+              );
+            })}
+            {removed.map((line) => (
+              <TableRow key={line.key} data-line-key={line.key} data-removed="">
+                <TableCell />
+                <TableCell className="font-mono text-mono text-subtle line-through">{line.sku}</TableCell>
+                <TableCell className="max-w-0 truncate text-subtle line-through" title={line.name}>
                   {line.name}
                 </TableCell>
-                <TableCell className="num border-l border-hairline">
-                  {line.available !== undefined && <Quantity value={line.available} size="key" tone="default" />}
-                </TableCell>
-                <TableCell className="py-2 whitespace-normal">
-                  <div className="ml-auto flex w-44 flex-col gap-1">
-                    {quantityInput(line, index)}
-                    {quantityMessage(line, "")}
-                  </div>
-                </TableCell>
-                <TableCell className="px-1">{deleteButton(line, index)}</TableCell>
+                <TableCell className="border-l border-hairline" />
+                <TableCell className="text-right text-caption text-warning-text">{removedNote(line)}</TableCell>
+                <TableCell className="px-1">{restoreButton(line)}</TableCell>
               </TableRow>
             ))}
           </TableBody>

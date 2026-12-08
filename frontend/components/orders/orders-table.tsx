@@ -4,7 +4,6 @@ import type { MouseEvent, ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { availableRoutes } from "@/components/app-shell/nav-model";
 import { Quantity } from "@/components/data/quantity";
-import type { RowMarks } from "@/components/data/row-mark";
 import { tableAboveFooter } from "@/components/data/pagination";
 import { KoreaTime } from "@/components/data/time";
 import { Icon } from "@/components/icon";
@@ -13,7 +12,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatCount } from "@/lib/format";
 import type { OrderSummary } from "@/lib/erp";
 import { itemSummary, orderDetailHref } from "@/lib/orders";
-import { cn } from "@/lib/utils";
 
 // ERP-S05 table (DESIGN DataTable, SB S05 sheets). From 768px: 주문 번호 (link, mono, 200px) / 상태 (160px) / 품목 (the rest,
 // the first line's name and 「외 n」, cut with an ellipsis and the whole text in title) / 총 수량 (num, 96px) / 최종 변경.
@@ -32,11 +30,9 @@ type OrdersTableProps = {
   onOpenOrder?: (order: OrderSummary) => void;
   selectionHead?: ReactNode;
   selectionCell?: (order: OrderSummary) => ReactNode;
-  // The rows the person's own write just made (a saved draft): they get the row mark once (G23).
-  marks?: RowMarks;
 };
 
-export function OrdersTable({ rows, orgId, onOpenOrder, selectionHead, selectionCell, marks }: OrdersTableProps) {
+export function OrdersTable({ rows, orgId, onOpenOrder, selectionHead, selectionCell }: OrdersTableProps) {
   const selectable = selectionHead !== undefined && selectionCell !== undefined;
   return (
     <Table label="주문 목록" className={tableAboveFooter}>
@@ -67,7 +63,6 @@ export function OrdersTable({ rows, orgId, onOpenOrder, selectionHead, selection
             orgId={orgId}
             onOpenOrder={onOpenOrder}
             selection={selectable ? selectionCell(order) : undefined}
-            mark={marks?.rowProps(order.id)}
           />
         ))}
       </TableBody>
@@ -86,15 +81,13 @@ type OrderRowProps = {
   onOpenOrder?: (order: OrderSummary) => void;
   // The selection cell (first column). Without a value the row has no such cell.
   selection?: ReactNode;
-  // The row mark of a write the server just confirmed (className and data attribute from useRowMarks).
-  mark?: { className?: string; "data-row-mark"?: "" };
 };
 
-export function OrderRow({ order, orgId, onOpenOrder, selection, mark }: OrderRowProps) {
+export function OrderRow({ order, orgId, onOpenOrder, selection }: OrderRowProps) {
   const summary = itemSummary(order.firstProductName, order.lineCount);
   const linked = availableRoutes.orderDetail;
   return (
-    <TableRow data-order-no={order.orderNo} data-row-mark={mark?.["data-row-mark"]} className={cn("group/row max-md:relative", mark?.className)}>
+    <TableRow data-order-no={order.orderNo} className="group/row max-md:relative">
       {selection !== undefined && <TableCell className="w-11 px-1 max-md:hidden">{selection}</TableCell>}
       <TableCell className="md:w-50 max-md:w-full max-md:max-w-0 max-md:overflow-hidden max-md:py-2">
         {linked ? (

@@ -40,8 +40,7 @@ import { PendingDraftAlert } from "./pending-draft-alert";
 // stored request, the classification and the one [결과 확인]. This screen draws what the hook says and keeps the lines in every
 // case but a move on, the same way as the receipt form (ERP-S04).
 //   saved        the server confirmed it: the order number goes to the next screen in a one-time sessionStorage note (lib/orders), and
-//                the page moves on. The order detail page (ERP-S07) does not exist until Task 8, so the person goes to the order list
-//                with the new order marked and the success alert (open question for Task 8: draftDoneHref).
+//                the page moves on to the new order's detail (ERP-S07), which takes the note and tells the success.
 //   400          each message goes to its line by the index in the request (the lines keep the order entered) and a summary links to them.
 //   other results as ERP-S04: CSRF, 409 key conflict, 503, not sent, a 4xx the table does not know, no answer (the form is locked).
 // The saving try also checks on the screen, before anything is sent: no line, an empty quantity, 0, a decimal, over 1,000,000. One
@@ -162,7 +161,7 @@ export function DraftForm() {
       }
     }
     // A 2xx the screen cannot read: the server did answer. The person moves on with no number made up.
-    setHref(draftDoneHref(orgId));
+    setHref(draftDoneHref(orgId, order?.id));
   }
 
   function handle(result: WriteOutcome | null) {

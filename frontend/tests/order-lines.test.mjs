@@ -2,8 +2,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  activeLines,
   clientLineErrors,
   draftRequestBody,
+  excessRowCount,
+  isDraftChanged,
+  lineChange,
+  linesFromOrder,
+  shortageMessage,
+  shortageRows,
+  updateRequestBody,
   lineMessages,
   lineProblemList,
   maxOrderLines,
@@ -102,4 +110,54 @@ test("lib/order-lines.ts stays erasable: relative .ts imports only (CRLF-safe re
   const source = readFileSync(new URL("../lib/order-lines.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   for (const l of source.split("\n").filter((x) => x.startsWith("import "))) assert.match(l, /from "\.\/[\w-]+\.ts";$/, l);
   assert.doesNotMatch(source, /\benum\s|\bnamespace\s/);
+});
+
+// ---- ERP-S07: the lines of a saved order ----------------------------------------------------------------------------
+const savedOrder = [
+  { id: "ol-1", product: { id: "p-1", sku: "SKU-1", name: "상품 1" }, quantity: 360 },
+  { id: "ol-2", product: { id: "p-2", sku: "SKU-2", name: "상품 2" }, quantity: 12 },
+];
+
+test("the lines of a saved order keep the server's order, each with its saved quantity and the reference number read for it", () => {
+  const lines = linesFromOrder(savedOrder, { "p-1": 1240 });
+  assert.deepEqual(lines.map((item) => [item.productId, item.quantityText, item.savedQuantity, item.available]), [
+    ["p-1", "360", 360, 1240],
+    ["p-2", "12", 12, undefined],
+  ]);
+  assert.equal(isDraftChanged(lines), false);
+});
+
+test("what changed against the saved version: edited, added, removed; an unreadable quantity counts as edited", () => {
+  const [one, two] = linesFromOrder(savedOrder);
+  assert.equal(lineChange({ ...one, quantityText: "400" }), "edited");
+  assert.equal(lineChange({ ...one, quantityText: "" }), "edited");
+  assert.equal(lineChange({ ...one, quantityText: "360" }), null);
+  assert.equal(lineChange({ ...two, removed: true }), "removed");
+  assert.equal(lineChange(line(9, "5")), "added");
+  assert.equal(isDraftChanged([one, { ...two, removed: true }]), true);
+  assert.equal(isDraftChanged([one, two, line(9, "5")]), true);
+});
+
+test("the update request carries the version that was read and the lines still on screen, in the order entered", () => {
+  const [one, two] = linesFromOrder(savedOrder);
+  const added = line(9, "5");
+  assert.deepEqual(updateRequestBody([one, { ...two, removed: true }, added], 3), {
+    version: 3,
+    lines: [{ product_id: "p-1", quantity: 360 }, { product_id: "p-9", quantity: 5 }],
+  });
+  assert.deepEqual(activeLines([one, { ...two, removed: true }]).map((item) => item.key), [one.key]);
+  // No line left, or a quantity that is not valid: no request.
+  assert.equal(updateRequestBody([{ ...one, removed: true }], 3), null);
+  assert.equal(updateRequestBody([{ ...one, quantityText: "" }], 3), null);
+});
+
+test("a deleted line is not checked and does not count; the shortage rows are the server's numbers by SKU", () => {
+  const [one, two] = linesFromOrder(savedOrder);
+  const gone = { ...two, quantityText: "", removed: true };
+  assert.deepEqual(clientLineErrors([one, gone]), { list: null, rows: {} });
+  assert.equal(excessRowCount([{ ...one, available: 100, quantityText: "360" }, { ...gone, available: 0 }]), 1);
+  const rows = shortageRows([one, two], [{ sku: "SKU-2", requestedQuantity: 12, available: 0 }, { sku: "SKU-404", requestedQuantity: 1, available: 0 }]);
+  assert.deepEqual(Object.keys(rows), [two.key]);
+  assert.equal(shortageMessage({ sku: "SKU-2", requestedQuantity: 12, available: 0 }), "판매 가능 0개 · 12개 부족");
+  assert.equal(shortageMessage({ sku: "SKU-1", requestedQuantity: 1250, available: 1000 }), "판매 가능 1,000개 · 250개 부족");
 });

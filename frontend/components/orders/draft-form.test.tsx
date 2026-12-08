@@ -240,7 +240,7 @@ describe("the checks before anything is sent", () => {
 });
 
 describe("saving", () => {
-  test("a confirmed save sends the lines in the order entered with one UUID key, leaves the order number in the note, and moves to the list", async () => {
+  test("a confirmed save sends the lines in the order entered with one UUID key, leaves the order number in the note, and moves to the new order's detail", async () => {
     const user = userEvent.setup();
     render(formTree());
     await fill(user);
@@ -252,8 +252,8 @@ describe("saving", () => {
     // p-3 was entered first and is first: the order is the person's, not the product list's.
     expect(request.body).toEqual({ lines: [{ product_id: "p-3", quantity: 5 }, { product_id: "p-1", quantity: 120 }] });
     expect(request.idempotencyKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    // Until the detail page exists the person goes to the order list (Task 8 switches it).
-    expect(assign).toHaveBeenCalledWith("/o/org-1/orders");
+    // The person goes to the new order's detail, which takes the note.
+    expect(assign).toHaveBeenCalledWith("/o/org-1/orders/o-1");
     const note = takeDraftFlash(sessionStorage, { userId, orgId, now: Date.now() });
     expect(note).toMatchObject({ userId, orgId, orderId: "o-1", orderNo: "SO-2026-000187" });
     // The note is for one arrival.
@@ -312,7 +312,7 @@ describe("saving", () => {
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
   });
 
-  test("a 2xx the screen cannot read still moves on, and makes up no order number", async () => {
+  test("a 2xx the screen cannot read still moves on (to the list: there is no order id), and makes up no order number", async () => {
     const user = userEvent.setup();
     api.apiWrite.mockResolvedValue(ok({ unexpected: true }, 201));
     render(formTree());
@@ -538,7 +538,7 @@ describe("a lost answer", () => {
 
     api.apiWrite.mockResolvedValue(ok(orderBody(), 200));
     await user.click(screen.getByRole("button", { name: "결과 확인" }));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("/o/org-1/orders"));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/o/org-1/orders/o-1"));
     const [first, second] = sent();
     expect(second.idempotencyKey).toBe(first.idempotencyKey);
     expect(second.body).toEqual(first.body);

@@ -4,7 +4,9 @@
 // A line keeps the order the person entered it in: the request lists the lines in that order and the backend compares them in
 // that order (API 명세서 POST orders/). Nothing here sorts.
 
-import { parseQuantity, type QuantityCheck } from "./quantity.ts";
+import { formatCount } from "./format.ts";
+import { formatQuantityInput, parseQuantity, type QuantityCheck } from "./quantity.ts";
+import type { OrderLine } from "./erp.ts";
 
 export const maxOrderLines = 20;
 
@@ -27,6 +29,11 @@ export type DraftLine = {
   available?: number;
   // What the person typed in the quantity field (commas allowed, checked by parseQuantity).
   quantityText: string;
+  // ERP-S07 (the draft that is edited): the quantity the last saved version has for this product. A line without it is new.
+  savedQuantity?: number;
+  // ERP-S07: a saved line the person deleted. It stays in the list (struck through, [되살리기]) until the draft is saved,
+  // keeps its place in `lines`, and is not part of the request.
+  removed?: boolean;
 };
 
 export type LineErrors = {
@@ -40,12 +47,79 @@ export function lineQuantity(line: DraftLine): QuantityCheck {
   return parseQuantity(line.quantityText);
 }
 
+// The lines the request carries and the count shows: the ones not deleted, in the order entered.
+export function activeLines(lines: readonly DraftLine[]): DraftLine[] {
+  return lines.filter((line) => !line.removed);
+}
+
+// ERP-S07: the editor's lines for a saved order, in the order the server has them. `references` is the sellable number read for each
+// product (a reference); a product without one has none shown.
+export function linesFromOrder(lines: readonly OrderLine[], references: Readonly<Record<string, number>> = {}): DraftLine[] {
+  return lines.map((line) => ({
+    key: `s-${line.id}`,
+    productId: line.product.id,
+    sku: line.product.sku,
+    name: line.product.name,
+    ...(references[line.product.id] !== undefined ? { available: references[line.product.id] } : {}),
+    quantityText: formatQuantityInput(String(line.quantity)),
+    savedQuantity: line.quantity,
+  }));
+}
+
+// What the person changed in a line, against the last saved version (DESIGN LineItemEditor, Decisions 127): a new line, a deleted
+// one, or a saved one whose quantity differs. A quantity that is not a valid number counts as changed (it is not the saved one).
+export type LineChange = "added" | "removed" | "edited";
+
+export function lineChange(line: DraftLine): LineChange | null {
+  if (line.savedQuantity === undefined) return line.removed ? null : "added";
+  if (line.removed) return "removed";
+  const check = lineQuantity(line);
+  return check.ok && check.value === line.savedQuantity ? null : "edited";
+}
+
+export function isDraftChanged(lines: readonly DraftLine[]): boolean {
+  return lines.some((line) => lineChange(line) !== null);
+}
+
+// How many lines ask for more than their reference sellable number (the 「판매 가능 초과 n행」 summary).
+export function excessRowCount(lines: readonly DraftLine[]): number {
+  return activeLines(lines).filter((line) => referenceExcess(line) > 0).length;
+}
+
+// The body of PATCH orders/{id}/: the version that was read and the complete list of lines, in the order entered, or null while a
+// quantity is not valid or no line is left.
+export function updateRequestBody(
+  lines: readonly DraftLine[],
+  version: number,
+): { version: number; lines: { product_id: string; quantity: number }[] } | null {
+  const body = draftRequestBody(activeLines(lines));
+  return body ? { version, lines: body.lines } : null;
+}
+
+// ERP-S07 409 INSUFFICIENT_STOCK: the shortages the server named, by the key of the line of that SKU. The numbers are the server's.
+export type Shortage = { sku: string; requestedQuantity: number; available: number };
+
+export function shortageRows(lines: readonly DraftLine[], shortages: readonly Shortage[]): Record<string, Shortage> {
+  const rows: Record<string, Shortage> = {};
+  for (const shortage of shortages) {
+    const line = activeLines(lines).find((candidate) => candidate.sku === shortage.sku);
+    if (line) rows[line.key] = shortage;
+  }
+  return rows;
+}
+
+// 「판매 가능 0개 · 12개 부족」 (SB-ERP-S07-1440-409 number 3).
+export function shortageMessage(shortage: Shortage): string {
+  return `판매 가능 ${formatCount(shortage.available)}개 · ${formatCount(shortage.requestedQuantity - shortage.available)}개 부족`;
+}
+
 // What is wrong with the lines as they are now. The checks run on every line; which of them the person sees is decided by
 // visibleLineErrors.
 export function clientLineErrors(lines: readonly DraftLine[]): LineErrors {
   const rows: Record<string, string> = {};
   const seen = new Set<string>();
-  for (const line of lines) {
+  const shown = activeLines(lines);
+  for (const line of shown) {
     if (seen.has(line.productId)) {
       rows[line.key] = lineMessages.duplicate;
       continue;
@@ -54,7 +128,7 @@ export function clientLineErrors(lines: readonly DraftLine[]): LineErrors {
     const check = lineQuantity(line);
     if (!check.ok) rows[line.key] = check.message;
   }
-  return { list: lines.length === 0 ? lineMessages.empty : null, rows };
+  return { list: shown.length === 0 ? lineMessages.empty : null, rows };
 }
 
 // The body of POST orders/ in the order of the lines, or null while a quantity is not valid.

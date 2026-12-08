@@ -12,7 +12,7 @@ import { useShell } from "./shell-context";
 // 붙어 있는 동안에는 아래에 border-hairline 한 줄을 둔다. 붙었는지는 머리가 화면 맨 위(top 0)에서 1px 잘렸는지로 안다.
 // 머리의 위아래 안쪽 여백은 같은 크기의 음수 바깥 여백으로 상쇄해, 붙지 않은 모양은 평소 머리와 같다. 768px 미만은
 // 붙지 않는다(하단 고정 바가 같은 일을 한다).
-export function PageHead({ title, actions, sticky = false }: { title: string; actions?: ReactNode; sticky?: boolean }) {
+export function PageHead({ title, actions, sticky = false }: { title: ReactNode; actions?: ReactNode; sticky?: boolean }) {
   const { organization } = useShell();
   const head = useRef<HTMLDivElement>(null);
   const [stuck, setStuck] = useState(false);

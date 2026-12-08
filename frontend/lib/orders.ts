@@ -24,6 +24,17 @@ export function orderDetailHref(orgId: string, orderId: string): string {
   return `/o/${encodeURIComponent(orgId)}/orders/${encodeURIComponent(orderId)}`;
 }
 
+// The API paths of one order (ERP-S07). The ledger of an order is read with page_size 100: an order has at most 20 lines and
+// each line is reserved once and shipped once, so one page holds the whole history.
+export function orderPath(orgId: string, orderId: string): string {
+  return `${base(orgId)}orders/${encodeURIComponent(orderId)}/`;
+}
+
+export function orderMovementsPath(orgId: string, orderId: string): string {
+  const query = new URLSearchParams({ order_id: orderId, page_size: "100" });
+  return `${base(orgId)}stock-movements/?${query.toString()}`;
+}
+
 export function orderNewHref(orgId: string): string {
   return `/o/${encodeURIComponent(orgId)}/orders/new`;
 }
@@ -63,7 +74,9 @@ export const orderReturnTtlMs = 30 * 60 * 1000;
 
 type ReturnStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-export type OrderReturn = { userId: string; orgId: string; orderNo: string; savedAt: number };
+// `search` is the query of the list the row was opened from (status, q, page): the detail's way back reuses it, so the list
+// comes back with its filter (화면정의서 ERP-S05).
+export type OrderReturn = { userId: string; orgId: string; orderNo: string; savedAt: number; search?: string };
 
 function parseReturn(raw: string): OrderReturn | null {
   let value: unknown;
@@ -78,7 +91,35 @@ function parseReturn(raw: string): OrderReturn | null {
       note.orderNo === "" || typeof note.savedAt !== "number") {
     return null;
   }
-  return { userId: note.userId, orgId: note.orgId, orderNo: note.orderNo, savedAt: note.savedAt };
+  const search = typeof note.search === "string" && (note.search === "" || note.search.startsWith("?")) ? note.search : undefined;
+  return { userId: note.userId, orgId: note.orgId, orderNo: note.orderNo, savedAt: note.savedAt, ...(search !== undefined ? { search } : {}) };
+}
+
+function returnFits(note: OrderReturn, who: { userId: string; orgId: string; now: number }): boolean {
+  if (note.userId !== who.userId || note.orgId !== who.orgId) return false;
+  return !(who.now - note.savedAt > orderReturnTtlMs || note.savedAt > who.now + 60_000);
+}
+
+// Reads the note and leaves it in place (the list takes it on arrival). The detail page asks which list its way back leads
+// to: the note of this very order, this user and organization, not expired. Anything else gives null.
+export function peekOrderReturn(
+  storage: ReturnStorage,
+  who: { userId: string; orgId: string; now: number; orderNo: string },
+): OrderReturn | null {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(orderReturnKey);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  const note = parseReturn(raw);
+  return note !== null && note.orderNo === who.orderNo && returnFits(note, who) ? note : null;
+}
+
+// The way back to the list: the list the order was opened from with its filter, or the plain list.
+export function orderBackHref(listPath: string, note: OrderReturn | null): string {
+  return `${listPath}${note?.search ?? ""}`;
 }
 
 export function saveOrderReturn(storage: ReturnStorage, note: OrderReturn): boolean {
@@ -106,8 +147,7 @@ export function takeOrderReturn(
   try { storage.removeItem(orderReturnKey); } catch { /* nothing to do */ }
   const note = parseReturn(raw);
   if (note === null) return null;
-  if (note.userId !== who.userId || note.orgId !== who.orgId) return null;
-  if (who.now - note.savedAt > orderReturnTtlMs || note.savedAt > who.now + 60_000) return null;
+  if (!returnFits(note, who)) return null;
   return note.orderNo;
 }
 
@@ -118,11 +158,10 @@ export function ordersListHref(orgId: string): string {
   return `/o/${encodeURIComponent(orgId)}/orders`;
 }
 
-// Where a saved draft goes. The order detail page (ERP-S07) does not exist until Task 8, so the person is taken to the order list
-// with the new order marked; Task 8 switches this to orderDetailHref and takes the one-time note there (open question in the
-// Task 7 report).
-export function draftDoneHref(orgId: string): string {
-  return ordersListHref(orgId);
+// Where a saved draft goes: the new order's detail (ERP-S07), which takes the one-time note and tells 「초안 주문 …을 저장했습니다」.
+// A 2xx the screen could not read has no order id to go to, so the person goes to the list.
+export function draftDoneHref(orgId: string, orderId?: string): string {
+  return orderId ? orderDetailHref(orgId, orderId) : ordersListHref(orgId);
 }
 
 // 「사라지는 것」 of the leave dialog (SB-09-1, DESIGN 887): 「이 주문 초안의 수정 내용(품목 3개)」. The count is the editor's line count.

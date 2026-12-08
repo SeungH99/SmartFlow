@@ -22,6 +22,11 @@
 //                 not have been able to write the storage.
 //   no user id  - nothing is stored (G4); the write still goes out and the key lives in memory
 //                 for this page.
+//   new scope   - the user, the organization or the target can change while a request is in the
+//                 air. The answer is still applied to the store of the scope it was sent for (a
+//                 lost answer stays stored for that scope), but it is never drawn into the new
+//                 scope: no state, marker, key memory or session callback, and submit/recheck
+//                 resolve to null.
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { apiWrite, type ApiResult, type Problem } from "./api.ts";
@@ -92,7 +97,8 @@ export type UseWrite = {
   // A bodyless mark of an earlier request lost without a result (receipt, draft-create).
   marker: Marker | null;
   // Resolves to the outcome, or null when nothing went out (a second submit while one is in the
-  // air, a stored request that blocks, another tab holding the work).
+  // air, a stored request that blocks, another tab holding the work) or when the scope changed while
+  // the request was in the air (its answer belongs to the old scope and is not applied here).
   submit: (body: unknown) => Promise<WriteOutcome | null>;
   recheck: () => Promise<WriteOutcome | null>;
   // Forgets a settled outcome (the user closed the alert). Does nothing while locked.
@@ -113,6 +119,13 @@ function newKey(): string {
 function requestIdOf(result: ApiResult): string | undefined {
   return result.kind === "problem" ? result.problem.requestId : undefined;
 }
+
+function sameScope(a: WriteScope, b: WriteScope): boolean {
+  return a.userId === b.userId && a.orgId === b.orgId && a.action === b.action && a.target === b.target;
+}
+
+// What a request was sent for, fixed when it leaves.
+type Sent = { store: WriteStore; scope: WriteScope; action: (typeof writeActions)[WriteActionName] };
 
 function pendingOf(record: PendingRecord): NonNullable<WriteState["pending"]> {
   return { sentAt: record.sentAt, requestId: record.requestId, canRecheck: !record.recheckUsed };
@@ -141,7 +154,8 @@ export function useWrite(options: UseWriteOptions): UseWrite {
   const [persisted, setPersisted] = useState(true);
   const [marker, setMarker] = useState<Marker | null>(null);
 
-  const inFlight = useRef(false);
+  // The call that is in the air (a token, so a call of an old scope that ends late does not free a newer one).
+  const inFlight = useRef<object | null>(null);
   // Counts the waits for another tab. A wait that is out of date (the scope changed, the page left, a newer wait
   // began) does nothing when it ends.
   const watch = useRef(0);
@@ -182,6 +196,7 @@ export function useWrite(options: UseWriteOptions): UseWrite {
   // changes or another tab changes the storage. A new scope (another target, organization or
   // user) starts from nothing: the outcome of the earlier one does not carry over.
   useEffect(() => {
+    inFlight.current = null;
     busy.current = null;
     memoryRecord.current = null;
     setPersisted(true);
@@ -195,9 +210,12 @@ export function useWrite(options: UseWriteOptions): UseWrite {
     };
   }, [scope, syncFromStore]);
 
-  // Applies the classification to the store and the state. Shared by the first send and the check.
-  const finish = useCallback((record: PendingRecord, result: ApiResult, classification: WriteClassification, extra: Partial<WriteOutcome> = {}) => {
-    const { store: current, scope: currentScope, action: currentAction, onAuthRequired: authRequired } = latest.current;
+  // Applies the classification to the store and the state. Shared by the first send and the check. `sent` is what the
+  // request was sent for: the store work is for that scope, the state work only happens while it is still the scope on
+  // screen (otherwise the answer is not drawn into the new scope and the result is null).
+  const finish = useCallback((sent: Sent, record: PendingRecord, result: ApiResult, classification: WriteClassification, extra: Partial<WriteOutcome> = {}): WriteOutcome | null => {
+    const { store: current, scope: currentScope, action: currentAction } = sent;
+    const onScreen = sameScope(currentScope, latest.current.scope);
     const requestId = requestIdOf(result) ?? record.requestId;
     const outcome: WriteOutcome = {
       classification,
@@ -207,16 +225,18 @@ export function useWrite(options: UseWriteOptions): UseWrite {
       ...extra,
     };
 
-    busy.current = classification.reuseKey ? { key: record.key, body: stableStringify(record.body) } : null;
+    if (onScreen) busy.current = classification.reuseKey ? { key: record.key, body: stableStringify(record.body) } : null;
 
     if (classification.clearStore) {
       current.clear(currentScope);
-      memoryRecord.current = null;
       if (classification.leaveMarker && currentAction.leaveMarker) {
         current.leaveMarker(currentScope, { sentAt: record.sentAt, requestId });
-        setMarker(current.loadMarker(currentScope));
+        if (onScreen) setMarker(current.loadMarker(currentScope));
       }
-      setState({ status: "settled", phase: classification.phase, outcome });
+      if (onScreen) {
+        memoryRecord.current = null;
+        setState({ status: "settled", phase: classification.phase, outcome });
+      }
     } else {
       // The stored request stays. A check that did not count is given back.
       const kept: PendingRecord = {
@@ -225,19 +245,23 @@ export function useWrite(options: UseWriteOptions): UseWrite {
         ...(requestId ? { requestId } : {}),
       };
       if (currentScope.userId) current.update(currentScope, { recheckUsed: kept.recheckUsed, requestId: kept.requestId });
-      else memoryRecord.current = kept;
-      setState({ status: "unconfirmed", phase: classification.phase, outcome, pending: pendingOf(kept) });
+      else if (onScreen) memoryRecord.current = kept;
+      if (onScreen) setState({ status: "unconfirmed", phase: classification.phase, outcome, pending: pendingOf(kept) });
     }
 
-    if (classification.kind === "session-expired") authRequired();
+    if (!onScreen) return null;
+    if (classification.kind === "session-expired") latest.current.onAuthRequired();
     return outcome;
   }, []);
 
   const submit = useCallback(async (body: unknown): Promise<WriteOutcome | null> => {
     if (inFlight.current) return null;
-    inFlight.current = true;
+    const mine = {};
+    inFlight.current = mine;
     try {
       const { store: current, scope: currentScope, action: currentAction, path: currentPath } = latest.current;
+      const sent: Sent = { store: current, scope: currentScope, action: currentAction };
+      const onScreen = () => sameScope(currentScope, latest.current.scope);
       // A stored request for this action blocks a second one, whichever tab stored it.
       const stored = loadRecord();
       if (stored) {
@@ -282,15 +306,18 @@ export function useWrite(options: UseWriteOptions): UseWrite {
         } catch {
           result = { kind: "unavailable" };
         }
-        return { kind: "done", outcome: finish(record, result, classifyWrite(result, "first")) } as const;
+        return { kind: "done", outcome: finish(sent, record, result, classifyWrite(result, "first")) } as const;
       });
 
       if (!run.acquired) {
+        if (!onScreen()) return null;
         syncFromStore();
         setState((previous) => (previous.status === "unconfirmed" ? previous : { status: "elsewhere" }));
         waitForOtherTab();
         return null;
       }
+      if (run.value.kind === "done") return run.value.outcome;
+      if (!onScreen()) return null;
       if (run.value.kind === "blocked") {
         const blocked = run.value.record;
         setState((previous) => ({ status: "unconfirmed", outcome: previous.outcome, pending: pendingOf(blocked) }));
@@ -303,9 +330,9 @@ export function useWrite(options: UseWriteOptions): UseWrite {
         setState({ status: "settled", phase: "first", outcome });
         return outcome;
       }
-      return run.value.outcome;
+      return null;
     } finally {
-      inFlight.current = false;
+      if (inFlight.current === mine) inFlight.current = null;
     }
   }, [finish, loadRecord, syncFromStore, waitForOtherTab]);
 
@@ -313,9 +340,11 @@ export function useWrite(options: UseWriteOptions): UseWrite {
     if (inFlight.current) return null;
     const first = loadRecord();
     if (!first || first.recheckUsed) return null;
-    inFlight.current = true;
+    const mine = {};
+    inFlight.current = mine;
     try {
       const { store: current, scope: currentScope, action: currentAction, readOrder } = latest.current;
+      const sent: Sent = { store: current, scope: currentScope, action: currentAction };
       const run = await current.runExclusive(currentScope, async () => {
         const record = loadRecord();
         if (!record || record.recheckUsed) return null;
@@ -357,10 +386,11 @@ export function useWrite(options: UseWriteOptions): UseWrite {
             result = { kind: "unavailable" };
           }
         }
-        return finish(counted, result, classifyWrite(result, "recheck"), confirmedByRead ? { confirmedByRead } : {});
+        return finish(sent, counted, result, classifyWrite(result, "recheck"), confirmedByRead ? { confirmedByRead } : {});
       });
 
       if (!run.acquired) {
+        if (!sameScope(currentScope, latest.current.scope)) return null;
         syncFromStore();
         setState((previous) => (previous.status === "unconfirmed" ? previous : { status: "elsewhere" }));
         waitForOtherTab();
@@ -368,7 +398,7 @@ export function useWrite(options: UseWriteOptions): UseWrite {
       }
       return run.value;
     } finally {
-      inFlight.current = false;
+      if (inFlight.current === mine) inFlight.current = null;
     }
   }, [finish, loadRecord, syncFromStore, waitForOtherTab]);
 

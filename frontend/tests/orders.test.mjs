@@ -8,11 +8,15 @@ import {
   draftFlashTtlMs,
   draftLeaveSummary,
   itemSummary,
+  orderBackHref,
   orderDetailHref,
+  orderMovementsPath,
+  orderPath,
   orderNewHref,
   orderReturnKey,
   orderReturnTtlMs,
   ordersListHref,
+  peekOrderReturn,
   ordersListPath,
   ordersTotalPath,
   saveDraftFlash,
@@ -158,7 +162,8 @@ function memoryStorage() {
 
 test("the draft links and the leave sentence", () => {
   assert.equal(ordersListHref("org 1"), "/o/org%201/orders");
-  // Until the detail page exists a saved draft goes to the list (Task 8 switches it).
+  // A saved draft goes to the new order's detail; a 2xx the screen could not read has no id, so it goes to the list.
+  assert.equal(draftDoneHref("org-1", "o-1"), "/o/org-1/orders/o-1");
   assert.equal(draftDoneHref("org-1"), "/o/org-1/orders");
   assert.equal(draftLeaveSummary(3), "이 주문 초안의 수정 내용(품목 3개)");
 });
@@ -209,4 +214,26 @@ test("a draft note for another order stays for its own screen; broken values are
   };
   assert.equal(takeDraftFlash(broken, who), null);
   assert.equal(saveDraftFlash(broken, flash), false);
+});
+
+test("the paths of one order: the order and its ledger, read with page_size 100", () => {
+  assert.equal(orderPath("org 1", "o/1"), "/api/v1/organizations/org%201/orders/o%2F1/");
+  const path = orderMovementsPath("org-1", "o-1");
+  assert.equal(path, "/api/v1/organizations/org-1/stock-movements/?order_id=o-1&page_size=100");
+});
+
+test("the way back from the detail keeps the filter of the list the order was opened from, and the note stays for the list", () => {
+  const who = { userId: "u-1", orgId, now: 1_000_000 + 5_000, orderNo: "SO-2026-001286" };
+  const note = { userId: "u-1", orgId, orderNo: "SO-2026-001286", savedAt: 1_000_000, search: "?status=DRAFT&page=2" };
+  const storage = memory();
+  saveOrderReturn(storage, note);
+  const found = peekOrderReturn(storage, who);
+  assert.equal(orderBackHref("/o/org-1/orders", found), "/o/org-1/orders?status=DRAFT&page=2");
+  // Peeking leaves the note: the list takes it on arrival.
+  assert.equal(storage.map.has(orderReturnKey), true);
+  // Another order, another user, an expired note: no filter.
+  assert.equal(peekOrderReturn(storage, { ...who, orderNo: "SO-2026-009999" }), null);
+  assert.equal(peekOrderReturn(storage, { ...who, userId: "u-2" }), null);
+  assert.equal(peekOrderReturn(storage, { ...who, now: 1_000_000 + orderReturnTtlMs + 1 }), null);
+  assert.equal(orderBackHref("/o/org-1/orders", null), "/o/org-1/orders");
 });

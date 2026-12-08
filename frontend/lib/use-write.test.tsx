@@ -611,3 +611,120 @@ describe("scope change", () => {
     expect(hook.result.current.state.status).toBe("unconfirmed");
   });
 });
+
+describe("the scope changes while a request is in the air (PR A parked bug)", () => {
+  function deferred() {
+    let resolve!: (value: ApiResult) => void;
+    const promise = new Promise<ApiResult>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  function mount(store: WriteStore) {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthRequiredContext.Provider value={authRequired}>
+        <QueryScopeContext.Provider value={{ userId: "user-a", orgId: "org-1" }}>{children}</QueryScopeContext.Provider>
+      </AuthRequiredContext.Provider>
+    );
+    return renderHook(({ target }) => useWrite({ action: "confirm", target, store }), { wrapper, initialProps: { target: "o-1" } });
+  }
+  const scopeOf = (target: string): WriteScope => ({ userId: "user-a", orgId: "org-1", action: "confirm", target });
+
+  // Value: protects=an answer for order 1 is never drawn as the result of order 2 (no alert, no navigation, no lock);
+  // fails_when=finish() reads the scope on screen instead of the scope the request was sent for; no_claim=a real network.
+  it("a success for the old target is not drawn into the new one, and its stored request is still cleared", async () => {
+    const air = deferred();
+    apiWrite.mockReturnValueOnce(air.promise);
+    const store = newStore();
+    const hook = mount(store);
+
+    let sent!: Promise<unknown>;
+    act(() => {
+      sent = hook.result.current.submit({ version: 3 });
+    });
+    await waitFor(() => expect(hook.result.current.state.status).toBe("sending"));
+    expect(store.load(scopeOf("o-1"))).not.toBeNull();
+
+    hook.rerender({ target: "o-2" });
+    expect(hook.result.current.state.status).toBe("idle");
+
+    await act(async () => {
+      air.resolve({ kind: "success", status: 200, data: { id: "o-1" } });
+      expect(await sent).toBeNull();
+    });
+    expect(hook.result.current.state.status).toBe("idle");
+    expect(hook.result.current.state.outcome).toBeUndefined();
+    expect(hook.result.current.locked).toBe(false);
+    expect(store.load(scopeOf("o-1"))).toBeNull();
+    expect(store.load(scopeOf("o-2"))).toBeNull();
+  });
+
+  it("a lost answer for the old target stays stored for it and does not lock the new target", async () => {
+    const air = deferred();
+    apiWrite.mockReturnValueOnce(air.promise);
+    const store = newStore();
+    const hook = mount(store);
+
+    let sent!: Promise<unknown>;
+    act(() => {
+      sent = hook.result.current.submit({ version: 3 });
+    });
+    await waitFor(() => expect(hook.result.current.state.status).toBe("sending"));
+    hook.rerender({ target: "o-2" });
+
+    await act(async () => {
+      air.resolve(lost);
+      expect(await sent).toBeNull();
+    });
+    expect(hook.result.current.state.status).toBe("idle");
+    expect(hook.result.current.locked).toBe(false);
+    expect(store.load(scopeOf("o-1"))).not.toBeNull();
+
+    // Coming back to the old target shows the request that is still unknown.
+    hook.rerender({ target: "o-1" });
+    expect(hook.result.current.state.status).toBe("unconfirmed");
+  });
+
+  it("a session end for the old target does not call the session callback of the new one", async () => {
+    const air = deferred();
+    apiWrite.mockReturnValueOnce(air.promise);
+    const hook = mount(newStore());
+    let sent!: Promise<unknown>;
+    act(() => {
+      sent = hook.result.current.submit({ version: 3 });
+    });
+    await waitFor(() => expect(hook.result.current.state.status).toBe("sending"));
+    hook.rerender({ target: "o-2" });
+    await act(async () => {
+      air.resolve(problem(403, "AUTH_REQUIRED"));
+      await sent;
+    });
+    expect(authRequired).not.toHaveBeenCalled();
+  });
+
+  it("the new target can write while the old request is still in the air", async () => {
+    const air = deferred();
+    apiWrite.mockReturnValueOnce(air.promise).mockResolvedValueOnce({ kind: "success", status: 200, data: { id: "o-2" } });
+    const hook = mount(newStore());
+    let first!: Promise<unknown>;
+    act(() => {
+      first = hook.result.current.submit({ version: 3 });
+    });
+    await waitFor(() => expect(hook.result.current.state.status).toBe("sending"));
+    hook.rerender({ target: "o-2" });
+
+    await act(async () => {
+      await hook.result.current.submit({ version: 7 });
+    });
+    expect(hook.result.current.state.status).toBe("settled");
+    expect(hook.result.current.state.outcome?.classification.kind).toBe("success");
+
+    // The old request ending late changes nothing on screen.
+    await act(async () => {
+      air.resolve(problem(409, "ORDER_STATE_CONFLICT"));
+      await first;
+    });
+    expect(hook.result.current.state.outcome?.classification.kind).toBe("success");
+  });
+});
