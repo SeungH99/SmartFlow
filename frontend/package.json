@@ -11,7 +11,8 @@
     "build": "next build",
     "start": "next start --hostname 0.0.0.0",
     "test": "node --test tests/*.test.mjs && vitest run",
-    "typecheck": "next typegen && tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.6",
@@ -25,6 +26,7 @@
     "tailwind-merge": "3.7.3"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@tailwindcss/postcss": "4.3.5",
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.14",

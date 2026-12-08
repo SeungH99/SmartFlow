@@ -1,0 +1,166 @@
+import { randomUUID } from "node:crypto";
+import { request, type APIRequestContext, type APIResponse } from "@playwright/test";
+import { accounts, baseURL, demoPassword, orgAId, type Role } from "./env";
+
+// 브라우저 없이 백엔드 API를 부르는 헬퍼. 테스트가 필요한 데이터(입고, 주문)를 화면 밖에서 만들 때 쓴다.
+// 화면과 같은 규칙을 따른다: 로그인 전에 CSRF 토큰을 받고, 쓰기 요청에는 X-CSRFToken과 UUIDv4 Idempotency-Key를 싣는다.
+// 응답 본문은 API 명세서의 snake_case 그대로이고, 테스트가 읽는 필드만 타입으로 적었다.
+
+export type Product = { id: string; sku: string; name: string };
+export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number };
+export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED";
+export type Order = {
+  id: string;
+  order_no: string;
+  status: OrderStatus;
+  version: number;
+  lines: { id: string; product: Product; quantity: number }[];
+};
+export type StockMovement = {
+  id: string;
+  product: Product;
+  type: "RECEIPT" | "RESERVE" | "SHIP";
+  on_hand_delta: number;
+  reserved_delta: number;
+};
+type Page<T> = { count: number; results: T[] };
+
+export class ApiError extends Error {}
+
+async function expectOk(response: APIResponse, what: string): Promise<unknown> {
+  if (response.ok()) return response.status() === 204 ? null : response.json();
+  // 본문에는 문제 코드와 요청 ID만 있다. 비밀번호나 쿠키는 싣지 않는다.
+  throw new ApiError(`${what} 실패: HTTP ${response.status()} ${await response.text()}`);
+}
+
+export class ApiClient {
+  private constructor(
+    readonly context: APIRequestContext,
+    readonly role: Role,
+    readonly orgId: string,
+  ) {}
+
+  // 역할의 시드 계정으로 로그인한 클라이언트를 만든다. 쿠키는 이 클라이언트의 컨텍스트에만 있다.
+  static async login(role: Role, orgId: string = orgAId): Promise<ApiClient> {
+    const context = await request.newContext({ baseURL });
+    const client = new ApiClient(context, role, orgId);
+    await expectOk(
+      await context.post("/api/v1/auth/login/", {
+        headers: { "X-CSRFToken": await client.csrfToken() },
+        data: { username: accounts[role].username, password: demoPassword },
+      }),
+      `${role} 로그인`,
+    );
+    return client;
+  }
+
+  async dispose(): Promise<void> {
+    await this.context.dispose();
+  }
+
+  // 브라우저 컨텍스트에 같은 세션을 넘길 때 쓴다(newContext({ storageState })).
+  storageState() {
+    return this.context.storageState();
+  }
+
+  private async csrfToken(): Promise<string> {
+    const body = (await expectOk(await this.context.get("/api/v1/auth/csrf/"), "CSRF 토큰")) as { csrf_token: string };
+    return body.csrf_token;
+  }
+
+  private orgPath(path: string): string {
+    return `/api/v1/organizations/${this.orgId}/${path}`;
+  }
+
+  private async read<T>(path: string): Promise<T> {
+    return (await expectOk(await this.context.get(this.orgPath(path)), `GET ${path}`)) as T;
+  }
+
+  private async write<T>(path: string, data: unknown, method: "post" | "patch" = "post"): Promise<T> {
+    const response = await this.context[method](this.orgPath(path), {
+      headers: { "X-CSRFToken": await this.csrfToken(), "Idempotency-Key": randomUUID() },
+      data,
+    });
+    return (await expectOk(response, `${method.toUpperCase()} ${path}`)) as T;
+  }
+
+  // ---- 읽기 ----
+
+  // SKU 앞부분으로 좁힌 재고 잔고. 조직의 상품 수가 적으므로 한 쪽(최대 100행)만 읽는다.
+  async balances(skuPrefix?: string): Promise<StockBalance[]> {
+    const query = new URLSearchParams({ page_size: "100" });
+    if (skuPrefix) query.set("sku", skuPrefix);
+    return (await this.read<Page<StockBalance>>(`stock-balances/?${query}`)).results;
+  }
+
+  async balanceOf(productId: string): Promise<StockBalance> {
+    const row = (await this.balances()).find((balance) => balance.product.id === productId);
+    if (!row) throw new ApiError(`재고 잔고에 상품 ${productId}가 없습니다.`);
+    return row;
+  }
+
+  // 새 품목은 실재고 0, 예약 0이다. 그런 상품(SKU 순)을 count개 돌려준다. 다른 테스트가 남긴 재고가 있으면 건너뛴다.
+  async idleProducts(count: number): Promise<Product[]> {
+    const idle = (await this.balances()).filter((balance) => balance.on_hand === 0 && balance.reserved === 0);
+    if (idle.length < count) {
+      throw new ApiError(
+        `실재고와 예약이 모두 0인 상품이 ${count}개 필요한데 ${idle.length}개뿐입니다. ` +
+          "이전 실행이 남긴 재고일 수 있으니 DB를 새로 만들고 seed_demo를 다시 실행하세요.",
+      );
+    }
+    return idle.slice(0, count).map((balance) => balance.product);
+  }
+
+  async order(orderId: string): Promise<Order> {
+    return this.read<Order>(`orders/${orderId}/`);
+  }
+
+  async movementsOfOrder(orderId: string): Promise<StockMovement[]> {
+    return (await this.read<Page<StockMovement>>(`stock-movements/?order_id=${orderId}&page_size=100`)).results;
+  }
+
+  async movementsOfProduct(productId: string): Promise<StockMovement[]> {
+    return (await this.read<Page<StockMovement>>(`stock-movements/?product_id=${productId}&page_size=100`)).results;
+  }
+
+  // ---- 쓰기(역할이 맞아야 한다: 입고와 출고는 창고/관리자, 주문 작성과 확정은 영업/관리자) ----
+
+  async receive(productId: string, quantity: number): Promise<{ receipt_no: string; balance: StockBalance }> {
+    return this.write("receipts/", { product_id: productId, quantity });
+  }
+
+  async createDraft(lines: { productId: string; quantity: number }[]): Promise<Order> {
+    return this.write("orders/", { lines: lines.map(({ productId, quantity }) => ({ product_id: productId, quantity })) });
+  }
+
+  async confirm(order: Pick<Order, "id" | "version">): Promise<Order> {
+    return this.write(`orders/${order.id}/confirm/`, { version: order.version });
+  }
+
+  async ship(order: Pick<Order, "id" | "version">): Promise<Order> {
+    return this.write(`orders/${order.id}/ship/`, { version: order.version });
+  }
+}
+
+// 상품 하나를 실재고 0, 예약 0으로 되돌린다(테스트가 중간에 실패했을 때의 뒷정리).
+// 예약된 확정 주문을 출고하고, 남은 판매 가능 수량은 주문 하나를 만들어 확정, 출고로 비운다.
+// 입고 취소 API가 없어서 이 방법밖에 없다. 이미 0이면 아무것도 하지 않는다.
+export async function drainProduct(clients: { sales: ApiClient; warehouse: ApiClient }, productId: string): Promise<void> {
+  const { sales, warehouse } = clients;
+  let balance = await warehouse.balanceOf(productId);
+  if (balance.reserved > 0) {
+    const orders = await warehouse.context.get(
+      `/api/v1/organizations/${warehouse.orgId}/orders/?status=CONFIRMED&page_size=100`,
+    );
+    const confirmed = ((await expectOk(orders, "확정 주문 목록")) as Page<{ id: string }>).results;
+    for (const row of confirmed) {
+      const detail = await warehouse.order(row.id);
+      if (detail.lines.some((line) => line.product.id === productId)) await warehouse.ship(detail);
+    }
+    balance = await warehouse.balanceOf(productId);
+  }
+  if (balance.available > 0) {
+    const draft = await sales.createDraft([{ productId, quantity: balance.available }]);
+    await warehouse.ship(await sales.confirm(draft));
+  }
+}
