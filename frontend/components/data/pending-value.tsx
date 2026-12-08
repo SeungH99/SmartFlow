@@ -12,6 +12,7 @@ import { formatCount } from "@/lib/format";
 // Screen readers get one hidden sentence; the underline, icon and label are aria-hidden:
 //   checking     "마지막 확인값 {값}, 확인 중"
 //   unconfirmed  "마지막 확인값 {값}, 결과 미확정"
+// The tag spinner is 10px with a 1.5px stroke (SB bundle .sf-pending__tag .sf-spin), the bar spinner elsewhere is 14px with 2px.
 // The plain bold number comes back only after the screen read the value from the server again. The screen announces
 // "수량을 다시 읽었습니다" in its status region. Show the same state in every cell the write can change.
 const spokenState = { checking: "확인 중", unconfirmed: "결과 미확정" } as const;
@@ -59,7 +60,7 @@ export function PendingValue({ lastConfirmed, state, placement = "inline", class
           unconfirmed ? "border-warning-border bg-warning-bg text-warning-text" : "border-panel bg-surface-2 text-muted",
         )}
       >
-        {unconfirmed ? <Icon icon={TriangleAlert} /> : <Spinner className="size-2.5" />}
+        {unconfirmed ? <Icon icon={TriangleAlert} /> : <Spinner className="size-2.5" thin />}
         {tagLabel[state]}
       </span>
     </span>

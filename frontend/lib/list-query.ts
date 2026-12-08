@@ -10,6 +10,9 @@ export type FilterSpec = {
   fallback?: string;
   // Values that are not sent to the API (S05: "ALL" means no status parameter).
   omitFromApi?: readonly string[];
+  // Write the value to the address even when it equals the fallback. S05 for WAREHOUSE: a bare address is redirected to
+  // status=CONFIRMED, so an address that lost the status (with q and page) would not survive a reload.
+  keepInUrl?: boolean;
 };
 
 export type ListSchema = {
@@ -67,7 +70,8 @@ export function parseListQuery(schema: ListSchema, source: QuerySource): ListSta
   };
 }
 
-// The query for the address, without "?". Page 1, an empty search and a filter at its fallback are left out.
+// The query for the address, without "?". Page 1, an empty search and a filter at its fallback are left out
+// (a filter with keepInUrl stays).
 export function toUrlQuery(schema: ListSchema, state: ListState): string {
   return new URLSearchParams(urlEntries(schema, state)).toString();
 }
@@ -77,7 +81,8 @@ function urlEntries(schema: ListSchema, state: ListState): [string, string][] {
   if (schema.search && state.search.trim() !== "") entries.push([schema.search, state.search.trim()]);
   for (const [name, spec] of Object.entries(schema.filters ?? {})) {
     const value = state.filters[name];
-    if (value !== undefined && spec.allowed.includes(value) && value !== spec.fallback) entries.push([name, value]);
+    if (value === undefined || !spec.allowed.includes(value)) continue;
+    if (value !== spec.fallback || spec.keepInUrl) entries.push([name, value]);
   }
   if (state.page > 1) entries.push(["page", String(state.page)]);
   return entries;
@@ -118,6 +123,7 @@ export function orderListSchema(role: string): ListSchema {
         allowed: ["DRAFT", "CONFIRMED", "SHIPPED", "ALL"],
         fallback: role === "WAREHOUSE" ? "CONFIRMED" : "ALL",
         omitFromApi: ["ALL"],
+        keepInUrl: role === "WAREHOUSE",
       },
     },
   };

@@ -77,9 +77,10 @@ test("address: page 1, an empty search and a filter at its fallback are not writ
   assert.equal(toUrlQuery(admin, parseListQuery(admin, "status=ALL&page=1")), "");
   assert.equal(toUrlQuery(admin, parseListQuery(admin, "status=CONFIRMED&q=so-2026&page=2")), "q=so-2026&status=CONFIRMED&page=2");
   const warehouse = orderListSchema("WAREHOUSE");
-  assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, "")), "");
+  // WAREHOUSE keeps its status in the address (keepInUrl): a bare address is redirected to status=CONFIRMED, which would lose q and page.
+  assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, "")), "status=CONFIRMED");
   assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, "status=ALL")), "status=ALL");
-  assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, "status=CONFIRMED")), "");
+  assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, "status=CONFIRMED&q=so&page=3")), "q=so&status=CONFIRMED&page=3");
 });
 
 test("address round trip: writing a state and reading it back gives the state", () => {

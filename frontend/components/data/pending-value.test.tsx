@@ -34,6 +34,13 @@ test("the number is the last confirmed value, faded and dotted, with no sign bef
   expect(number.textContent).not.toMatch(/^[+\u2212\-~]/);
 });
 
+test("the tag spinner is 10px with the 1.5px stroke of the sheet", () => {
+  const { container } = render(<PendingValue lastConfirmed={7} state="checking" />);
+  const spinner = container.querySelector("[data-slot='spinner']")!;
+  expect(spinner.className.split(/\s+/)).toEqual(expect.arrayContaining(["size-2.5", "spinner-stroke-thin"]));
+  expect(spinner.className.split(/\s+/)).not.toContain("border-2");
+});
+
 test("checking has a spinner and the neutral 확인 중 tag", () => {
   const { container } = render(<PendingValue lastConfirmed={7} state="checking" />);
   const tag = container.querySelector("[data-slot='pending-value-tag']")!;

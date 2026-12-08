@@ -1,19 +1,36 @@
 import type { Metadata } from "next";
-import { PageHead } from "@/components/app-shell/page-head";
+import { InventoryScreen, type InitialRead } from "@/components/inventory/inventory-screen";
+import { parseStockBalancePage } from "@/lib/erp";
+import { stockBalancesPath } from "@/lib/inventory";
+import { inventoryListSchema, parseListQuery } from "@/lib/list-query";
+import { serverRead } from "@/lib/server-read";
+import { getWorkspaceMembership } from "@/lib/server-session";
 
 export const metadata: Metadata = { title: "재고" };
 
-// 셸(내비게이션, 세션과 소속 확인)은 ../layout.tsx가 그린다.
-export default function InventoryPage() {
-  return (
-    <>
-      <PageHead title="재고" />
-      <section className="work-panel" aria-labelledby="inventory-status-title">
-        <div className="readiness">
-          <h2 id="inventory-status-title">재고 조회 준비 중</h2>
-          <p>재고 목록이 연결되면 이 화면에서 확인할 수 있습니다.</p>
-        </div>
-      </section>
-    </>
-  );
+// 재고 목록의 첫 읽기는 서버가 쿠키를 넘겨 한다(D20, G16). 주소의 sku, stock_state, page가 목록 상태다(G12).
+// ?product= 는 입고 등록(S04)에서 돌아올 때의 행 선택이다(G11). 읽기가 실패하면 목록 오류 상태로 시작한다.
+// 셸(내비게이션, 세션과 소속 확인)은 ../layout.tsx가 그린다. 같은 요청의 세션 읽기는 한 번이다(getServerSession의 cache).
+export default async function InventoryPage({ params, searchParams }: PageProps<"/o/[orgId]/inventory">) {
+  const { orgId } = await params;
+  const membership = await getWorkspaceMembership(orgId);
+  if (!membership) return null;
+
+  const query = await searchParams;
+  const initialState = parseListQuery(inventoryListSchema, query);
+  const product = typeof query.product === "string" ? query.product : Array.isArray(query.product) ? query.product[0] : undefined;
+
+  const result = await serverRead(stockBalancesPath(orgId, initialState));
+  const at = Date.now();
+  let initial: InitialRead;
+  if (result.kind === "success") {
+    const page = parseStockBalancePage(result.data);
+    initial = page ? { at, page, failure: null } : { at, page: null, failure: { kind: "shape" } };
+  } else if (result.kind === "problem") {
+    initial = { at, page: null, failure: { kind: "problem", problem: result.problem } };
+  } else {
+    initial = { at, page: null, failure: { kind: "unavailable" } };
+  }
+
+  return <InventoryScreen initialState={initialState} initial={initial} productId={product ?? null} />;
 }
