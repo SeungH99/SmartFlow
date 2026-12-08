@@ -230,7 +230,8 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
 
   // Back to the saved quantity, at the line's own place; the focus goes to its quantity.
   function restoreLine(key: string) {
-    if (locked) return;
+    // A restored line is one more active line: not past the limit.
+    if (locked || atLimit) return;
     const line = lines.find((candidate) => candidate.key === key);
     if (!line || line.savedQuantity === undefined) return;
     onEdit?.(key);
@@ -326,7 +327,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
 
   function restoreButton(line: DraftLine) {
     return (
-      <Button id={restoreId(line.key)} variant="ghost" size="sm" aria-label={`${line.sku} 되살리기`} disabled={locked} onClick={() => restoreLine(line.key)}>
+      <Button id={restoreId(line.key)} variant="ghost" size="sm" aria-label={`${line.sku} 되살리기`} disabled={locked || atLimit} onClick={() => restoreLine(line.key)}>
         되살리기
       </Button>
     );

@@ -29,6 +29,13 @@ test("the limit is 20 and the sentences are the sheet's", () => {
   assert.equal(lineMessages.duplicate, "이미 추가된 품목입니다.");
 });
 
+test("more than 20 active lines is a problem of the list with the limit sentence; a deleted line is not counted", () => {
+  const many = Array.from({ length: 21 }, (_, index) => line(index + 1, "1"));
+  assert.equal(clientLineErrors(many).list, lineMessages.limit);
+  assert.equal(clientLineErrors(many.slice(0, 20)).list, null);
+  assert.equal(clientLineErrors([...many.slice(0, 20), { ...many[20], removed: true }]).list, null);
+});
+
 test("no line is a problem of the list; each bad quantity is a problem of its row", () => {
   assert.deepEqual(clientLineErrors([]), { list: lineMessages.empty, rows: {} });
   const found = clientLineErrors([line(1, ""), line(2, "0"), line(3, "1.5"), line(4, "1000001"), line(5, "1,000,000"), line(6, "7")]);

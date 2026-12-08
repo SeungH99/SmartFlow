@@ -490,6 +490,18 @@ describe("tracking the saved version", () => {
     expect(screen.getAllByRole("textbox", { name: /TWL-4002 수량/ })).toHaveLength(1);
   });
 
+  test("at 20 active lines [되살리기] is disabled and restores nothing", async () => {
+    const user = userEvent.setup();
+    const seen: DraftLine[][] = [];
+    const full = [...Array.from({ length: 19 }, (_, index) => saved(index + 1, 5)), { ...saved(20, 5), removed: true }, { ...saved(21, 5), savedQuantity: undefined }];
+    render(<Harness tracking head="own" initial={full} onLines={(next) => seen.push(next)} />);
+    expect(screen.getByRole("heading", { level: 2, name: "품목 20 / 20" })).toBeTruthy();
+    const restore = screen.getByRole("button", { name: "TWL-4020 되살리기" }) as HTMLButtonElement;
+    expect(restore.disabled).toBe(true);
+    await user.click(restore);
+    expect(seen).toHaveLength(0);
+  });
+
   test("the lines the server named short are tinted and carry their sentence", () => {
     render(
       <Harness

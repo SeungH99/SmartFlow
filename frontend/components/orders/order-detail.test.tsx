@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ apiFetch: vi.fn(), apiWrite: vi.fn() }));
@@ -585,6 +585,37 @@ describe("confirming", () => {
     expect((sent()[1].body as { version: number }).version).toBe(5);
   });
 
+  test("409 ORDER_STATE_CONFLICT on a save when the follow-up read fails: the edits stay, the alert uses the server's problem and [다시 시도] reads again", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await editFirstQuantity(user, "400");
+    api.apiWrite.mockImplementationOnce(async () => {
+      orderResult = lost;
+      return problem(409, "ORDER_STATE_CONFLICT", {
+        stateConflict: { expectedStatus: "DRAFT", currentStatus: "DRAFT", providedVersion: 3, currentVersion: 5 },
+      });
+    });
+    await user.click(saveButton());
+    const alert = await shown("state-conflict-alert");
+    expect(alert.textContent).toContain("버전 5");
+    expect(alert.textContent).not.toContain("최신 버전을 불러왔습니다");
+    expect(alert.textContent).not.toContain("저장하지 않은 수정은 반영되지 않았습니다");
+    // The cache is older than the conflict: nothing is seeded from it, the edits stay.
+    expect(qty(1, 1).value).toBe("400");
+    expect(slot("order-state-line")!.textContent).toContain("버전 3");
+
+    orderResult = null;
+    current = orderBody({ version: 5, lines: [line(1, 120), line(3, 7)] });
+    await user.click(within(alert).getByRole("button", { name: "다시 시도" }));
+    await waitFor(() => expect(qty(1, 1).value).toBe("120"));
+    expect(qty(3, 2).value).toBe("7");
+    const next = await shown("state-conflict-alert");
+    expect(next.textContent).toContain("최신 버전을 불러왔습니다");
+    expect(next.textContent).toContain("저장하지 않은 수정은 반영되지 않았습니다");
+    expect(within(next).queryByRole("button", { name: "다시 시도" })).toBeNull();
+  });
+
   test("409 IDEMPOTENCY_KEY_CONFLICT: the alert and [원래 요청 결과 보기], which leads to this order's detail", async () => {
     const user = userEvent.setup();
     render(tree("SALES"));
@@ -620,10 +651,67 @@ describe("confirming", () => {
     api.apiWrite.mockResolvedValue(problem(403, "ROLE_REQUIRED"));
     await user.click(confirmButton());
     await screen.findByRole("heading", { level: 1, name: "이 작업을 할 권한이 없습니다" });
+    expect(screen.getByText("이 주문은 관리자와 영업 담당만 고칠 수 있습니다.")).toBeTruthy();
+  });
+
+  test("a 404 on the write shows the not-found default, not the role sentence", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    api.apiWrite.mockResolvedValue(problem(404, "NOT_FOUND"));
+    await user.click(confirmButton());
+    await screen.findByRole("heading", { level: 1, name: "찾을 수 없는 페이지입니다" });
+    expect(screen.queryByText("이 주문은 관리자와 영업 담당만 고칠 수 있습니다.")).toBeNull();
+  });
+
+  test("the reference numbers are read again each time the page opens (a cached answer is not trusted)", async () => {
+    const user = userEvent.setup();
+    const shell = { organization: { id: orgId, name: "한빛리빙(가상)", role: "SALES" as const }, canSwitch: true, userId, displayName: "김서연" };
+    function Toggle() {
+      const [on, setOn] = useState(true);
+      return (
+        <>
+          <button onClick={() => setOn((value) => !value)}>토글</button>
+          {on && <OrderDetail orderId="o-1" onShipAll={onShipAll} />}
+        </>
+      );
+    }
+    render(
+      <AuthRequiredContext.Provider value={() => {}}>
+        <ShellContext.Provider value={shell}>
+          <QueryProvider userId={userId} orgId={orgId}>
+            <Toggle />
+          </QueryProvider>
+        </ShellContext.Provider>
+      </AuthRequiredContext.Provider>,
+    );
+    await loaded();
+    const stockReads = () => api.apiFetch.mock.calls.filter(([path]) => String(path).includes("/stock-balances/")).length;
+    await waitFor(() => expect(stockReads()).toBe(2));
+    await user.click(screen.getByRole("button", { name: "토글" }));
+    await user.click(screen.getByRole("button", { name: "토글" }));
+    await loaded();
+    await waitFor(() => expect(stockReads()).toBe(4));
   });
 });
 
 describe("a result that is not known", () => {
+  test("an unconfirmed confirm locks the editor: quantities and delete are read-only, so no new edit or save can start", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    api.apiWrite.mockResolvedValue({ kind: "problem", problem: { status: 500, code: "INTERNAL_ERROR", requestId: "req-lost-9" } });
+    await user.click(confirmButton());
+    await shown("pending-order-alert");
+    expect(qty(1, 1).readOnly).toBe(true);
+    expect(qty(3, 2).readOnly).toBe(true);
+    expect((screen.getByRole("button", { name: "2행 TWL-4003 삭제" }) as HTMLButtonElement).disabled).toBe(true);
+    await user.type(qty(1, 1), "9");
+    expect(qty(1, 1).value).toBe("120");
+    expect(screen.queryByRole("button", { name: /초안 저장/ })).toBeNull();
+    expect(api.apiWrite).toHaveBeenCalledTimes(1);
+  });
+
   test("confirm: it blocks the same action with the request ID and [결과 확인]; the check reads the order first and counts CONFIRMED as done, sending nothing again", async () => {
     const user = userEvent.setup();
     render(tree("SALES"));

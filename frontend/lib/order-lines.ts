@@ -128,7 +128,8 @@ export function clientLineErrors(lines: readonly DraftLine[]): LineErrors {
     const check = lineQuantity(line);
     if (!check.ok) rows[line.key] = check.message;
   }
-  return { list: shown.length === 0 ? lineMessages.empty : null, rows };
+  const list = shown.length === 0 ? lineMessages.empty : shown.length > maxOrderLines ? lineMessages.limit : null;
+  return { list, rows };
 }
 
 // The body of POST orders/ in the order of the lines, or null while a quantity is not valid.

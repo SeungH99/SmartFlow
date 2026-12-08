@@ -215,7 +215,7 @@ export function DraftForm() {
         kind={denied === 403 ? "forbidden" : "not-found"}
         href={ordersPath(organization)}
         linkLabel="주문 목록으로 돌아가기"
-        message="주문 초안 작성은 관리자와 영업 담당만 할 수 있습니다."
+        message={denied === 403 ? "주문 초안 작성은 관리자와 영업 담당만 할 수 있습니다." : undefined}
       />
     );
   }

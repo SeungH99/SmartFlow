@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient, type QueryObserverResult } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { AccessState, CsrfAlert } from "@/components/access-state";
 import { PageHead } from "@/components/app-shell/page-head";
@@ -160,7 +160,15 @@ export function OrderDetail({ orderId, onShipAll }: { orderId: string; onShipAll
 
 // ---- the loaded order --------------------------------------------------------------------------------------------------
 
-type ConflictState = { current: { status: Order["status"]; version: number }; label: string; requestId?: string; droppedEdits: boolean };
+type ConflictState = {
+  current: { status: Order["status"]; version: number };
+  label: string;
+  requestId?: string;
+  droppedEdits: boolean;
+  // The read that follows a conflict failed: the page still shows the order it had, and the person's edits stay. [다시 시도] reads again.
+  stale: boolean;
+  retry: { problem: Problem | undefined; which: "save" | "confirm" };
+};
 type ShortageState = { rows: readonly Shortage[]; requestId?: string; code?: string; status?: number };
 
 function useDetailLinks(orgId: string, userId: string, orderNo: string, fallback: string) {
@@ -189,7 +197,7 @@ function OrderView({
   orgId: string;
   userId: string;
   orderId: string;
-  refreshOrder: () => Promise<unknown>;
+  refreshOrder: () => Promise<QueryObserverResult<Order>>;
   onShipAll?: () => void;
 }) {
   const { organization } = useShell();
@@ -203,13 +211,14 @@ function OrderView({
   const editable = order.status === "DRAFT" && canCreateOrder(role);
   const canShip = order.status === "CONFIRMED" && (role === "ADMIN" || role === "WAREHOUSE");
 
-  // ---- the reference sellable numbers (판매 가능 (참고)): read when the page opens, again only by [재고 다시 읽기] ------------
+  // ---- the reference sellable numbers (판매 가능 (참고)): read every time the page opens, again by [재고 다시 읽기] -----------
   const refQueries = useQueries({
     queries: (editable ? order.lines : []).map((line) => ({
       queryKey: queryKey(scope, "order-line-stock", line.product.id),
       queryFn: async ({ signal }: { signal: AbortSignal }) =>
         unwrapRead(await apiFetch(skuSearchPath(orgId, line.product.sku), { signal }), parseStockBalancePage),
-      staleTime: Infinity,
+      // Read when the page opens (and by [재고 다시 읽기]), not again on a window focus.
+      refetchOnMount: "always" as const,
       refetchOnWindowFocus: false,
     })),
   });
@@ -309,9 +318,12 @@ function OrderView({
 
   // A send of one action holds the other until it has an answer; an unconfirmed one holds only its own action (and a save of unknown
   // result also holds [주문 확정]: the latest saved version is not known).
-  const saveHeld = update.locked || confirmSending;
+  // An unconfirmed confirm holds the whole order (PendingOrderAlert: 「결과를 확인할 때까지 이 주문은 고칠 수 없습니다」): the editor
+  // and [초안 저장] too, since the saved version a confirm may have used is not known.
+  const confirmUnknown = confirm.locked || confirmUnconfirmed;
+  const saveHeld = update.locked || confirmSending || confirmUnknown;
   const confirmHeld = confirm.locked || updateSending || updateUnconfirmed || update.locked;
-  const editorLocked = update.locked || confirmSending || !editable;
+  const editorLocked = update.locked || confirmSending || confirmUnknown || !editable;
 
   const denied =
     updateKind === "access-denied" ? updateState.outcome?.problem?.status
@@ -386,17 +398,26 @@ function OrderView({
 
   // A conflict names the order as it is now. The page reads it again and shows it: the form takes the latest lines and the local
   // edits are dropped (user decision 2026-12-08), so no later save is sent on top of the latest version with old edits.
+  // Only an order the read just returned is taken: when the read fails the cache is older than the conflict, so the edits stay, the
+  // alert names the state the server's problem gave, and [다시 시도] reads again.
   async function stateConflict(problem: Problem | undefined, which: "save" | "confirm") {
     const found = problem?.code === "ORDER_STATE_CONFLICT" ? problem.stateConflict : undefined;
     reseedNext.current = false;
-    await refreshOrder();
-    const latest = client.getQueryData<Order>(orderKey(scope, orderId));
-    const status = (latest?.status ?? found?.currentStatus) as Order["status"] | undefined;
-    const version = latest?.version ?? found?.currentVersion;
+    const result = await refreshOrder();
+    const fresh = result.isSuccess ? result.data : undefined;
+    const status = (fresh?.status ?? found?.currentStatus) as Order["status"] | undefined;
+    const version = fresh?.version ?? found?.currentVersion;
     if (!status || version === undefined) return;
-    const dropped = which === "save" && latest?.status === "DRAFT";
-    if (latest && latest.status === "DRAFT") seed(latest);
-    setConflict({ current: { status, version }, label: label[which], requestId: problem?.requestId, droppedEdits: dropped });
+    const dropped = which === "save" && fresh?.status === "DRAFT";
+    if (fresh && fresh.status === "DRAFT") seed(fresh);
+    setConflict({
+      current: { status, version },
+      label: label[which],
+      requestId: problem?.requestId,
+      droppedEdits: dropped,
+      stale: !fresh,
+      retry: { problem, which },
+    });
   }
 
   async function afterSave(result: WriteOutcome | null) {
@@ -510,7 +531,7 @@ function OrderView({
         kind={denied === 403 ? "forbidden" : "not-found"}
         href={ordersPath(organization)}
         linkLabel="주문 목록으로 돌아가기"
-        message="이 주문은 관리자와 영업 담당만 고칠 수 있습니다."
+        message={denied === 403 ? "이 주문은 관리자와 영업 담당만 고칠 수 있습니다." : undefined}
       />
     );
   }
@@ -674,7 +695,13 @@ function OrderView({
         {confirmedShown && (
           <InlineAlert ref={successAlert} tabIndex={-1} tone="success" data-slot="confirm-success-alert" title="주문을 확정했습니다" />
         )}
-        {conflict && <StateConflictAlert conflict={conflict} alertRef={conflictAlert} />}
+        {conflict && (
+          <StateConflictAlert
+            conflict={conflict}
+            alertRef={conflictAlert}
+            onRetry={() => void stateConflict(conflict.retry.problem, conflict.retry.which)}
+          />
+        )}
         {shortage && (
           <ShortageAlert
             alertRef={shortageAlert}
@@ -863,13 +890,15 @@ function WriteAlerts({
 
 // 409 ORDER_STATE_CONFLICT (DESIGN 쓰기 table: warning + the current status badge + the version; the page has read the order again).
 // The sentences are Claude's proposal: the sheets give the alert no words (listed in the Task 8 report).
-function StateConflictAlert({ conflict, alertRef }: { conflict: ConflictState; alertRef: React.Ref<HTMLDivElement> }) {
+function StateConflictAlert({ conflict, alertRef, onRetry }: { conflict: ConflictState; alertRef: React.Ref<HTMLDivElement>; onRetry: () => void }) {
   const sentence =
     conflict.current.status === "CONFIRMED"
       ? "이미 확정된 주문입니다."
       : conflict.current.status === "SHIPPED"
         ? "이미 출고된 주문입니다."
-        : "다른 곳에서 고쳐 버전이 달라졌습니다. 최신 버전을 불러왔습니다.";
+        : conflict.stale
+          ? "다른 곳에서 고쳐 버전이 달라졌습니다."
+          : "다른 곳에서 고쳐 버전이 달라졌습니다. 최신 버전을 불러왔습니다.";
   return (
     <InlineAlert
       ref={alertRef}
@@ -877,6 +906,7 @@ function StateConflictAlert({ conflict, alertRef }: { conflict: ConflictState; a
       data-slot="state-conflict-alert"
       title="주문 상태가 바뀌었습니다"
       meta={<RequestMeta requestId={conflict.requestId} />}
+      actions={conflict.stale ? <Button onClick={onRetry}>다시 시도</Button> : undefined}
     >
       <span className="inline-flex flex-wrap items-center gap-x-2">
         <span>현재 상태</span>
