@@ -5,6 +5,7 @@ import { entryPath, login, logout, readSession } from "../lib/auth.ts";
 
 const oneOrganization = [{ id: "acme", name: "가상 조직", role: "WAREHOUSE" }];
 const userId = "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11";
+const user = { display_name: "박도윤" };
 let backend;
 let backendUrl;
 
@@ -14,20 +15,29 @@ before(async () => {
   backend = createServer(async (request, response) => {
     if (request.url === "/api/v1/auth/session/") {
       if (request.headers.cookie === "sessionid=existing") {
-        return response.writeHead(200).end(JSON.stringify({ user_id: userId, organizations: oneOrganization }));
+        return response.writeHead(200).end(JSON.stringify({ user_id: userId, user, organizations: oneOrganization }));
       }
       if (request.headers.cookie === "sessionid=malformed") {
-        return response.writeHead(200).end(JSON.stringify({ user_id: userId, organizations: [{ ...oneOrganization[0], role: "unknown" }] }));
+        return response.writeHead(200).end(JSON.stringify({ user_id: userId, user, organizations: [{ ...oneOrganization[0], role: "unknown" }] }));
       }
       // Memberships alone are not enough: a session answer without a usable user_id is unavailable.
       if (request.headers.cookie === "sessionid=no-user-id") {
-        return response.writeHead(200).end(JSON.stringify({ organizations: oneOrganization }));
+        return response.writeHead(200).end(JSON.stringify({ user, organizations: oneOrganization }));
       }
       if (request.headers.cookie === "sessionid=numeric-user-id") {
-        return response.writeHead(200).end(JSON.stringify({ user_id: 7, organizations: oneOrganization }));
+        return response.writeHead(200).end(JSON.stringify({ user_id: 7, user, organizations: oneOrganization }));
       }
       if (request.headers.cookie === "sessionid=empty-user-id") {
-        return response.writeHead(200).end(JSON.stringify({ user_id: "", organizations: oneOrganization }));
+        return response.writeHead(200).end(JSON.stringify({ user_id: "", user, organizations: oneOrganization }));
+      }
+      // The user menu needs a name, so a session without user.display_name is unavailable as well.
+      for (const [cookie, body] of [
+        ["no-display-name", { user_id: userId, organizations: oneOrganization }],
+        ["no-user", { user_id: userId, user: {}, organizations: oneOrganization }],
+        ["empty-display-name", { user_id: userId, user: { display_name: "" }, organizations: oneOrganization }],
+        ["numeric-display-name", { user_id: userId, user: { display_name: 7 }, organizations: oneOrganization }],
+      ]) {
+        if (request.headers.cookie === `sessionid=${cookie}`) return response.writeHead(200).end(JSON.stringify(body));
       }
       if (request.headers.cookie === "sessionid=unavailable") {
         return response.writeHead(503).end();
@@ -48,7 +58,7 @@ before(async () => {
         for await (const chunk of request) chunks.push(chunk);
         const login = JSON.parse(Buffer.concat(chunks).toString());
         if (login.username === "operator" && login.password === "test password") {
-          return response.writeHead(200).end(JSON.stringify({ user_id: userId, organizations: oneOrganization }));
+          return response.writeHead(200).end(JSON.stringify({ user_id: userId, user, organizations: oneOrganization }));
         }
         return response.writeHead(403).end(JSON.stringify({ code: "AUTH_REQUIRED" }));
       }
@@ -74,10 +84,10 @@ test("a single membership opens the role's order route, while zero or many go to
 
 test("server-side session lookup derives membership from the supplied session cookie", async () => {
   assert.deepEqual(await readSession({ origin: backendUrl, cookie: "sessionid=existing" }), {
-    status: "active", userId, organizations: oneOrganization,
+    status: "active", userId, displayName: "박도윤", organizations: oneOrganization,
   });
   assert.deepEqual(await readSession({ origin: backendUrl, cookie: "sessionid=expired" }), { status: "signed-out" });
-  for (const cookie of ["no-user-id", "numeric-user-id", "empty-user-id"]) {
+  for (const cookie of ["no-user-id", "numeric-user-id", "empty-user-id", "no-display-name", "no-user", "empty-display-name", "numeric-display-name"]) {
     assert.deepEqual(await readSession({ origin: backendUrl, cookie: `sessionid=${cookie}` }), { status: "unavailable" }, cookie);
   }
   assert.deepEqual(await readSession({ origin: backendUrl, cookie: "sessionid=malformed" }), { status: "unavailable" });
@@ -152,10 +162,10 @@ test("login and logout report CSRF rejection, invalid input and an unusable back
 // D17 regression contract, committed before lib/auth.ts is rebuilt on lib/api.ts.
 // Each row is the response to the final request: the POST for login and logout, the GET for
 // readSession. The CSRF request always succeeds. A rewrite must keep every cell.
-const active = { status: "active", userId, organizations: oneOrganization };
+const active = { status: "active", userId, displayName: "박도윤", organizations: oneOrganization };
 const signedOut = { status: "signed-out" };
 const unavailable = { status: "unavailable" };
-const organizationsBody = JSON.stringify({ user_id: userId, organizations: oneOrganization });
+const organizationsBody = JSON.stringify({ user_id: userId, user, organizations: oneOrganization });
 const problem = (status, code) => (response) => response.writeHead(status).end(JSON.stringify({ code }));
 // Marks the row where the final request is still in flight when its time limit expires.
 const timesOut = () => {};

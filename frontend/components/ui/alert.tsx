@@ -48,7 +48,8 @@ function InlineAlert({ tone, title, meta, actions, className, children, ...props
         {title && <p className={cn("text-body-strong", ink)}>{title}</p>}
         {children && <div>{children}</div>}
         {actions && <div className="mt-2 flex flex-wrap gap-2">{actions}</div>}
-        {meta && <p className="text-caption text-muted">{meta}</p>}
+        {/* div다: 메타에는 [지원 정보] 펼침(details)이 들어간다(Decisions 121). details는 p 안에 둘 수 없다. */}
+        {meta && <div className="text-caption text-muted">{meta}</div>}
       </div>
     </div>
   );

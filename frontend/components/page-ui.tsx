@@ -12,7 +12,7 @@ export function Brand() {
 }
 
 // 화면 밖에 있다가 Tab으로 포커스를 받으면 왼쪽 위에 보인다(시안 6-2의 건너뛰기 링크, Decisions 33).
-function SkipLink() {
+export function SkipLink() {
   return (
     <a href="#main" className={[
       "sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-nav",
@@ -27,7 +27,8 @@ function SkipLink() {
 // ERP-S01, S02, 404 같은 앱 셸 없는 화면의 틀이다. 머리글(워드마크, 오른쪽 동작)과 가운데 단일 열(최대 form 폭)로 이뤄지고
 // 카드나 머리글 밑줄은 없다(DESIGN Decisions 33, 시안 ERP-S01·S02). 머리글은 페이지 전환 대상이 아니다.
 export function AccountPage({ title, actions, backHref, children }: {
-  title: string;
+  // 없으면 제목을 그리지 않는다. 본문(접근 상태)이 h1(id="page-title")을 직접 그릴 때다.
+  title?: string;
   actions?: ReactNode;
   // 조직 전환으로 들어왔을 때만 제목 위에 보이는 "돌아가기" 링크(open-items 27). 취소하면 원래 화면의 조직 전환 버튼으로 돌아간다.
   backHref?: string;
@@ -51,7 +52,7 @@ export function AccountPage({ title, actions, backHref, children }: {
             돌아가기
           </a>
         )}
-        <FocusHeading>{title}</FocusHeading>
+        {title && <FocusHeading>{title}</FocusHeading>}
         {children}
       </main>
     </>

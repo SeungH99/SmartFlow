@@ -336,13 +336,6 @@ test("press-motion은 모든 포인터에서 색만 전환하고, 정밀 포인�
   assert.ok(body.includes("transition-timing-function: var(--ease-enter)"));
 });
 
-test("모바일 메뉴 패널은 tonal 버튼과 같은 면이 아니다", () => {
-  // [로그아웃]은 bg-surface-3(테두리 투명)라 패널이 같은 면이면 버튼이 보이지 않는다. 오버레이 면은 surface-1이다(V3).
-  const panel = globals.match(/\.mobile-panel\s*\{[^}]*\}/)[0];
-  assert.match(panel, /background:\s*var\(--bg-surface-1\);/);
-  assert.equal(semantic["--bg-surface-1"] === semantic["--bg-surface-3"], false);
-});
-
 test("page-enter는 이동 없이 투명도만 dur-control, ease-enter로 들어오고 퇴장과 transition이 없다", () => {
   const [pageEnter] = atRules(globals, "utility").filter(({ name }) => name === "page-enter");
   assert.ok(pageEnter, "page-enter 유틸리티가 없다");
@@ -401,11 +394,11 @@ test("진입·퇴장 모션은 토큰 시간의 keyframes이고 투명도와 이
     const animations = [...body.matchAll(/animation:\s*([^;]+);/g)].map(([, value]) => value);
     assert.equal(animations.length, 2, `${name}: 진입과 퇴장`);
     // 진입은 닫힘이 아닌 모든 상태(open, delayed-open, instant-open)에, 퇴장은 닫힘 상태에 건다.
-    // DESIGN Motion: 진입 dur-overlay(popover는 dur-control), 퇴장 dur-control. 퇴장은 forwards로 끝 상태에 머문다.
+    // DESIGN Motion: 진입 dur-overlay(popover와 toast는 dur-control), 퇴장 dur-control. 퇴장은 forwards로 끝 상태에 머문다.
     // forwards가 없으면 Radix가 요소를 내리기 전에 한 번 다시 보인다.
     const enter = body.match(/&:not\(\[data-state="closed"\]\)\s*\{\s*animation:\s*([^;]+);/)?.[1];
     const exit = body.match(/&\[data-state="closed"\]\s*\{\s*animation:\s*([^;]+);/)?.[1];
-    assert.equal(enter, `motion-enter var(--dur-${name === "motion-popover" ? "control" : "overlay"}) var(--ease-enter)`, name);
+    assert.equal(enter, `motion-enter var(--dur-${["motion-popover", "motion-toast"].includes(name) ? "control" : "overlay"}) var(--ease-enter)`, name);
     assert.equal(exit, "motion-exit var(--dur-control) var(--ease-enter) forwards", name);
     // Radix Presence는 animationend를 기다린다. transition으로 만들면 퇴장이 잘린다.
     assert.doesNotMatch(body, /transition/, name);
@@ -414,6 +407,8 @@ test("진입·퇴장 모션은 토큰 시간의 keyframes이고 투명도와 이
   }
   const shifts = (name) => atRules(globals, "utility").find((rule) => rule.name === name).body;
   assert.match(shifts("motion-dialog"), /--motion-y: var\(--shift-dialog\)/);
+  // 토스트는 대화상자와 같은 shift-dialog(8px)다(SB-05-6).
+  assert.match(shifts("motion-toast"), /--motion-y: var\(--shift-dialog\)/);
   assert.equal([...shifts("motion-popover").matchAll(/var\(--shift-popover\)/g)].length, 4);
   const keyframes = atRules(globals, "keyframes");
   assert.deepEqual(sorted(keyframes.map(({ name }) => name)), ["motion-enter", "motion-exit", "pulse"]);
@@ -645,7 +640,8 @@ test("허용한 토큰 클래스는 실제로 CSS를 만든다", () => {
     "focus-visible:focus-ring", "border-invalid", "motion-dialog", "motion-scrim", "motion-drawer-left", "motion-drawer-right",
     "motion-sheet", "motion-popover", "duration-press", "duration-control", "duration-overlay", "ease-enter", "ease-move",
     "transition-colors", "motion-safe:animate-spin", "motion-safe:animate-pulse", "placeholder:text-subtle", "bg-scrim",
-    "page-enter", "segment-track", "segment-ink",
+    "page-enter", "segment-track", "segment-ink", "shell-nav", "shell-rail", "shell-topbar", "current-mark", "toast-viewport",
+    "motion-toast", "w-60", "w-16", "w-70", "max-w-(--content-max)", "pointer-coarse:min-h-11", "group-open:rotate-90",
     "font-sans", "font-mono", "font-medium", "num", "p-4",
   ];
   for (const name of names) assert.notEqual(ruleOf(name), "", name);
@@ -657,6 +653,36 @@ test("허용한 토큰 클래스는 실제로 CSS를 만든다", () => {
   assert.match(ruleOf("rounded-btn"), /border-radius: var\(--radius-btn\)/);
   assert.match(ruleOf("duration-hover"), /transition-duration: var\(--dur-hover\)/);
   assert.match(ruleOf("text-mono-title"), /font-size: var\(--fs-mono-title\)/);
+});
+
+test("앱 셸 유틸리티: 폭마다 보이는 내비가 하나이고 이력 패널이 열리면 레일로 접힌다", () => {
+  const nav = squash(compiler.build(["shell-nav"]));
+  assert.match(nav, /display: none/);
+  assert.match(nav, /@media \(min-width: 1024px\)/);
+  assert.match(nav, /\[data-shell\]:has\(\[data-history-open\]\)/);
+  const rail = squash(compiler.build(["shell-rail"]));
+  assert.match(rail, /@media \(min-width: 768px\) and \(max-width: 1023px\)/);
+  assert.match(rail, /\[data-shell\]:has\(\[data-history-open\]\)/);
+  const top = squash(compiler.build(["shell-topbar"]));
+  assert.match(top, /display: flex/);
+  assert.match(top, /@media \(min-width: 768px\)/);
+  // 폭 토큰이 셸의 폭이다.
+  assert.match(ruleOf("w-60"), /width: calc\(var\(--space-1\) \* 60\)/);
+  assert.match(tokens, /--nav-width: 240px/);
+  assert.match(tokens, /--rail-width: 64px/);
+  assert.match(tokens, /--nav-drawer-width: 280px/);
+});
+
+test("앱 셸 유틸리티: 토스트 자리는 하단 막대를 피해 가운데에 놓이고 현재 항목은 forced-colors에서 윤곽이 남는다", () => {
+  const viewport = squash(compiler.build(["toast-viewport"]));
+  assert.match(viewport, /z-index: var\(--z-toast\)/);
+  assert.match(viewport, /pointer-events: none/);
+  assert.match(viewport, /--bottom-bar-height/);
+  assert.match(squash(compiler.build(["current-mark"])), /forced-colors: active.*Highlight/);
+  const toast = squash(compiler.build(["motion-toast"]));
+  assert.match(toast, /--motion-y: var\(--shift-dialog\)/);
+  assert.match(toast, /animation: motion-enter var\(--dur-control\)/);
+  assert.match(toast, /animation: motion-exit var\(--dur-control\)/);
 });
 
 // ---------- cn() ----------

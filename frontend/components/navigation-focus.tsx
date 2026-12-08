@@ -6,12 +6,9 @@ export function FocusHeading({ children }: { children: ReactNode }) {
   const title = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
+    // 조직 선택에서 돌아온 경우(#switch-organization)는 셸이 조직 전환 버튼으로 포커스를 돌려 준다(WorkspaceShell).
     if (document.activeElement !== document.body) return;
-    if (window.location.hash === "#switch-organization") {
-      document.getElementById("switch-organization")?.focus();
-    } else {
-      title.current?.focus();
-    }
+    title.current?.focus();
   }, []);
 
   return <h1 id="page-title" ref={title} tabIndex={-1} className="text-page-title text-strong">{children}</h1>;
