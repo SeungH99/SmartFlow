@@ -8,10 +8,23 @@ class CsrfFailed(exceptions.PermissionDenied):
     pass
 
 
+class InvalidInput(exceptions.APIException):
+    """쿼리나 본문 검증 실패. errors는 [{field, message}] 목록이다."""
+
+    status_code = 400
+    default_code = "invalid_input"
+
+    def __init__(self, errors):
+        super().__init__()
+        self.errors = errors
+
+
 def handle_exception(exc, context):
     from rest_framework.views import exception_handler
 
     request = context["request"]
+    if isinstance(exc, InvalidInput):
+        return problem_response(request, "INVALID_INPUT", errors=exc.errors)
     if isinstance(exc, CsrfFailed):
         return problem_response(request, "CSRF_FAILED")
     if isinstance(exc, (exceptions.NotAuthenticated, exceptions.AuthenticationFailed)):
