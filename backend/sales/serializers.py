@@ -34,6 +34,15 @@ def order_detail_queryset(queryset=None):
     )
 
 
+def order_detail_body(organization_id, order_id):
+    """쓰기 명령이 응답과 멱등 저장 본문으로 쓸 주문 상세를 다시 읽어 직렬화한다.
+
+    같은 트랜잭션 안에서 불러야 하고, 품목은 position, id 순이다.
+    """
+    order = order_detail_queryset(SalesOrder.objects.filter(org_id=organization_id)).get(id=order_id)
+    return OrderDetailSerializer(order).data
+
+
 class OrderListSerializer(serializers.Serializer):
     """GET orders/의 한 행. 입력은 annotate_order_summary를 거친 SalesOrder다."""
 

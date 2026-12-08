@@ -1,0 +1,127 @@
+"""주문 쓰기 서비스. 주문과 품목 행만 기록하고 잔고와 원장은 건드리지 않는다.
+
+create_order와 update_order는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
+확정과 출고(T3 Task 4, 5)도 이 모듈에 더한다.
+"""
+
+import datetime
+
+from django.db.models import IntegerField, Max
+from django.db.models.functions import Cast, Substr
+from django.utils import timezone
+from rest_framework.exceptions import NotFound
+
+from catalog.models import Product
+from config.api_exceptions import StorageIntegrityError
+from idempotency.service import DeterministicConflict
+from organizations.models import Organization
+from sales.models import OrderLine, OrderStatus, SalesOrder
+
+ORDER_NO_PREFIX = "SO"
+ORDER_NO_DIGITS = 6
+MAX_ORDER_SEQUENCE = 999999
+
+
+def order_state_conflict(order, expected_status, provided_version):
+    """R17: 상태나 버전이 맞지 않을 때의 저장되는 409. 확정과 출고도 같은 모양을 쓴다."""
+    return DeterministicConflict(
+        "ORDER_STATE_CONFLICT",
+        extra={
+            "expected_status": expected_status,
+            "current_status": order.status,
+            "provided_version": provided_version,
+            "current_version": order.version,
+        },
+    )
+
+
+def ensure_products_in_organization(organization_id, product_ids):
+    """연결 상품이 모두 현재 조직에 있는지 확인한다. 하나라도 없으면(다른 조직 포함) 404."""
+    unique_ids = set(product_ids)
+    found = Product.objects.filter(org_id=organization_id, id__in=unique_ids).count()
+    if found != len(unique_ids):
+        raise NotFound()
+
+
+def next_order_no(organization_id, now):
+    """R11: 조직별, UTC 연도별 순번으로 SO-{YYYY}-{6자리}를 만든다.
+
+    호출하기 전에 Organization 행을 FOR NO KEY UPDATE로 잠가야 한다(같은 조직의 동시 생성을 직렬화한다).
+    최댓값은 문자열 정렬이 아니라 숫자로 바꿔 SQL에서 구한다. 형식이 맞지 않는 번호는 대상이 아니다.
+    """
+    year = now.astimezone(datetime.timezone.utc).year
+    prefix = f"{ORDER_NO_PREFIX}-{year:04d}-"
+    highest = (
+        SalesOrder.objects.filter(org_id=organization_id, order_no__regex=rf"^{prefix}[0-9]{{{ORDER_NO_DIGITS}}}$")
+        .annotate(sequence=Cast(Substr("order_no", len(prefix) + 1), IntegerField()))
+        .aggregate(highest=Max("sequence"))["highest"]
+    )
+    sequence = (highest or 0) + 1
+    if sequence > MAX_ORDER_SEQUENCE:
+        raise StorageIntegrityError(f"order_no_sequence_exhausted org={organization_id} year={year}")
+    return f"{prefix}{sequence:0{ORDER_NO_DIGITS}d}"
+
+
+def create_order(organization_id, lines):
+    """DRAFT 주문 한 건과 품목을 만든다. lines는 요청 순서의 (product_id, quantity) 목록이다.
+
+    - 연결 상품이 현재 조직에 없으면 404(다른 조직의 상품도 같다).
+    - Organization 행을 FOR NO KEY UPDATE로 잠그고 주문 번호를 만든다. FK 검사가 잡는 KEY SHARE와
+      충돌하지 않으므로 같은 조직의 다른 쓰기를 막지 않는다.
+    - 잠금을 얻은 뒤 시각을 한 번 읽어 created_at, updated_at에 같이 쓴다(R21).
+    """
+    ensure_products_in_organization(organization_id, [product_id for product_id, _ in lines])
+
+    Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+    now = timezone.now()
+    order = SalesOrder.objects.create(
+        org_id=organization_id,
+        order_no=next_order_no(organization_id, now),
+        status=OrderStatus.DRAFT,
+        version=1,
+        created_at=now,
+        updated_at=now,
+    )
+    for position, (product_id, quantity) in enumerate(lines, start=1):
+        OrderLine.objects.create(
+            org_id=organization_id, order=order, product_id=product_id, quantity=quantity, position=position
+        )
+    return order
+
+
+def update_order(organization_id, order_id, version, lines):
+    """DRAFT 주문의 품목을 요청 목록으로 완전히 바꾼다(R20).
+
+    같은 상품의 품목은 id를 유지하고 수량과 position만 바꾸고, 빠진 상품의 품목은 지우고 새 상품은 새 품목으로
+    만든다. 성공하면 내용이 같아도 version을 1 올린다. 재고와 잔고는 건드리지 않는다.
+    """
+    order = SalesOrder.objects.select_for_update().filter(org_id=organization_id, id=order_id).first()
+    if order is None:
+        raise NotFound()
+    # R27: 상태와 버전(409, 저장됨)을 연결 상품 확인(404, 저장 안 됨)보다 먼저 판정한다.
+    if order.status != OrderStatus.DRAFT or order.version != version:
+        raise order_state_conflict(order, OrderStatus.DRAFT, version)
+
+    ensure_products_in_organization(organization_id, [product_id for product_id, _ in lines])
+    now = timezone.now()
+
+    existing = {line.product_id: line for line in OrderLine.objects.filter(org_id=organization_id, order=order)}
+    kept = {product_id for product_id, _ in lines}
+    OrderLine.objects.filter(
+        org_id=organization_id, id__in=[line.id for pid, line in existing.items() if pid not in kept]
+    ).delete()
+    for position, (product_id, quantity) in enumerate(lines, start=1):
+        line = existing.get(product_id)
+        if line is None:
+            OrderLine.objects.create(
+                org_id=organization_id, order=order, product_id=product_id, quantity=quantity, position=position
+            )
+        else:
+            line.quantity = quantity
+            line.position = position
+            line.save(update_fields=["quantity", "position"])
+
+    order.version += 1
+    order.updated_at = now
+    order.save(update_fields=["version", "updated_at"])
+    return order

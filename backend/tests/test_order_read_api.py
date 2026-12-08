@@ -79,12 +79,14 @@ def test_inactive_membership_is_not_found(browser, seeded):
     assert_problem(browser.get(f"{BASE_A}orders/{order.id}/"), 404, "NOT_FOUND")
 
 
-def test_list_and_detail_accept_only_get_for_now(browser, seeded):
+def test_list_and_detail_reject_methods_without_a_command(browser, seeded):
+    # 쓰기 명령은 POST(목록)와 PATCH(상세)뿐이고(T3 Task 3) 나머지 메서드는 405다.
     order = make_order(ORG_A_ID, [(TWL, 2)])
     sign_in(browser, "admin-a")
     headers = {"X-CSRFToken": csrf(browser), "Origin": "http://testserver"}
-    for path in ("orders/", f"orders/{order.id}/"):
-        for method in (browser.post, browser.patch, browser.delete):
+    unsupported = {"orders/": (browser.put, browser.patch, browser.delete), f"orders/{order.id}/": (browser.post, browser.put, browser.delete)}
+    for path, methods in unsupported.items():
+        for method in methods:
             response = method(BASE_A + path, {}, content_type="application/json", headers=headers)
             assert response.status_code == 405
 
