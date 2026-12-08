@@ -110,3 +110,91 @@ export function takeOrderReturn(
   if (who.now - note.savedAt > orderReturnTtlMs || note.savedAt > who.now + 60_000) return null;
   return note.orderNo;
 }
+
+// ---------------------------------------------------------------------------------------------
+// ERP-S06 (order draft): the way back to the list and the words of the leave dialog.
+
+export function ordersListHref(orgId: string): string {
+  return `/o/${encodeURIComponent(orgId)}/orders`;
+}
+
+// Where a saved draft goes. The order detail page (ERP-S07) does not exist until Task 8, so the person is taken to the order list
+// with the new order marked; Task 8 switches this to orderDetailHref and takes the one-time note there (open question in the
+// Task 7 report).
+export function draftDoneHref(orgId: string): string {
+  return ordersListHref(orgId);
+}
+
+// 「사라지는 것」 of the leave dialog (SB-09-1, DESIGN 887): 「이 주문 초안의 수정 내용(품목 3개)」. The count is the editor's line count.
+export function draftLeaveSummary(lineCount: number): string {
+  return `이 주문 초안의 수정 내용(품목 ${lineCount}개)`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The hand-off after a saved draft (Task 7 brief, the same way as the receipt note of ERP-S04, Rulings G11): a one-time note in
+// sessionStorage with the order number the server gave, taken once by the screen the person arrives on, which writes 「초안 주문
+// {주문 번호}을 저장했습니다」. The note holds only what the server confirmed.
+
+export const draftFlashKey = "smartflow:draft-flash";
+
+// A note that was never taken (the move failed) must not announce a success later. The time limit is Claude's choice.
+export const draftFlashTtlMs = 10 * 60 * 1000;
+
+export type DraftFlash = { userId: string; orgId: string; orderId: string; orderNo: string; savedAt: number };
+
+function parseDraftFlash(raw: string): DraftFlash | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const note = value as Record<string, unknown>;
+  if (typeof note.userId !== "string" || typeof note.orgId !== "string" || typeof note.orderId !== "string" ||
+      typeof note.orderNo !== "string" || note.orderNo === "" || typeof note.savedAt !== "number") {
+    return null;
+  }
+  return { userId: note.userId, orgId: note.orgId, orderId: note.orderId, orderNo: note.orderNo, savedAt: note.savedAt };
+}
+
+export function saveDraftFlash(storage: ReturnStorage, flash: DraftFlash): boolean {
+  try {
+    storage.setItem(draftFlashKey, JSON.stringify(flash));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Reads the note and removes it in the same call, whether or not it fits: a note is for one arrival. It fits when it is this
+// user's and this organization's and not older than the limit. `orderId` is for a screen that is about one order (the detail
+// page): a note for another order stays until it expires.
+export function takeDraftFlash(
+  storage: ReturnStorage,
+  who: { userId: string; orgId: string; now: number; orderId?: string },
+): DraftFlash | null {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(draftFlashKey);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  const forget = () => {
+    try { storage.removeItem(draftFlashKey); } catch { /* nothing to do */ }
+  };
+  const flash = parseDraftFlash(raw);
+  if (flash === null) {
+    forget();
+    return null;
+  }
+  if (who.orderId !== undefined && flash.orderId !== who.orderId) {
+    if (who.now - flash.savedAt > draftFlashTtlMs) forget();
+    return null;
+  }
+  forget();
+  if (flash.userId !== who.userId || flash.orgId !== who.orgId) return null;
+  if (who.now - flash.savedAt > draftFlashTtlMs || flash.savedAt > who.now + 60_000) return null;
+  return flash;
+}

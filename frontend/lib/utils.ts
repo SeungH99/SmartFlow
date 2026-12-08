@@ -21,7 +21,7 @@ export const tokenNames = {
   ],
   radius: ["xs", "sm", "md", "lg", "btn"],
   shadow: ["popover", "overlay"],
-  container: ["dialog", "panel", "panel-narrow", "form"],
+  container: ["dialog", "panel", "panel-narrow", "form", "items"],
   ease: ["enter", "move"],
   layer: ["sticky", "nav", "popover", "panel", "dialog", "toast"],
   duration: ["press", "hover", "control", "overlay"],

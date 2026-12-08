@@ -3,15 +3,22 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   canCreateOrder,
+  draftDoneHref,
+  draftFlashKey,
+  draftFlashTtlMs,
+  draftLeaveSummary,
   itemSummary,
   orderDetailHref,
   orderNewHref,
   orderReturnKey,
   orderReturnTtlMs,
+  ordersListHref,
   ordersListPath,
   ordersTotalPath,
+  saveDraftFlash,
   saveOrderReturn,
   statusFilterLabel,
+  takeDraftFlash,
   takeOrderReturn,
 } from "../lib/orders.ts";
 import { initialListState, orderListSchema, parseListQuery, withFilterChange } from "../lib/list-query.ts";
@@ -136,4 +143,70 @@ test("lib/orders.ts stays erasable: relative .ts imports only (CRLF-safe read)",
     assert.match(line, /from "\.\/[\w-]+\.ts";$/, line);
   }
   assert.doesNotMatch(source, /\benum\s|\bnamespace\s/);
+});
+
+// ---- ERP-S06 draft hand-off ------------------------------------------------------------------------------------
+function memoryStorage() {
+  const map = new Map();
+  return {
+    map,
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => void map.set(key, String(value)),
+    removeItem: (key) => void map.delete(key),
+  };
+}
+
+test("the draft links and the leave sentence", () => {
+  assert.equal(ordersListHref("org 1"), "/o/org%201/orders");
+  // Until the detail page exists a saved draft goes to the list (Task 8 switches it).
+  assert.equal(draftDoneHref("org-1"), "/o/org-1/orders");
+  assert.equal(draftLeaveSummary(3), "이 주문 초안의 수정 내용(품목 3개)");
+});
+
+test("the draft note is taken once, only by its user and organization, and only while fresh", () => {
+  const flash = { userId: "u-1", orgId: orgId, orderId: "o-1", orderNo: "SO-2026-000187", savedAt: 1_000_000 };
+  const who = { userId: "u-1", orgId, now: 1_000_000 + 5_000 };
+
+  const storage = memoryStorage();
+  assert.equal(saveDraftFlash(storage, flash), true);
+  assert.deepEqual(takeDraftFlash(storage, who), flash);
+  assert.equal(storage.map.has(draftFlashKey), false);
+  assert.equal(takeDraftFlash(storage, who), null);
+
+  for (const [name, taker] of [
+    ["another user", { ...who, userId: "u-2" }],
+    ["another organization", { ...who, orgId: "org-2" }],
+    ["too old", { ...who, now: flash.savedAt + draftFlashTtlMs + 1 }],
+    ["from the future", { ...who, now: flash.savedAt - 120_000 }],
+  ]) {
+    const store = memoryStorage();
+    saveDraftFlash(store, flash);
+    assert.equal(takeDraftFlash(store, taker), null, name);
+    assert.equal(store.map.has(draftFlashKey), false, `${name}: removed`);
+  }
+});
+
+test("a draft note for another order stays for its own screen; broken values are dropped", () => {
+  const flash = { userId: "u-1", orgId, orderId: "o-1", orderNo: "SO-2026-000187", savedAt: 1_000_000 };
+  const who = { userId: "u-1", orgId, now: 1_000_000 + 5_000 };
+  const storage = memoryStorage();
+  saveDraftFlash(storage, flash);
+  assert.equal(takeDraftFlash(storage, { ...who, orderId: "o-2" }), null);
+  assert.equal(storage.map.has(draftFlashKey), true);
+  assert.deepEqual(takeDraftFlash(storage, { ...who, orderId: "o-1" }), flash);
+
+  for (const raw of ["", "not json", "[]", JSON.stringify({ ...flash, orderNo: "" }), JSON.stringify({ ...flash, savedAt: "x" })]) {
+    const store = memoryStorage();
+    store.map.set(draftFlashKey, raw);
+    assert.equal(takeDraftFlash(store, who), null, raw);
+    assert.equal(store.map.has(draftFlashKey), false);
+  }
+
+  const broken = {
+    getItem() { throw new Error("blocked"); },
+    setItem() { throw new Error("blocked"); },
+    removeItem() { throw new Error("blocked"); },
+  };
+  assert.equal(takeDraftFlash(broken, who), null);
+  assert.equal(saveDraftFlash(broken, flash), false);
 });

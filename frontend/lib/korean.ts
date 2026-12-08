@@ -29,3 +29,9 @@ export function conjunctiveParticle(text: string): "과" | "와" {
   if (/[A-Za-z]/.test(last)) return "와";
   return hasFinalConsonant(last) ? "과" : "와";
 }
+
+// The object particle 을/를 for a word that ends as it is read: a digit by its Korean reading (the same ones as 과/와), a Hangul
+// syllable by its final consonant, a Latin letter counts as no final consonant. Used for an order number: 「SO-2026-000186을」.
+export function objectParticle(text: string): "을" | "를" {
+  return conjunctiveParticle(text) === "과" ? "을" : "를";
+}

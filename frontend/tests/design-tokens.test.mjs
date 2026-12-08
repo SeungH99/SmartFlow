@@ -227,7 +227,7 @@ test("모서리·그림자·서체·간격·easing은 토큰 값만 노출한다
 });
 
 test("폭 토큰은 max-w-*로 노출되고 tailwind-merge에 등록된다", () => {
-  const widths = { dialog: "--dialog-width", panel: "--panel-width", "panel-narrow": "--panel-width-narrow", form: "--form-width" };
+  const widths = { dialog: "--dialog-width", panel: "--panel-width", "panel-narrow": "--panel-width-narrow", form: "--form-width", items: "--items-max" };
   for (const [name, variable] of Object.entries(widths)) {
     assert.ok(tokens.includes(`${variable}:`), variable);
     assert.equal(theme[`--container-${name}`], `var(${variable})`, name);

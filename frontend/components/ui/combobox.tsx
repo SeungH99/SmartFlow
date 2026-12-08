@@ -53,6 +53,11 @@ type SkuComboboxProps = {
   showAvailable?: boolean;
   // The input is locked (a write is in the air or waits for its check).
   readOnly?: boolean;
+  // The input takes nothing: the order is at its limit (S06). No list opens.
+  disabled?: boolean;
+  // While its `current` is true a focus does not open the list: the parent moves the focus here to point at an error, and the list
+  // must not cover the message under the input (S06).
+  quietFocus?: { current: boolean };
   invalid?: boolean;
   describedBy?: string;
   placeholder?: string;
@@ -99,6 +104,8 @@ export function SkuCombobox({
   onOpenChange,
   showAvailable = false,
   readOnly = false,
+  disabled = false,
+  quietFocus,
   invalid = false,
   describedBy,
   placeholder,
@@ -117,13 +124,13 @@ export function SkuCombobox({
     onOpenChange?.(next);
   }
 
-  // A locked input has no list.
+  // A locked or disabled input has no list.
   useEffect(() => {
-    if (readOnly && open) {
+    if ((readOnly || disabled) && open) {
       setOpenState(false);
       onOpenChange?.(false);
     }
-  }, [readOnly, open, onOpenChange]);
+  }, [readOnly, disabled, open, onOpenChange]);
 
   const prefix = text.trim();
   const options = list.kind === "ready" ? list.options : [];
@@ -131,7 +138,7 @@ export function SkuCombobox({
   const rows = list.kind === "ready" ? options.length : list.kind === "error" ? 1 : 0;
   const current = rows === 0 ? -1 : Math.min(active, rows - 1);
   const optionId = (index: number) => `${listId}-o${index}`;
-  const showList = open && !readOnly;
+  const showList = open && !readOnly && !disabled;
 
   function pick(index: number) {
     if (list.kind !== "ready") return;
@@ -143,7 +150,7 @@ export function SkuCombobox({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (readOnly || event.nativeEvent.isComposing) return;
+    if (readOnly || disabled || event.nativeEvent.isComposing) return;
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
@@ -204,11 +211,11 @@ export function SkuCombobox({
   }
 
   function onFocus() {
-    if (readOnly) return;
+    if (readOnly || disabled) return;
     // Below 768px the input goes to just under the top bar, so the list has the room (DESIGN Decisions 46).
     if (isNarrow()) input.current?.scrollIntoView({ block: "start" });
     // A picked SKU opens nothing on focus: the person types or presses Down to change it.
-    if (!picked) setOpen(true);
+    if (!picked && !quietFocus?.current) setOpen(true);
   }
 
   // The words the status line reads while the list is open: the count, then how to use it.
@@ -247,6 +254,7 @@ export function SkuCombobox({
               autoCapitalize="off"
               spellCheck={false}
               readOnly={readOnly}
+              disabled={disabled}
               placeholder={placeholder}
               value={text}
               onChange={onChange}

@@ -14,6 +14,7 @@ type Props = {
   list?: SkuList;
   showAvailable?: boolean;
   readOnly?: boolean;
+  disabled?: boolean;
   onPick?: (option: SkuOption) => void;
   onOpenChange?: (open: boolean) => void;
   initialText?: string;
@@ -273,6 +274,16 @@ describe("states", () => {
     await user.keyboard("{ArrowDown}");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(box().readOnly).toBe(true);
+  });
+
+  test("a disabled input is not focusable, opens no list and takes no keys", async () => {
+    const user = userEvent.setup();
+    render(<Harness disabled />);
+    expect(box().disabled).toBe(true);
+    await user.click(box());
+    await user.keyboard("{ArrowDown}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).not.toBe(box());
   });
 
   test("a list that is open when the input gets locked closes, and the parent hears it", async () => {

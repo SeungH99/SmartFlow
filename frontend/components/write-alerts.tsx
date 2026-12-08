@@ -32,9 +32,11 @@ export function RequestMeta({ requestId, code, status, children }: { requestId?:
 // 400 INVALID_INPUT from the server. One link per error that goes to its field; the field also carries the message.
 export type InputProblem = { label: string; message: string; fieldId?: string };
 
-export function InvalidInputAlert({ problems, requestId, alertRef, onGo }: Common & {
+export function InvalidInputAlert({ problems, requestId, alertRef, onGo, local = false }: Common & {
   problems: readonly InputProblem[];
   requestId?: string;
+  // The screen's own checks found the problems before anything was sent: no code, no request ID.
+  local?: boolean;
   // The link moves the focus to the field (the hash alone would only scroll).
   onGo: (fieldId: string) => void;
 }) {
@@ -44,7 +46,7 @@ export function InvalidInputAlert({ problems, requestId, alertRef, onGo }: Commo
       tone="danger"
       data-slot="invalid-input-alert"
       title={`입력을 확인하세요 (${problems.length}개)`}
-      meta={<RequestMeta requestId={requestId} code="INVALID_INPUT" status={400} />}
+      meta={local ? undefined : <RequestMeta requestId={requestId} code="INVALID_INPUT" status={400} />}
     >
       {problems.map((problem, index) => (
         <span key={`${problem.label}-${index}`}>

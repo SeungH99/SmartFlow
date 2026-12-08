@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { PageHead } from "@/components/app-shell/page-head";
 import { availableRoutes } from "@/components/app-shell/nav-model";
 import { useShell } from "@/components/app-shell/shell-context";
+import { useNarrow } from "@/components/use-narrow";
 import { BusyRegion } from "@/components/data/busy-region";
 import { FilterBar } from "@/components/data/filter-bar";
 import { ListEmpty, ListError, ListLoading, ListNoResults } from "@/components/data/list-states";
 import { Pagination } from "@/components/data/pagination";
+import { useRowMarks } from "@/components/data/row-mark";
 import { KoreaTime } from "@/components/data/time";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -34,9 +36,12 @@ import {
   ordersTotalPath,
   saveOrderReturn,
   statusFilterLabel,
+  takeDraftFlash,
   takeOrderReturn,
+  type DraftFlash,
 } from "@/lib/orders";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { DraftSavedAlert } from "./draft-saved-alert";
 import { OrdersTable } from "./orders-table";
 
 // ERP-S05 주문 목록 (화면정의서 ERP-S05, SB-ERP-S05-*). The batch ship column and bar are ERP-S05 of T6 and are not here;
@@ -82,24 +87,6 @@ const narrowColumns = [
   { header: "상태 · 최종 변경", width: 64, subWidth: 80 },
   { header: <span className="sr-only">상세</span>, width: 16 },
 ];
-
-const narrowQuery = "(max-width: 767.98px)";
-
-function subscribeNarrow(notify: () => void) {
-  if (typeof window.matchMedia !== "function") return () => {};
-  const media = window.matchMedia(narrowQuery);
-  media.addEventListener("change", notify);
-  return () => media.removeEventListener("change", notify);
-}
-
-// Read when the skeleton is drawn (after a request the person started), never during the server render.
-function useNarrow(): boolean {
-  return useSyncExternalStore(
-    subscribeNarrow,
-    () => typeof window.matchMedia === "function" && window.matchMedia(narrowQuery).matches,
-    () => false,
-  );
-}
 
 // What the list is narrowed by, for the error text (「현재 필터(확정)」) and the no-results text (「상태: 출고 완료」).
 function filterName(list: ListState): string {
@@ -236,14 +223,24 @@ export function OrdersScreen({ initialState, initial }: Props) {
   // address, so the row is there when it is still on that page, and its link takes the focus. A note is for one arrival.
   // This effect runs after the page title's (children first), so the link wins over the title.
   const arrived = useRef(false);
+  const marks = useRowMarks();
+  const [saved, setSaved] = useState<DraftFlash | null>(null);
   useEffect(() => {
     if (arrived.current) return;
     arrived.current = true;
     let orderNo: string | null = null;
+    let flash: DraftFlash | null = null;
     try {
       orderNo = takeOrderReturn(window.sessionStorage, { userId, orgId, now: Date.now() });
+      // A draft just saved on ERP-S06 (Task 7): the success alert, and the new order's row is marked once as the person's own
+      // confirmed write (G23). Task 8 sends the person to the detail page instead and takes the note there.
+      flash = takeDraftFlash(window.sessionStorage, { userId, orgId, now: Date.now() });
     } catch {
       return;
+    }
+    if (flash) {
+      setSaved(flash);
+      marks.mark([flash.orderId]);
     }
     if (orderNo) document.querySelector<HTMLElement>(`[data-order-link="${CSS.escape(orderNo)}"]`)?.focus();
   }, []);
@@ -281,6 +278,8 @@ export function OrdersScreen({ initialState, initial }: Props) {
           ) : undefined
         }
       />
+
+      {saved && <DraftSavedAlert orderNo={saved.orderNo} />}
 
       <FilterBar
         search={{
@@ -334,7 +333,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
           >
             {data ? (
               <>
-                <OrdersTable rows={data.results} orgId={orgId} onOpenOrder={rememberOrder} />
+                <OrdersTable rows={data.results} orgId={orgId} onOpenOrder={rememberOrder} marks={marks} />
                 <Pagination
                   page={list.page}
                   count={data.count}
