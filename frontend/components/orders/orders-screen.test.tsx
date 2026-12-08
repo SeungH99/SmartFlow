@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 const api = vi.hoisted(() => ({ apiFetch: vi.fn(), apiWrite: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
 
+import { availableRoutes } from "@/components/app-shell/nav-model";
 import { ShellContext } from "@/components/app-shell/shell-context";
 import { ToastProvider } from "@/components/ui/toast";
 import type { ApiResult } from "@/lib/api";
@@ -94,6 +95,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  availableRoutes.ordersNew = false;
   vi.useRealTimers();
 });
 
@@ -254,12 +256,21 @@ describe("the role's first filter (G13)", () => {
     ["ADMIN", true],
     ["SALES", true],
     ["WAREHOUSE", false],
-  ] as const)("%s: [주문 초안 작성] is shown: %s", (role, shown) => {
+  ] as const)("%s: [주문 초안 작성] is shown once the draft page exists: %s", (role, shown) => {
+    availableRoutes.ordersNew = true;
     screenFor({ role });
     const link = screen.queryByRole("link", { name: "주문 초안 작성" });
     expect(link !== null).toBe(shown);
     if (link) expect(link.getAttribute("href")).toBe("/o/org-1/orders/new");
   });
+});
+
+test("until the draft page exists no role gets the button (it would open the in-shell 404)", () => {
+  for (const role of ["ADMIN", "SALES", "WAREHOUSE"] as const) {
+    const view = screenFor({ role });
+    expect(screen.queryByRole("link", { name: "주문 초안 작성" })).toBeNull();
+    view.unmount();
+  }
 });
 
 // ---- the 300ms rule ----------------------------------------------------------------------------------------------
@@ -318,6 +329,7 @@ describe("the skeleton has the columns of the table on screen", () => {
 // ---- empty, no results and error ---------------------------------------------------------------------------------
 describe("empty, no results and error", () => {
   test("first empty for ADMIN and SALES: the sentence points at the page head button, no second button", () => {
+    availableRoutes.ordersNew = true;
     screenFor({ role: "SALES", initial: initialOk(pageOf([])) });
     expect(screen.getByText("아직 주문이 없습니다")).toBeTruthy();
     expect(screen.getByText("첫 주문은 [주문 초안 작성]으로 만듭니다. 만든 주문은 여기에 표시됩니다.")).toBeTruthy();

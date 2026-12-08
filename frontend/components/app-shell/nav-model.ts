@@ -9,8 +9,8 @@ export type NavKey = "orders" | "inventory" | "receipts";
 export type NavItem = { key: NavKey; label: string; href: string; icon: LucideIcon };
 
 // Routes that exist. An item whose page is not built yet is left out, because the catch-all route would answer it with
-// a 404 inside the shell. The task that builds the receipt page (S04) sets receipts to true.
-export const availableRoutes = { receipts: false };
+// a 404 inside the shell. The task that builds the receipt page (S04) sets receipts to true; the task that builds the order draft page (S06) sets ordersNew to true.
+export const availableRoutes = { receipts: false, ordersNew: false };
 
 export function navigationItems(organization: Organization): NavItem[] {
   const id = encodeURIComponent(organization.id);

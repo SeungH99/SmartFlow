@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { PageHead } from "@/components/app-shell/page-head";
+import { availableRoutes } from "@/components/app-shell/nav-model";
 import { useShell } from "@/components/app-shell/shell-context";
 import { BusyRegion } from "@/components/data/busy-region";
 import { FilterBar } from "@/components/data/filter-bar";
@@ -266,7 +267,8 @@ export function OrdersScreen({ initialState, initial }: Props) {
       <PageHead
         title="주문"
         actions={
-          canCreateOrder(role) ? (
+          // Until the draft page (S06) exists its address would answer with the in-shell 404, so the button waits for it (as 입고 등록).
+          availableRoutes.ordersNew && canCreateOrder(role) ? (
             <Button asChild variant="primary">
               <a href={orderNewHref(orgId)}>
                 <Icon icon={Plus} className="max-md:hidden" />
