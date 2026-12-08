@@ -25,6 +25,8 @@ export const markerTtlMs = 7 * 24 * 60 * 60 * 1000;
 // A lock of the fallback kind outlives one request and its check, and no more. A tab that died
 // while holding it frees the action after this long.
 export const fallbackLockTtlMs = 60 * 1000;
+// How often the storage lock is looked at while waiting for it (only where the browser has no Web Locks).
+export const fallbackLockPollMs = 500;
 
 export type KeyValueStore = {
   readonly length: number;
@@ -37,6 +39,8 @@ export type KeyValueStore = {
 // The part of navigator.locks this file uses.
 export type LockManagerLike = {
   request<T>(name: string, options: { ifAvailable: true }, callback: (lock: object | null) => Promise<T>): Promise<T>;
+  // Without options: waits for the lock, runs the callback holding it, then frees it.
+  request<T>(name: string, callback: (lock: object | null) => Promise<T>): Promise<T>;
 };
 
 export type WriteScope = {
@@ -90,6 +94,11 @@ export type WriteStore = {
   sweepExpired(): void;
   // Runs fn while no other tab (or this one) runs another exclusive of the same scope.
   runExclusive<T>(scope: WriteScope, fn: () => Promise<T>): Promise<Exclusive<T>>;
+  // Resolves once no one holds the exclusive of this scope (at once when no one does). It does not take the lock for
+  // good. A tab that could not start because another tab holds the work waits on this instead of on a storage event,
+  // which never comes when the other tab could not write to the storage. With Web Locks it queues on the same lock;
+  // with the storage lock it looks again every fallbackLockPollMs, and the lock expires after fallbackLockTtlMs.
+  whenFree(scope: WriteScope): Promise<void>;
 };
 
 export type WriteStoreOptions = {
@@ -308,6 +317,32 @@ export function createWriteStore(options: WriteStoreOptions = {}): WriteStore {
     return fallbackExclusive(suffix, fn);
   }
 
+  function lockHeldByOther(suffix: string): boolean {
+    if (heldHere.has(suffix)) return true;
+    const other = readLock(lockPrefix + suffix);
+    return other !== null && other.owner !== instanceId && other.expiresAt > now();
+  }
+
+  async function whenFree(scope: WriteScope): Promise<void> {
+    const suffix = suffixOf(scope);
+    if (suffix === null) return;
+    if (locks) {
+      let entered = false;
+      try {
+        await locks.request<void>(`sf-write:${suffix}`, async () => {
+          entered = true;
+        });
+        return;
+      } catch {
+        // The lock manager refused before running the callback: look at the storage lock instead.
+        if (entered) return;
+      }
+    }
+    while (lockHeldByOther(suffix)) {
+      await new Promise<void>((resolve) => setTimeout(resolve, fallbackLockPollMs));
+    }
+  }
+
   return {
     load(scope) {
       const suffix = suffixOf(scope);
@@ -377,6 +412,7 @@ export function createWriteStore(options: WriteStoreOptions = {}): WriteStore {
     },
 
     runExclusive,
+    whenFree,
   };
 }
 

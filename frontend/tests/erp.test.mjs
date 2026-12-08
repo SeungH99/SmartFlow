@@ -102,12 +102,17 @@ function* mutations(value, path = []) {
 }
 const at = (root, path) => path.reduce((node, step) => node[step], root);
 
-function everyBreakIsRejected(parse, valid, label) {
+// optional: dotted paths that may be absent (a response stored before the field existed); only their absence is allowed.
+function everyBreakIsRejected(parse, valid, label, optional = []) {
   assert.notEqual(parse(clone(valid)), null, `${label}: the valid body must parse`);
   let checked = 0;
   for (const { path, kind, change } of mutations(valid)) {
     const broken = clone(valid);
     change(broken);
+    if (kind === "missing" && optional.includes(path.join("."))) {
+      assert.notEqual(parse(broken), null, `${label}: ${path.join(".")} may be absent`);
+      continue;
+    }
     assert.equal(parse(broken), null, `${label}: ${kind} at ${path.join(".")} was accepted`);
     checked += 1;
   }
@@ -119,7 +124,7 @@ function everyBreakIsRejected(parse, valid, label) {
 test("a response with every field of the documented shape parses, and any missing or mistyped field makes it unknown", () => {
   everyBreakIsRejected(parseStockBalancePage, balancePage, "stock balances");
   everyBreakIsRejected(parseStockMovementPage, movementPage, "stock movements");
-  everyBreakIsRejected(parseReceipt, receipt, "receipt");
+  everyBreakIsRejected(parseReceipt, receipt, "receipt", ["receipt_no"]);
   everyBreakIsRejected(parseOrderPage, orderPage, "order list");
   everyBreakIsRejected(parseOrderDetail, orderDetail, "order detail");
   everyBreakIsRejected(parseProductPage, { count: 1, next: null, previous: null, results: [product] }, "products");
@@ -338,4 +343,13 @@ test("stableStringify ignores object key order and keeps array order", () => {
   assert.notEqual(stableStringify({ lines: [{ sku: "A" }, { sku: "B" }] }), stableStringify({ lines: [{ sku: "B" }, { sku: "A" }] }));
   assert.notEqual(stableStringify({ quantity: 1 }), stableStringify({ quantity: 2 }));
   assert.equal(stableStringify({ a: undefined, b: 1 }), stableStringify({ b: 1 }));
+});
+
+test("a receipt replayed from before receipt numbers has receiptNo null, and a wrong type is still refused", () => {
+  const { receipt_no: _omitted, ...withoutNumber } = receipt;
+  assert.equal(parseReceipt(withoutNumber).receiptNo, null);
+  assert.equal(parseReceipt({ ...receipt, receipt_no: null }).receiptNo, null);
+  assert.equal(parseReceipt(receipt).receiptNo, "RC-2026-000001");
+  assert.equal(parseReceipt({ ...receipt, receipt_no: 7 }), null);
+  assert.equal(parseReceipt({ ...receipt, receipt_no: "" }), null);
 });

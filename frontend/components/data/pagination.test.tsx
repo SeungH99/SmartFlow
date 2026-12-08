@@ -140,3 +140,17 @@ test("page items never repeat or leave the range", () => {
     }
   }
 });
+
+test("a page past the last one is shown as the last page, and a press of it still reaches the screen", async () => {
+  const user = userEvent.setup();
+  const { onPageChange } = setup(30);
+  expect(screen.getByText("1,251–1,284 / 1,284개")).toBeTruthy();
+  const current = screen.getAllByRole("button").filter((button) => button.getAttribute("aria-current") === "page");
+  expect(current.map((button) => button.textContent)).toEqual(["26"]);
+  expect(screen.getByText("26 / 26")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "다음 페이지" }).getAttribute("aria-disabled")).toBe("true");
+  await user.click(screen.getByRole("button", { name: "이전 페이지" }));
+  expect(onPageChange).toHaveBeenLastCalledWith(25);
+  await user.click(current[0]);
+  expect(onPageChange).toHaveBeenLastCalledWith(26);
+});

@@ -65,7 +65,8 @@ export type StockMovement = {
 
 export type Receipt = {
   id: string;
-  receiptNo: string;
+  // null: a receipt stored before receipt numbers existed, replayed by an idempotent retry. The screen shows no number.
+  receiptNo: string | null;
   product: Product;
   quantity: number;
   balance: { onHand: number; reserved: number; available: number };
@@ -181,7 +182,10 @@ export function parseStockMovement(data: unknown): StockMovement | null {
 }
 
 export function parseReceipt(data: unknown): Receipt | null {
-  if (!isRecord(data) || !isText(data.id) || !isText(data.receipt_no) || !isText(data.movement_id)) return null;
+  if (!isRecord(data) || !isText(data.id) || !isText(data.movement_id)) return null;
+  // receipt_no may be missing or null in a replay of a response stored before the migration. A present value must be text.
+  const receiptNo = data.receipt_no ?? null;
+  if (receiptNo !== null && !isText(receiptNo)) return null;
   const product = parseProduct(data.product);
   const balance = data.balance;
   if (!product || !isCount(data.quantity) || !isTimestamp(data.created_at) || !isRecord(balance) ||
@@ -190,7 +194,7 @@ export function parseReceipt(data: unknown): Receipt | null {
   }
   return {
     id: data.id,
-    receiptNo: data.receipt_no,
+    receiptNo,
     product,
     quantity: data.quantity,
     balance: { onHand: balance.on_hand, reserved: balance.reserved, available: balance.available },

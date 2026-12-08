@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { fakeLocks, fakeStorage } from "../tests/write-fakes.mjs";
@@ -455,6 +455,70 @@ describe("tabs, storage and the missing user id", () => {
     await holding;
   });
 
+  // Value: protects=a form that said "elsewhere" is not locked for good when the other tab never writes the storage (no
+  // storage event comes); fails_when=the hook waits for a storage event, or never reads the store again after the wait.
+  it("leaves elsewhere when the other holder lets go, with no storage event", async () => {
+    apiWrite.mockResolvedValueOnce(created);
+    const hook = setup();
+    const other = newStore();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const holding = other.runExclusive(hook.scope, () => gate);
+    await act(async () => { expect(await hook.result.current.submit(body)).toBeNull(); });
+    expect(hook.result.current.state.status).toBe("elsewhere");
+    // Still held: still locked.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(hook.result.current.state.status).toBe("elsewhere");
+
+    await act(async () => { release(); await holding; });
+    await waitFor(() => expect(hook.result.current.state.status).toBe("idle"));
+    expect(hook.result.current.locked).toBe(false);
+    expect(storage.map.size).toBe(0);
+    await submit(hook);
+    expect(apiWrite).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.state.status).toBe("settled");
+  });
+
+  it("reads the store after the wait: a request the other tab left unconfirmed locks this form as unconfirmed", async () => {
+    const hook = setup();
+    const other = newStore();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const holding = other.runExclusive(hook.scope, async () => {
+      await gate;
+      other.save(hook.scope, {
+        key: "00000000-0000-4000-8000-000000000001", method: "POST", path: "/api/v1/organizations/org-1/receipts/",
+        body, sentAt: Date.now(), recheckUsed: false, leaveMarker: true,
+      });
+    });
+    await act(async () => { await hook.result.current.submit(body); });
+    expect(hook.result.current.state.status).toBe("elsewhere");
+    await act(async () => { release(); await holding; });
+    await waitFor(() => expect(hook.result.current.state.status).toBe("unconfirmed"));
+    expect(hook.result.current.locked).toBe(true);
+    expect(apiWrite).not.toHaveBeenCalled();
+  });
+
+  it("a wait that ends after the scope changed does not touch the new scope", async () => {
+    const store = newStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthRequiredContext.Provider value={authRequired}>
+        <QueryScopeContext.Provider value={{ userId: "user-a", orgId: "org-1" }}>{children}</QueryScopeContext.Provider>
+      </AuthRequiredContext.Provider>
+    );
+    const hook = renderHook(({ target }) => useWrite({ action: "confirm", target, store }), { wrapper, initialProps: { target: "o-1" } });
+    const other = newStore();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const holding = other.runExclusive({ userId: "user-a", orgId: "org-1", action: "confirm", target: "o-1" }, () => gate);
+    await act(async () => { await hook.result.current.submit({}); });
+    expect(hook.result.current.state.status).toBe("elsewhere");
+    hook.rerender({ target: "o-2" });
+    expect(hook.result.current.state.status).toBe("idle");
+    await act(async () => { release(); await holding; });
+    expect(hook.result.current.state.status).toBe("idle");
+  });
+
   it("sends but stores nothing when there is no user id, and still allows the one check", async () => {
     apiWrite.mockResolvedValueOnce(lost).mockResolvedValueOnce(created);
     const hook = setup({}, { userId: "" });
@@ -485,6 +549,51 @@ describe("tabs, storage and the missing user id", () => {
     expect(hook.result.current.state.status).toBe("idle");
     await submit(hook);
     act(() => hook.result.current.reset());
+    expect(hook.result.current.state.status).toBe("unconfirmed");
+  });
+});
+describe("scope change", () => {
+  // Value: protects=the alert of one order's result is not drawn on the next order; fails_when=a settled outcome or a
+  // stored-request lock of the earlier target stays after target, organization or user changes.
+  it.each([
+    ["target", { target: "o-2", orgId: "org-1", userId: "user-a" }],
+    ["organization", { target: "o-1", orgId: "org-2", userId: "user-a" }],
+    ["user", { target: "o-1", orgId: "org-1", userId: "user-b" }],
+  ])("goes back to idle with no outcome when the %s changes", async (_name, next) => {
+    apiWrite.mockResolvedValueOnce(problem(400, "INVALID_INPUT", { errors: [] }));
+    const store = newStore();
+    const now = { target: "o-1", orgId: "org-1", userId: "user-a" };
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthRequiredContext.Provider value={authRequired}>
+        <QueryScopeContext.Provider value={{ userId: now.userId, orgId: now.orgId }}>{children}</QueryScopeContext.Provider>
+      </AuthRequiredContext.Provider>
+    );
+    const hook = renderHook(({ target }) => useWrite({ action: "confirm", target, store }), { wrapper, initialProps: { target: now.target } });
+    await act(async () => { await hook.result.current.submit({}); });
+    expect(hook.result.current.state.status).toBe("settled");
+    expect(hook.result.current.state.outcome).toBeDefined();
+
+    Object.assign(now, next);
+    hook.rerender({ target: next.target });
+    expect(hook.result.current.state.status).toBe("idle");
+    expect(hook.result.current.state.outcome).toBeUndefined();
+    expect(hook.result.current.locked).toBe(false);
+  });
+
+  it("an unconfirmed request of the earlier target does not lock the next one", async () => {
+    apiWrite.mockResolvedValueOnce(lost);
+    const store = newStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthRequiredContext.Provider value={authRequired}>
+        <QueryScopeContext.Provider value={{ userId: "user-a", orgId: "org-1" }}>{children}</QueryScopeContext.Provider>
+      </AuthRequiredContext.Provider>
+    );
+    const hook = renderHook(({ target }) => useWrite({ action: "confirm", target, store }), { wrapper, initialProps: { target: "o-1" } });
+    await act(async () => { await hook.result.current.submit({}); });
+    expect(hook.result.current.state.status).toBe("unconfirmed");
+    hook.rerender({ target: "o-2" });
+    expect(hook.result.current.state.status).toBe("idle");
+    hook.rerender({ target: "o-1" });
     expect(hook.result.current.state.status).toBe("unconfirmed");
   });
 });

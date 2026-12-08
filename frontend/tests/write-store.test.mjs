@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWriteStore, fallbackLockTtlMs, markerTtlMs, pendingTtlMs } from "../lib/write-store.ts";
+import { createWriteStore, fallbackLockPollMs, fallbackLockTtlMs, markerTtlMs, pendingTtlMs } from "../lib/write-store.ts";
 import { fakeLocks, fakeStorage } from "./write-fakes.mjs";
 
 const hour = 60 * 60 * 1000;
@@ -287,4 +287,74 @@ test("without a user id the work runs and nothing is locked", async () => {
   const store = createWriteStore({ storage: fakeStorage(), locks });
   assert.deepEqual(await store.runExclusive(scopeOf({ userId: undefined }), async () => 1), { acquired: true, value: 1 });
   assert.equal(locks.held.size, 0);
+});
+
+// Value: protects=a tab that was turned away because another tab holds the work is told when the work is free, with no
+// storage event (the other tab may not be able to write the storage); fails_when=whenFree returns while the holder
+// still works, waits for a storage change, or never returns after the holder ends.
+test("whenFree waits on the same lock and returns when the holder ends, without any storage write", async () => {
+  const locks = fakeLocks();
+  const storage = fakeStorage();
+  const tab1 = createWriteStore({ storage, locks });
+  const tab2 = createWriteStore({ storage, locks });
+  // Nothing held: it returns at once.
+  await tab2.whenFree(scopeOf());
+
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const holding = tab1.runExclusive(scopeOf(), () => gate);
+  await new Promise((resolve) => setImmediate(resolve));
+  let freed = false;
+  const waiting = tab2.whenFree(scopeOf()).then(() => { freed = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(freed, false, "the holder still works");
+  // Another action is not what it waits for.
+  await tab2.whenFree(scopeOf({ action: "ship", target: "o-1" }));
+
+  release();
+  await holding;
+  await waiting;
+  assert.equal(freed, true);
+  assert.equal(storage.map.size, 0, "no storage was written, so no storage event could have fired");
+  assert.equal(locks.held.size, 0);
+  assert.deepEqual(await tab2.runExclusive(scopeOf(), async () => "next"), { acquired: true, value: "next" });
+});
+
+test("whenFree without navigator.locks looks at the storage lock again and again, and stops when it frees or expires", async () => {
+  const storage = fakeStorage();
+  const time = clock();
+  const make = (instanceId) => createWriteStore({ storage, locks: null, now: () => time.now, instanceId });
+  const tab1 = make("tab-1");
+  const tab2 = make("tab-2");
+  await tab2.whenFree(scopeOf());
+
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const holding = tab1.runExclusive(scopeOf(), () => gate);
+  await new Promise((resolve) => setImmediate(resolve));
+  let freed = false;
+  const waiting = tab2.whenFree(scopeOf()).then(() => { freed = true; });
+  await new Promise((resolve) => setTimeout(resolve, fallbackLockPollMs + 100));
+  assert.equal(freed, false);
+  release();
+  await holding;
+  await waiting;
+  assert.equal(freed, true);
+
+  // A dead tab's entry stops counting at its expiry, so the wait is bounded.
+  storage.map.set("sf:lock:user-a:org-1:receipt:collection", JSON.stringify({ owner: "dead-tab", expiresAt: time.now + fallbackLockTtlMs }));
+  let expired = false;
+  const waitingOnDead = tab2.whenFree(scopeOf()).then(() => { expired = true; });
+  await new Promise((resolve) => setTimeout(resolve, fallbackLockPollMs + 100));
+  assert.equal(expired, false);
+  time.tick(fallbackLockTtlMs);
+  await waitingOnDead;
+  assert.equal(expired, true);
+});
+
+test("whenFree with a refusing lock manager falls back to the storage lock, and with no user id returns at once", async () => {
+  const refusing = { request: async () => { throw new TypeError("insecure context"); } };
+  const store = createWriteStore({ storage: fakeStorage(), locks: refusing });
+  await store.whenFree(scopeOf());
+  await store.whenFree(scopeOf({ userId: undefined }));
 });

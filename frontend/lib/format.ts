@@ -34,9 +34,12 @@ export function formatDelta(value: number): string {
 }
 
 // "1-50 / 1,284" style range for a page: first row, last row, total (the dash is U+2013 as in the sheets).
+// A page past the last one (an address typed by hand, or rows deleted meanwhile) is read as the last page, so the
+// text never says "1,501-1,284".
 export function formatRange(page: number, pageSize: number, total: number): string {
-  const first = Math.min((page - 1) * pageSize + 1, total);
-  const last = Math.min(page * pageSize, total);
+  const current = Math.min(Math.max(1, page), lastPage(total, pageSize));
+  const first = Math.min((current - 1) * pageSize + 1, total);
+  const last = Math.min(current * pageSize, total);
   return `${counts.format(first)}–${counts.format(last)} / ${counts.format(total)}`;
 }
 

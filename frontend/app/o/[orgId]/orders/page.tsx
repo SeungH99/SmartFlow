@@ -13,7 +13,10 @@ export default async function OrdersPage({ params, searchParams }: PageProps<"/o
   if (!membership) return null;
 
   const warehouse = membership.organization.role === "WAREHOUSE";
-  if (warehouse && (await searchParams).status !== "CONFIRMED") redirect(ordersPath(membership.organization));
+  // The address is the source of truth (G12): a reload keeps whatever status it names (ALL, DRAFT, SHIPPED, ...). Only a
+  // bare address gets the role's first filter. A name that is not a status falls back in the list schema, not here.
+  const { status } = await searchParams;
+  if (warehouse && status === undefined) redirect(ordersPath(membership.organization));
 
   return (
     <>
@@ -21,7 +24,7 @@ export default async function OrdersPage({ params, searchParams }: PageProps<"/o
       <section className="work-panel" aria-labelledby="order-list-title">
         <div className="work-panel-header">
           <h2 id="order-list-title">주문 목록</h2>
-          {warehouse && <p className="status-filter">상태 <span>확정</span></p>}
+          {warehouse && status === "CONFIRMED" && <p className="status-filter">상태 <span>확정</span></p>}
         </div>
         <div className="readiness">
           <p>주문 조회 준비 중</p>

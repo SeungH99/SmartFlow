@@ -12,7 +12,7 @@ vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname }));
 import type { Role } from "@/lib/auth";
 import { AuthRequiredContext, queryKey, unwrapRead, useQueryScope } from "@/lib/query";
 import { WorkspaceShell } from "./workspace-shell";
-import { navigationItems } from "./nav-model";
+import { availableRoutes, navigationItems } from "./nav-model";
 
 function shell({ role = "ADMIN", canSwitch = true, children = <p>재고 본문</p> }: { role?: Role; canSwitch?: boolean; children?: ReactNode } = {}) {
   return (
@@ -34,13 +34,32 @@ const topBar = () => document.querySelector<HTMLElement>("[data-slot='top-bar']"
 const classes = (element: Element) => element.className.split(/\s+/);
 
 beforeEach(() => {
+  // The receipt page is built in S04. Most tests here draw the item as it will be once that page exists.
+  availableRoutes.receipts = true;
   navigation.pathname = "/o/org-1/inventory";
   localStorage.clear();
   auth.logout.mockReset();
   auth.readSession.mockReset();
 });
 
+afterEach(() => {
+  availableRoutes.receipts = false;
+});
+
 describe("항목", () => {
+  test("입고 페이지가 아직 없으면 어느 역할에도 입고 등록 항목이 없다", async () => {
+    availableRoutes.receipts = false;
+    const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
+    expect(names("ADMIN")).toEqual(["주문", "재고"]);
+    expect(names("WAREHOUSE")).toEqual(["주문", "재고"]);
+    const user = userEvent.setup();
+    render(shell({ role: "WAREHOUSE" }));
+    expect(within(sideNav()).queryByRole("link", { name: "입고 등록" })).toBeNull();
+    expect(within(rail()).queryByRole("link", { name: "입고 등록" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "메뉴 열기" }));
+    expect(within(screen.getByRole("dialog")).queryByRole("link", { name: "입고 등록" })).toBeNull();
+  });
+
   test("역할별 항목: 입고 등록은 관리자와 창고 담당만 본다", () => {
     const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
     expect(names("ADMIN")).toEqual(["주문", "재고", "입고 등록"]);

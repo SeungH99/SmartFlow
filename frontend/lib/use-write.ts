@@ -16,7 +16,10 @@
 //                 (D18). A check that never went out (not-sent) or was refused for the session or
 //                 the role does not use it up.
 //   cross tabs  - the work of one action is exclusive across tabs (Web Locks, with a storage lock
-//                 where the browser has none). A write that finds the work taken does not start.
+//                 where the browser has none). A write that finds the work taken does not start; the
+//                 form shows "elsewhere" and waits on the same lock (store.whenFree), then looks the
+//                 stored request up again. It does not wait for a storage event: the other tab may
+//                 not have been able to write the storage.
 //   no user id  - nothing is stored (G4); the write still goes out and the key lives in memory
 //                 for this page.
 
@@ -139,6 +142,9 @@ export function useWrite(options: UseWriteOptions): UseWrite {
   const [marker, setMarker] = useState<Marker | null>(null);
 
   const inFlight = useRef(false);
+  // Counts the waits for another tab. A wait that is out of date (the scope changed, the page left, a newer wait
+  // began) does nothing when it ends.
+  const watch = useRef(0);
   // After a first 503 STORAGE_BUSY: the key and the input it was for (D19).
   const busy = useRef<{ key: string; body: string } | null>(null);
   // Only used when there is no user id and so no store entry.
@@ -161,15 +167,32 @@ export function useWrite(options: UseWriteOptions): UseWrite {
     setReady(true);
   }, [action.leaveMarker, loadRecord]);
 
+  // Another tab holds the work: the form is locked as "elsewhere" until that tab lets go. Waits on the lock itself,
+  // then reads the store again: a stored request makes it "unconfirmed", none makes it idle.
+  const waitForOtherTab = useCallback(() => {
+    const { store: current, scope: currentScope } = latest.current;
+    const turn = ++watch.current;
+    const done = () => {
+      if (watch.current === turn) syncFromStore();
+    };
+    current.whenFree(currentScope).then(done, done);
+  }, [syncFromStore]);
+
   // Look the stored request up once the page is in the browser, and again whenever the scope
-  // changes or another tab changes the storage.
+  // changes or another tab changes the storage. A new scope (another target, organization or
+  // user) starts from nothing: the outcome of the earlier one does not carry over.
   useEffect(() => {
     busy.current = null;
     memoryRecord.current = null;
+    setPersisted(true);
+    setState((previous) => (previous.status === "idle" ? previous : { status: "idle" }));
     syncFromStore();
     const onStorage = () => syncFromStore();
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    return () => {
+      watch.current += 1;
+      window.removeEventListener("storage", onStorage);
+    };
   }, [scope, syncFromStore]);
 
   // Applies the classification to the store and the state. Shared by the first send and the check.
@@ -265,6 +288,7 @@ export function useWrite(options: UseWriteOptions): UseWrite {
       if (!run.acquired) {
         syncFromStore();
         setState((previous) => (previous.status === "unconfirmed" ? previous : { status: "elsewhere" }));
+        waitForOtherTab();
         return null;
       }
       if (run.value.kind === "blocked") {
@@ -283,7 +307,7 @@ export function useWrite(options: UseWriteOptions): UseWrite {
     } finally {
       inFlight.current = false;
     }
-  }, [finish, loadRecord, syncFromStore]);
+  }, [finish, loadRecord, syncFromStore, waitForOtherTab]);
 
   const recheck = useCallback(async (): Promise<WriteOutcome | null> => {
     if (inFlight.current) return null;
@@ -339,13 +363,14 @@ export function useWrite(options: UseWriteOptions): UseWrite {
       if (!run.acquired) {
         syncFromStore();
         setState((previous) => (previous.status === "unconfirmed" ? previous : { status: "elsewhere" }));
+        waitForOtherTab();
         return null;
       }
       return run.value;
     } finally {
       inFlight.current = false;
     }
-  }, [finish, loadRecord, syncFromStore]);
+  }, [finish, loadRecord, syncFromStore, waitForOtherTab]);
 
   const reset = useCallback(() => {
     setState((previous) => (previous.status === "settled" ? { status: "idle" } : previous));

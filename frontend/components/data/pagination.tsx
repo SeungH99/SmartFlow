@@ -63,8 +63,11 @@ export function Pagination({ page, count, pageSize, unit, onPageChange, classNam
   // A list with no rows has no pager (the empty state speaks).
   if (count <= 0) return null;
   const last = lastPage(count, pageSize);
-  const atStart = page <= 1;
-  const atEnd = page >= last;
+  // An address can name a page past the last one. The pager shows the last page as the current one (the screen
+  // clamps the address with lastPage). A press still goes to the screen unless it names the address's own page.
+  const current = Math.min(Math.max(1, page), last);
+  const atStart = current <= 1;
+  const atEnd = current >= last;
   const go = (target: number) => {
     if (target < 1 || target > last || target === page) return;
     onPageChange(target);
@@ -86,12 +89,12 @@ export function Pagination({ page, count, pageSize, unit, onPageChange, classNam
           size="sm"
           aria-label="이전 페이지"
           aria-disabled={atStart || undefined}
-          onClick={() => go(page - 1)}
+          onClick={() => go(current - 1)}
           className={cn(pagerButton)}
         >
           이전
         </Button>
-        {pageItems(page, last).map((item, index) =>
+        {pageItems(current, last).map((item, index) =>
           item === null ? (
             <span key={`gap-${index}`} aria-hidden="true" className="px-1 text-subtle max-md:hidden">
               {gapMark}
@@ -101,7 +104,7 @@ export function Pagination({ page, count, pageSize, unit, onPageChange, classNam
               key={item}
               variant="ghost"
               size="sm"
-              aria-current={item === page ? "page" : undefined}
+              aria-current={item === current ? "page" : undefined}
               onClick={() => go(item)}
               className={cn(pagerButton, "tabular-nums max-md:hidden")}
             >
@@ -111,14 +114,14 @@ export function Pagination({ page, count, pageSize, unit, onPageChange, classNam
         )}
         {/* Below 768px the numbers are replaced by the position. */}
         <span aria-current="page" className="px-2 tabular-nums whitespace-nowrap text-default md:hidden">
-          {`${formatCount(page)} / ${formatCount(last)}`}
+          {`${formatCount(current)} / ${formatCount(last)}`}
         </span>
         <Button
           variant="ghost"
           size="sm"
           aria-label="다음 페이지"
           aria-disabled={atEnd || undefined}
-          onClick={() => go(page + 1)}
+          onClick={() => go(current + 1)}
           className={cn(pagerButton)}
         >
           다음

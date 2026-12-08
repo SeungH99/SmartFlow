@@ -8,13 +8,17 @@ import { useShell } from "./shell-context";
 export type NavKey = "orders" | "inventory" | "receipts";
 export type NavItem = { key: NavKey; label: string; href: string; icon: LucideIcon };
 
+// Routes that exist. An item whose page is not built yet is left out, because the catch-all route would answer it with
+// a 404 inside the shell. The task that builds the receipt page (S04) sets receipts to true.
+export const availableRoutes = { receipts: false };
+
 export function navigationItems(organization: Organization): NavItem[] {
   const id = encodeURIComponent(organization.id);
   const items: NavItem[] = [
     { key: "orders", label: "주문", href: ordersPath(organization), icon: FileText },
     { key: "inventory", label: "재고", href: `/o/${id}/inventory`, icon: Package },
   ];
-  if (canRegisterReceipt(organization.role)) {
+  if (availableRoutes.receipts && canRegisterReceipt(organization.role)) {
     items.push({ key: "receipts", label: "입고 등록", href: `/o/${id}/receipts/new`, icon: Download });
   }
   return items;
