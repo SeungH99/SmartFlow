@@ -29,7 +29,7 @@ import { ShipReadFailed, ShipReading, shipTableMinHeight } from "./ship-dialog";
 
 type ReadState =
   | { phase: "reading" }
-  | { phase: "ready"; orders: OrderDetail[] }
+  | { phase: "ready"; orders: OrderDetail[]; key: string }
   | { phase: "failed"; error: ReadError | null; retrying: boolean };
 
 export type BatchShipDialogProps = {
@@ -84,6 +84,7 @@ export function BatchShipDialog({
   const title = useRef<HTMLHeadingElement>(null);
   // 성공한 재시도는 포커스를 제목에 둔다(open-items 70). 첫 읽기는 대화상자가 연 자리에 포커스를 그대로 둔다.
   const focusTitleNext = useRef(false);
+  const idsKey = ids.join(",");
   const latest = useRef({ ids, scope, orgId, onStale, onLost });
   latest.current = { ids, scope, orgId, onStale, onLost };
 
@@ -93,6 +94,8 @@ export function BatchShipDialog({
       if (retry) setState((previous) => (previous.phase === "failed" ? { ...previous, retrying: true } : previous));
       else setState({ phase: "reading" });
       const { ids: wanted, scope: readScope, orgId: readOrg } = latest.current;
+      if (wanted.length === 0) return;
+      const readKey = wanted.join(",");
       // 주문마다 한 번씩 읽는다. 상세 화면(ERP-S07)이 쓰는 캐시 항목에 담아 뒤의 화면도 같은 주문을 본다.
       const results = await Promise.allSettled(
         wanted.map((id) =>
@@ -116,7 +119,7 @@ export function BatchShipDialog({
           return;
         }
         focusTitleNext.current = retry;
-        setState({ phase: "ready", orders: fresh });
+        setState({ phase: "ready", orders: fresh, key: readKey });
         return;
       }
       const errors = failures.map((reason) => (reason instanceof ReadError ? reason : null));
@@ -138,7 +141,8 @@ export function BatchShipDialog({
   useEffect(() => {
     if (open) void load(false);
     else turn.current += 1;
-  }, [open, load]);
+    // 열려 있는 동안 고른 주문이 바뀌면 다시 읽는다: 제목, 표, 버튼이 같은 주문을 가리키고 그 주문만 보낸다.
+  }, [open, load, idsKey]);
 
   // 다른 탭이 쥔 락이 풀려 막힘이 사라졌다. 그 사이 주문이 바뀌었을 수 있으니 버튼을 켜기 전에 다시 읽는다.
   const wasBlocked = useRef(blocked);
@@ -153,7 +157,9 @@ export function BatchShipDialog({
     title.current?.focus();
   }, [state]);
 
-  const ready = state.phase === "ready" ? state.orders : null;
+  // 읽은 주문이 지금 고른 주문과 같을 때만 확인할 수 있다(고른 주문이 바뀐 직후 다시 읽을 때까지는 읽는 중이다).
+  const ready = state.phase === "ready" && state.key === idsKey && state.orders.length > 0 ? state.orders : null;
+  const reading = state.phase === "reading" || (state.phase === "ready" && ready === null);
   const totals = ready ? totalsOf(ready) : summary;
   const count = ids.length;
   const busy = sending;
@@ -164,7 +170,7 @@ export function BatchShipDialog({
   }
 
   function confirm() {
-    if (ready && !busy && !blocked) onConfirm(ready);
+    if (ready && ready.length > 0 && !busy && !blocked) onConfirm(ready);
   }
 
   const guard = (next: boolean) => {
@@ -187,12 +193,12 @@ export function BatchShipDialog({
           <DialogDescription className="text-caption">{`품목 ${formatCount(totals.lines)}개 · 총 ${formatCount(totals.quantity)}개`}</DialogDescription>
         </DialogHeader>
         <DialogBody className="flex min-h-0 flex-1 flex-col">
-          {state.phase === "reading" && <ShipReading />}
+          {reading && <ShipReading />}
           {state.phase === "failed" && <ShipReadFailed error={state.error} retrying={state.retrying} onRetry={() => void load(true)} />}
-          {state.phase === "ready" && (
+          {ready && (
             <>
               <p className="shrink-0">아래 주문의 수량 전부를 출고로 기록합니다. 한 주문이라도 출고할 수 없으면 아무 주문도 바뀌지 않습니다.</p>
-              <BatchShipLines orders={state.orders} />
+              <BatchShipLines orders={ready} />
             </>
           )}
         </DialogBody>
@@ -200,8 +206,8 @@ export function BatchShipDialog({
           <Button onClick={close} aria-disabled={busy || undefined}>
             취소
           </Button>
-          <Button variant="primary" onClick={confirm} loading={busy} loadingLabel="기록 중" disabled={!ready || blocked} className="min-w-32">
-            {`${formatCount(ready?.length ?? count)}건 출고 기록`}
+          <Button variant="primary" onClick={confirm} loading={busy} loadingLabel="기록 중" disabled={!ready || ready.length === 0 || blocked} className="min-w-32">
+            {`${formatCount(count)}건 출고 기록`}
           </Button>
         </DialogFooter>
       </DialogContent>

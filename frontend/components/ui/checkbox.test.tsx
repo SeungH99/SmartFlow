@@ -41,14 +41,14 @@ test("누르는 칸은 상자를 감싼 36px 라벨이라 라벨을 눌러도 �
   expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
 });
 
-test("indeterminate는 DOM 속성으로 켜지고 mixed로 알린다", () => {
+test("indeterminate는 DOM 속성으로 켜진다(aria-checked는 달지 않는다: 네이티브 input이 mixed로 알린다)", () => {
   const { rerender } = render(<Controlled indeterminate />);
   const box = screen.getByRole("checkbox") as HTMLInputElement;
   expect(box.indeterminate).toBe(true);
-  expect(box.getAttribute("aria-checked")).toBe("mixed");
+  expect(box.hasAttribute("aria-checked")).toBe(false);
   rerender(<Controlled />);
   expect(box.indeterminate).toBe(false);
-  expect(box.getAttribute("aria-checked")).toBeNull();
+  expect(box.hasAttribute("aria-checked")).toBe(false);
 });
 
 test("비활성이면 누를 수 없다", async () => {

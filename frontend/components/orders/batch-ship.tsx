@@ -17,6 +17,7 @@ import { batchShipBody, batchShipLimit, batchShipLimitMessage, ordersListHref, s
 import { queryKey, useQueryScope } from "@/lib/query";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { BatchShipDialog } from "./batch-ship-dialog";
+import { orderHistoryKey } from "./order-history";
 import { PendingOrderAlert } from "./pending-order-alert";
 import { SelectionBar } from "./selection-bar";
 
@@ -44,8 +45,7 @@ export type BatchShipOptions = {
 type ConflictItem = { id: string; orderNo: string; status: string; version: number };
 type ConflictView = {
   items: ConflictItem[];
-  // 아직 선택된 주문 수와 목록을 다시 읽었는지.
-  remaining: number;
+  // 목록을 다시 읽었는지. 남은 선택 수는 알림이 지금의 선택에서 센다.
   reread: boolean;
   requestId?: string;
   code?: string;
@@ -89,10 +89,23 @@ export function useBatchShip({ enabled, rows, reread }: BatchShipOptions) {
   const selectedRows = (rows ?? []).filter((row) => selectedSet.has(row.id));
   const totals = selectionTotals(selectedRows);
 
-  // 기능이 꺼지면(필터를 바꿈, 768px 미만) 선택을 지운다.
+  // 기능이 꺼지면(필터를 바꿈, 768px 미만) 선택을 지우고 열린 대화상자도 닫는다. 다시 켜질 때 고른 주문 없이 열려 있지 않게 한다.
   useEffect(() => {
-    if (!enabled && selected.length > 0) setSelected([]);
-  }, [enabled, selected.length]);
+    if (enabled) return;
+    if (selected.length > 0) setSelected([]);
+    if (open) {
+      closeTarget.current = "button";
+      setOpen(false);
+    }
+    openRef.current = false;
+  }, [enabled, selected.length, open]);
+  // 고른 주문이 모두 사라졌는데 열려 있으면(목록을 다시 읽음, 선택 해제) 닫는다. 주문 없는 대화상자는 없다.
+  useEffect(() => {
+    if (open && selected.length === 0) {
+      closeTarget.current = "button";
+      setOpen(false);
+    }
+  }, [open, selected.length]);
 
   // 목록을 다시 읽은 결과에서 사라졌거나 확정이 아닌 주문은 선택에서 뺀다.
   useEffect(() => {
@@ -182,11 +195,12 @@ export function useBatchShip({ enabled, rows, reread }: BatchShipOptions) {
   async function explainConflict(items: { id: string; status: string; version: number }[], meta: { requestId?: string; code?: string; status?: number }) {
     const named = items.map((item) => ({ ...item, orderNo: nameOf(item.id) }));
     const fresh = await rereadRef.current();
-    const dropped = new Set(items.map((item) => item.id));
+    // 확정이 아니게 된 주문만 선택에서 뺀다. 버전만 어긋난 확정 주문은 그대로 선택이다(Decisions 126).
+    const dropped = new Set(items.filter((item) => item.status !== "CONFIRMED").map((item) => item.id));
     const kept = selectedRef.current.filter((id) => !dropped.has(id) && (fresh === null || fresh.some((row) => row.id === id && row.status === "CONFIRMED")));
     setSelected(kept);
     setSuccess(null);
-    setConflict({ items: named, remaining: kept.length, reread: fresh !== null, ...meta });
+    setConflict({ items: named, reread: fresh !== null, ...meta });
   }
 
   async function afterShip(result: WriteOutcome | null) {
@@ -199,7 +213,13 @@ export function useBatchShip({ enabled, rows, reread }: BatchShipOptions) {
       setConflict(null);
       setSelected([]);
       setSuccess({ count: shipped?.length ?? ids.length, lines: batch?.lines });
-      for (const id of ids) void client.invalidateQueries({ queryKey: queryKey(scope, "order", id) });
+      // 출고한 주문과 그 이력, 재고는 서버 값으로 다시 읽는다(한 건 출고와 같다).
+      for (const id of ids) {
+        void client.invalidateQueries({ queryKey: queryKey(scope, "order", id) });
+        void client.invalidateQueries({ queryKey: orderHistoryKey(scope, id) });
+      }
+      void client.invalidateQueries({ queryKey: queryKey(scope, "stock-balances") });
+      void client.invalidateQueries({ queryKey: queryKey(scope, "stock-balances-total") });
       void rereadRef.current();
       closeTarget.current = "title";
       if (openRef.current) setOpen(false);
@@ -305,7 +325,7 @@ export function useBatchShip({ enabled, rows, reread }: BatchShipOptions) {
   const alerts: ReactNode = (
     <div ref={results} data-slot="batch-ship-results" className="contents">
       {success && <BatchSuccessAlert count={success.count} lines={success.lines} />}
-      {conflict && <BatchConflictAlert ref={alertRef} conflict={conflict} />}
+      {conflict && <BatchConflictAlert ref={alertRef} conflict={conflict} remaining={selected.length} />}
       {state.status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={() => void resubmit()} loading={false} />}
       {state.status === "settled" && kind === "storage-busy" && (
         <StorageBusyAlert alertRef={alertRef} label={label} requestId={state.outcome?.requestId} order />
@@ -355,7 +375,7 @@ export function useBatchShip({ enabled, rows, reread }: BatchShipOptions) {
 
   const dialog: ReactNode = (
     <BatchShipDialog
-      open={open}
+      open={open && selectedRows.length > 0}
       onOpenChange={(next) => {
         if (next) openDialog();
         else {
@@ -414,7 +434,7 @@ function BatchSuccessAlert({ count, lines }: SuccessView) {
 
 // 409 ORDER_STATE_CONFLICT(SB-ERP-S05-1440-batch-ship 5번, DESIGN 일괄 출고 확인): 「출고하지 못했습니다」. 맞지 않은 주문을 적고 아무 주문도
 // 출고하지 않았음을 밝힌다. 한 주문이 이미 출고 완료이면 시안의 문장이고, 그 밖에는 주문마다 현재 상태와 버전을 보인다.
-function BatchConflictAlert({ conflict, ref }: { conflict: ConflictView; ref?: React.Ref<HTMLDivElement> }) {
+function BatchConflictAlert({ conflict, remaining, ref }: { conflict: ConflictView; remaining: number; ref?: React.Ref<HTMLDivElement> }) {
   const [first] = conflict.items;
   const single = conflict.items.length === 1 && first?.status === "SHIPPED";
   return (
@@ -429,11 +449,11 @@ function BatchConflictAlert({ conflict, ref }: { conflict: ConflictView; ref?: R
         <p>
           <span className="font-mono text-mono">{first.orderNo}</span>
           {`${topicParticle(first.orderNo)} 이미 출고 완료라 아무 주문도 출고하지 않았습니다. `}
-          {remainingSentence(conflict)}
+          {remainingSentence(conflict.reread, remaining)}
         </p>
       ) : (
         <>
-          <p>아무 주문도 출고하지 않았습니다. {remainingSentence(conflict)}</p>
+          <p>아무 주문도 출고하지 않았습니다. {remainingSentence(conflict.reread, remaining)}</p>
           <ul className="mt-1 grid gap-1">
             {conflict.items.map((item) => (
               <li key={item.id} className="flex flex-wrap items-center gap-x-2">
@@ -450,8 +470,9 @@ function BatchConflictAlert({ conflict, ref }: { conflict: ConflictView; ref?: R
   );
 }
 
-function remainingSentence(conflict: ConflictView): string {
-  const lead = conflict.reread ? "목록을 다시 읽었고 " : "";
-  if (conflict.remaining === 0) return conflict.reread ? "목록을 다시 읽었습니다." : "";
-  return `${lead}남은 ${formatCount(conflict.remaining)}건은 선택된 채입니다.`;
+// 남은 수는 지금 선택된 주문 수다: 알림이 뜬 뒤에 사람이 고르거나 풀면 따라간다.
+function remainingSentence(reread: boolean, remaining: number): string {
+  const lead = reread ? "목록을 다시 읽었고 " : "";
+  if (remaining === 0) return reread ? "목록을 다시 읽었습니다." : "";
+  return `${lead}남은 ${formatCount(remaining)}건은 선택된 채입니다.`;
 }

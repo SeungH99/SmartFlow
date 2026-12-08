@@ -21,7 +21,7 @@ import { itemSummary, orderDetailHref } from "@/lib/orders";
 // Until the detail page exists (availableRoutes.orderDetail) the number is plain text: visible and selectable, no link, no chevron.
 // The link is the only target of a row. Below 768px its press area is the whole row (open-items 56). The chevron is decoration.
 // 일괄 출고의 선택 열(T6)은 화면이 앞에 둔다: `selectionHead`와 `selectionCell`이 머리와 칸을 주고, 칸은 화면이 줄 때만 그린다.
-// 둘이 없으면 아무것도 그리지 않는다. 고른 행(`selectedIds`)은 aria-selected이고 bg-surface-3이다(TableRow). 열은 768px 미만에서 숨긴다.
+// 둘이 없으면 아무것도 그리지 않는다. 고른 행(`selectedIds`)은 bg-surface-3이다. 상태는 행의 체크박스가 알리므로 행에는 aria-selected를 달지 않는다. 열은 768px 미만에서 숨긴다.
 
 type OrdersTableProps = {
   rows: readonly OrderSummary[];
@@ -91,7 +91,7 @@ export function OrderRow({ order, orgId, onOpenOrder, selection, selected = fals
   const summary = itemSummary(order.firstProductName, order.lineCount);
   const linked = availableRoutes.orderDetail;
   return (
-    <TableRow data-order-no={order.orderNo} aria-selected={selected || undefined} className="group/row max-md:relative">
+    <TableRow data-order-no={order.orderNo} data-selected={selected || undefined} className="group/row data-selected:bg-surface-3 max-md:relative">
       {selection !== undefined && <TableCell className="w-11 px-1 max-md:hidden">{selection}</TableCell>}
       <TableCell className="md:w-50 max-md:w-full max-md:max-w-0 max-md:overflow-hidden max-md:py-2">
         {linked ? (

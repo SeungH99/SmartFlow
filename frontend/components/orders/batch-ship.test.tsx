@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -13,7 +14,8 @@ import type { ApiResult } from "@/lib/api";
 import type { Role } from "@/lib/auth";
 import type { OrderStatus } from "@/lib/erp";
 import { orderListSchema, parseListQuery } from "@/lib/list-query";
-import { AuthRequiredContext, QueryProvider } from "@/lib/query";
+import { AuthRequiredContext, QueryProvider, queryKey } from "@/lib/query";
+import { orderHistoryKey } from "./order-history";
 import { OrdersScreen, type OrdersInitialRead } from "./orders-screen";
 
 // ERP-S05 일괄 출고(T6, SB-ERP-S05-1440-batch-ship, DESIGN 일괄 출고 선택·확인, Decisions 126, 화면정의서 ERP-S05, 테스트 계획 A10):
@@ -228,14 +230,19 @@ describe("선택 열", () => {
     expect(screen.queryByRole("region", { name: "선택한 주문" })).toBeNull();
   });
 
-  test("고르면 행이 aria-selected가 되고 선택 바에 「n건 선택 · 품목 n개 · 총 n개」가 role=status로 나타난다", async () => {
+  test("고르면 체크박스가 선택 상태를 알리고(행에는 aria-selected를 달지 않는다) 선택 바에 「n건 선택 · 품목 n개 · 총 n개」가 role=status로 나타난다", async () => {
     const user = userEvent.setup();
     screenFor();
     await pick(user, 1, 4, 2);
     const bar = screen.getByRole("region", { name: "선택한 주문" });
     expect(within(bar).getByRole("status").getAttribute("aria-live")).toBe("polite");
     expect(barStatus()).toBe("3건 선택 · 품목 8개 · 총 663개");
-    expect(document.querySelector(`tr[data-order-no="${orderNo(1)}"]`)!.getAttribute("aria-selected")).toBe("true");
+    const row = document.querySelector(`tr[data-order-no="${orderNo(1)}"]`)!;
+    expect(row.hasAttribute("aria-selected")).toBe(false);
+    expect(row.hasAttribute("data-selected")).toBe(true);
+    expect(row.className.split(/\s+/)).toContain("data-selected:bg-surface-3");
+    expect(rowBox(1).checked).toBe(true);
+    expect(rowBox(1).hasAttribute("aria-checked")).toBe(false);
     expect(within(bar).getByRole("button", { name: "선택 해제" })).toBeTruthy();
     // accent는 [선택 주문 출고] 하나다.
     expect(shipButton().className).toContain("bg-accent");
@@ -291,6 +298,47 @@ describe("선택 열", () => {
     await pick(user, 1);
     await user.type(screen.getByRole("textbox", { name: "주문 검색" }), "SO");
     await waitFor(() => expect(screen.queryByRole("region", { name: "선택한 주문" })).toBeNull());
+  });
+});
+
+// 화면 폭이 바뀐다: 768px 미만으로 줄이면 선택과 대화상자가 사라지고, 다시 넓히면 고른 주문 없이 열린 대화상자가 되살아나지 않는다.
+describe("폭이 바뀔 때", () => {
+  function resizable(initiallyNarrow = false) {
+    let narrow = initiallyNarrow;
+    const listeners = new Set<() => void>();
+    window.matchMedia = ((query: string) => ({
+      get matches() {
+        return narrow && query.includes("max-width");
+      },
+      media: query,
+      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    })) as unknown as typeof window.matchMedia;
+    return (next: boolean) => {
+      narrow = next;
+      act(() => listeners.forEach((listener) => listener()));
+    };
+  }
+
+  test("대화상자를 연 채 768px 미만으로 줄였다 넓혀도 대화상자는 닫힌 채이고 선택은 비어 있다", async () => {
+    const user = userEvent.setup();
+    const setNarrow = resizable();
+    screenFor();
+    await pick(user, 1, 4);
+    await openDialog(user, 2);
+    setNarrow(true);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    setNarrow(false);
+    await waitFor(() => expect(screen.getAllByRole("checkbox")).toHaveLength(4));
+    // 고른 주문 없이 열린 대화상자가 되살아나지 않는다.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "선택한 주문" })).toBeNull();
+    expect(rowBox(1).checked || rowBox(4).checked).toBe(false);
+    // 새로 고르면 평소처럼 그 주문으로 연다.
+    await pick(user, 2);
+    await openDialog(user, 1);
+    expect(recordButton(1).disabled).toBe(false);
   });
 });
 
@@ -516,6 +564,26 @@ describe("기록: 성공", () => {
     expect(barStatus()).toContain("1건 선택");
   });
 
+  test("성공하면 출고한 주문의 이력과 재고 조회를 서버 값으로 다시 읽게 한다(한 건 출고와 같다)", async () => {
+    const user = userEvent.setup();
+    const spy = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    screenFor();
+    await pick(user, 1, 2);
+    await openDialog(user, 2);
+    spy.mockClear();
+    await user.click(recordButton(2));
+    await shown("batch-ship-success-alert");
+    const keys = spy.mock.calls.map(([filters]) => JSON.stringify((filters as { queryKey: unknown[] }).queryKey));
+    const scope = { userId, orgId };
+    for (const id of ["o-1", "o-2"]) {
+      expect(keys).toContain(JSON.stringify(queryKey(scope, "order", id)));
+      expect(keys).toContain(JSON.stringify(orderHistoryKey(scope, id)));
+    }
+    expect(keys).toContain(JSON.stringify(queryKey(scope, "stock-balances")));
+    expect(keys).not.toContain(JSON.stringify(orderHistoryKey(scope, "o-4")));
+    spy.mockRestore();
+  });
+
   test("기록 중에는 버튼이 기록 중이고 닫을 수 없다(Esc와 [취소]는 아무것도 하지 않는다), 두 번 눌러도 한 번만 간다", async () => {
     const user = userEvent.setup();
     screenFor();
@@ -606,6 +674,45 @@ describe("기록: 409 ORDER_STATE_CONFLICT", () => {
     expect(items[1].textContent).toContain("SO-2026-001284");
     expect(items[1].textContent).toContain("· 버전 4");
     await waitFor(() => expect(screen.queryByRole("region", { name: "선택한 주문" })).toBeNull());
+  });
+
+  test("버전만 어긋난 확정 주문은 선택에 남는다: 확정이 아니게 된 주문만 선택에서 빠진다", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await pick(user, 1, 4, 2);
+    await openDialog(user);
+    api.apiWrite.mockImplementationOnce(async () => {
+      // 다른 곳에서 o-4를 고쳐 버전만 올랐고 아직 확정이다. o-2는 출고됐다.
+      version["o-4"] = 3;
+      status["o-2"] = "SHIPPED";
+      return problem(409, "ORDER_STATE_CONFLICT", { conflicts: [conflictOf("o-4", "CONFIRMED", 3), conflictOf("o-2")] });
+    });
+    await user.click(recordButton());
+    const alert = await shown("batch-conflict-alert");
+    await waitFor(() => expect(barStatus()).toBe("2건 선택 · 품목 5개 · 총 629개"));
+    expect(rowBox(1).checked && rowBox(4).checked).toBe(true);
+    expect(alert.textContent).toContain("남은 2건은 선택된 채입니다.");
+  });
+
+  test("알림의 남은 건수는 지금의 선택을 따른다: 알림이 뜬 뒤 고르거나 풀면 바뀐다", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await pick(user, 1, 4, 2);
+    await openDialog(user);
+    api.apiWrite.mockImplementationOnce(async () => {
+      status["o-4"] = "SHIPPED";
+      return problem(409, "ORDER_STATE_CONFLICT", { conflicts: [conflictOf("o-4")] });
+    });
+    await user.click(recordButton());
+    const alert = await shown("batch-conflict-alert");
+    await waitFor(() => expect(alert.textContent).toContain("남은 2건은 선택된 채입니다."));
+    await user.click(rowBox(1));
+    expect(alert.textContent).toContain("남은 1건은 선택된 채입니다.");
+    await user.click(rowBox(2));
+    expect(alert.textContent).toContain("목록을 다시 읽었습니다.");
+    expect(alert.textContent).not.toContain("선택된 채");
+    await user.click(rowBox(2));
+    expect(alert.textContent).toContain("남은 1건은 선택된 채입니다.");
   });
 
   test("바뀌지 않은 선택이 목록 밖으로 사라졌어도(다른 곳에서 출고) 선택에서 빠진다", async () => {

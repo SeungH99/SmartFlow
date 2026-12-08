@@ -631,6 +631,13 @@
     border-color: var(--border-hairline);
   }
 
+  /* 막힌 상자도 선택은 보인다: 면을 text-disabled로 두면 bg-canvas 표시(체크, 가로 선)가 그대로 읽힌다. */
+  &:checked:disabled,
+  &:indeterminate:disabled {
+    background: var(--text-disabled);
+    border-color: var(--text-disabled);
+  }
+
   @media (forced-colors: active) {
     forced-color-adjust: none;
     background: Canvas;
@@ -648,6 +655,12 @@
 
     &:indeterminate::after {
       background: HighlightText;
+    }
+
+    &:checked:disabled,
+    &:indeterminate:disabled {
+      background: GrayText;
+      border-color: GrayText;
     }
   }
 }
