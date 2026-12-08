@@ -164,6 +164,13 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     if (cursorRejected) commit({ ...list, cursor: null }, { user: false });
   }, [cursorRejected]);
 
+  // A valid cursor whose page came back empty (every row after it left meanwhile: a batch ship, a stale link) never draws an empty
+  // table: the list moves to the response's previous_cursor, or to the first page when that is null.
+  const emptyPastCursor = !!data && !query.isPlaceholderData && list.cursor !== null && data.count > 0 && data.results.length === 0;
+  useEffect(() => {
+    if (emptyPastCursor && data) commit({ ...list, cursor: data.previousCursor }, { user: false });
+  }, [emptyPastCursor]);
+
   // ---- the panel -----------------------------------------------------------------------------------------------
   const [panel, setPanel] = useState<Panel | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -458,7 +465,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
                 busy={busy || (!data && query.isFetching)}
                 fallback={<ListLoading tableLabel="재고 목록" columns={listColumns} label={false} />}
               >
-                {data ? (
+                {data && !emptyPastCursor ? (
                   <>
                     <StockTable
                       rows={data.results}

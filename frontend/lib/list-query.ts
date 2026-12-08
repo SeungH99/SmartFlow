@@ -38,10 +38,10 @@ export type QuerySource =
   | URLSearchParams
   | Readonly<Record<string, string | readonly string[] | undefined>>;
 
-// The API cursor is base64url text of at most 512 characters (backend/config/pagination.py). An address with anything else
-// in `cursor` is dropped here as no cursor (the first page), so a junk value is never sent. This is a shape guard, not a
+// The API cursor is base64url text of at most 768 characters (backend/config/pagination.py: the JSON is written as
+// UTF-8, so a long non-ASCII SKU makes a long cursor). An address with anything else in `cursor` is dropped here as no cursor (the first page), so a junk value is never sent. This is a shape guard, not a
 // parse: a well-formed value is kept as it is, and the server decides whether it is a cursor it handed out.
-const cursorShape = /^[A-Za-z0-9_-]{1,512}$/;
+const cursorShape = /^[A-Za-z0-9_-]{1,768}$/;
 
 function firstValue(source: QuerySource, name: string): string | undefined {
   if (typeof source === "string") return new URLSearchParams(source).get(name) ?? undefined;

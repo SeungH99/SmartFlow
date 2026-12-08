@@ -170,6 +170,13 @@ export function OrdersScreen({ initialState, initial }: Props) {
     if (cursorRejected) commit({ ...list, cursor: null }, { user: false });
   }, [cursorRejected]);
 
+  // A valid cursor whose page came back empty (every row after it left meanwhile: a batch ship, a stale link) never draws an empty
+  // table: the list moves to the response's previous_cursor, or to the first page when that is null.
+  const emptyPastCursor = !!data && !query.isPlaceholderData && list.cursor !== null && data.count > 0 && data.results.length === 0;
+  useEffect(() => {
+    if (emptyPastCursor && data) commit({ ...list, cursor: data.previousCursor }, { user: false });
+  }, [emptyPastCursor]);
+
   // ---- 일괄 출고 (T6) ------------------------------------------------------------------------------------------
   const batchEnabled = !narrow && list.filters.status === "CONFIRMED" && (role === "ADMIN" || role === "WAREHOUSE");
   // 일괄 출고의 결과 뒤 목록을 다시 읽는다. 사람이 시작한 읽기처럼 목록에 aria-busy를 달고 300ms가 넘으면 스켈레톤을 보인다.
@@ -344,7 +351,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
             busy={busy || (!data && query.isFetching)}
             fallback={<ListLoading tableLabel="주문 목록" columns={listColumns} label={false} />}
           >
-            {data ? (
+            {data && !emptyPastCursor ? (
               <>
                 <OrdersTable
                   rows={data.results}

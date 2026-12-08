@@ -32,8 +32,8 @@ export const movementTypeLabels: Record<MovementType, string> = {
   SHIP: "출고",
 };
 
-// Rows from several pages in order, each id once (a row that arrived while the person was reading moves the page
-// boundary, and the same movement could be on two pages).
+// Rows from several pages in order, each id once. The dedup is defensive only: cursor pages do not drift when new movements
+// arrive, so the same movement is not expected on two pages.
 export function mergeMovements(pages: readonly (readonly StockMovement[])[]): StockMovement[] {
   const seen = new Set<string>();
   const rows: StockMovement[] = [];

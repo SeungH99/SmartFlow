@@ -22,13 +22,18 @@ const cursorA = "eyJsIjoib3JkZXJzIiwiZCI6Im4iLCJrIjpbIjIwMjYtMTItMDlUMDE6MDA6MDA
 const cursorB = "eyJsIjoib3JkZXJzIiwiZCI6InAiLCJrIjpbIngiLCJ5Il19";
 
 test("cursor: an absent, empty, too long or malformed value is the first page; a base64url value is kept as it is", () => {
-  for (const raw of [undefined, "", " ", "a b", "a+b", "a/b", "a=", "a%20b", "ab\n", "é", "x".repeat(513), "{}", "a.b"]) {
+  for (const raw of [undefined, "", " ", "a b", "a+b", "a/b", "a=", "a%20b", "ab\n", "é", "x".repeat(769), "{}", "a.b"]) {
     assert.equal(parseCursor(raw), null, JSON.stringify(raw));
   }
   assert.equal(parseCursor(cursorA), cursorA);
   assert.equal(parseCursor("Ab-_9"), "Ab-_9");
   // Case and length are not touched: a cursor is passed on exactly as received.
   assert.equal(parseCursor("x".repeat(512)), "x".repeat(512));
+  assert.equal(parseCursor("x".repeat(768)), "x".repeat(768));
+  // A cursor whose key is a 64-character Hangul SKU (the JSON is written as UTF-8) is long and must pass as it is.
+  const hangul = Buffer.from(JSON.stringify({ l: "products", d: "n", k: ["가".repeat(64), "11111111-1111-4111-8111-111111111111"] })).toString("base64url");
+  assert.ok(hangul.length > 300 && hangul.length <= 768, String(hangul.length));
+  assert.equal(parseCursor(hangul), hangul);
   assert.equal(parseCursor("ABCDEF"), "ABCDEF");
 });
 

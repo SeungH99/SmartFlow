@@ -180,6 +180,22 @@ describe("list", () => {
     await waitFor(() => expect(window.location.search).toBe("?status=DRAFT&cursor=PrevCur-_1"));
   });
 
+  test("a valid cursor whose page is empty (count > 0) moves to the previous cursor, never drawing an empty table", async () => {
+    routes.orders = () => ok(rawPage(pageOf(rows, 120, { next: "N1" })));
+    screenFor({ initial: initialOk(pageOf([], 120, { previous: "Back-_1" })), search: "?status=DRAFT&cursor=Gone-_0" });
+    await waitFor(() => expect(window.location.search).toBe("?status=DRAFT&cursor=Back-_1"));
+    expect(await screen.findByText("SO-2026-001286")).toBeTruthy();
+    expect(listPaths()[0]).toContain("cursor=Back-_1");
+  });
+
+  test("an empty page past the cursor with no previous cursor goes to the first page", async () => {
+    routes.orders = () => ok(rawPage(pageOf(rows, 120, { next: "N1" })));
+    screenFor({ initial: initialOk(pageOf([], 120)), search: "?status=DRAFT&cursor=Gone-_0" });
+    await waitFor(() => expect(window.location.search).toBe("?status=DRAFT"));
+    expect(await screen.findByText("SO-2026-001286")).toBeTruthy();
+    expect(listPaths()[0]).not.toContain("cursor");
+  });
+
   test("at the end of the list 다음 is disabled", () => {
     screenFor({ initial: initialOk(pageOf(rows, 128, { previous: "P1" })), search: "?cursor=Last-_1" });
     expect(screen.getByRole("button", { name: "다음 페이지" }).getAttribute("aria-disabled")).toBe("true");

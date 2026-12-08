@@ -285,6 +285,28 @@ describe("pager (keyset)", () => {
     expect(screen.queryByText("재고 목록을 불러오지 못했습니다")).toBeNull();
   });
 
+  test("a valid cursor whose page is empty (count > 0) moves to the previous cursor, never drawing an empty table", async () => {
+    routes.balances = () => ok(rawPage(pageOf(rows, 120, { next: "N1" })));
+    screenFor({ initial: initialOk(pageOf([], 120, { previous: "Back-_1" })), search: "?sku=TWL&cursor=Gone-_0" });
+    await waitFor(() => expect(window.location.search).toBe("?sku=TWL&cursor=Back-_1"));
+    expect(await screen.findByText("수건 1호")).toBeTruthy();
+    expect(listPaths()[0]).toContain("cursor=Back-_1");
+  });
+
+  test("an empty page past the cursor with no previous cursor goes to the first page", async () => {
+    routes.balances = () => ok(rawPage(pageOf(rows, 120, { next: "N1" })));
+    screenFor({ initial: initialOk(pageOf([], 120)), search: "?cursor=Gone-_0" });
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect(await screen.findByText("수건 1호")).toBeTruthy();
+    expect(listPaths()[0]).not.toContain("cursor");
+  });
+
+  test("an empty first page (no cursor) is the empty state and does not move", async () => {
+    screenFor({ initial: initialOk(pageOf([], 0)) });
+    expect(await screen.findByText("입고할 수 있는 SKU가 없습니다")).toBeTruthy();
+    expect(window.location.search).toBe("");
+  });
+
   test("a 400 that does not name the cursor is still an error screen", async () => {
     routes.balances = () =>
       ({ kind: "problem", problem: { status: 400, code: "INVALID_INPUT", errors: [{ field: "/stock_state", message: "bad" }] } }) as ApiResult;
