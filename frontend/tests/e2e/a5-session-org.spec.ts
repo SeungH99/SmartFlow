@@ -11,7 +11,7 @@ import { desktopViewport, loginViaUi, mobileViewport, orgBase } from "./helpers/
 const ordersApi = (orgId: string) => `/api/v1/organizations/${orgId}/orders/`;
 
 // 요청 하나를 붙잡아 두었다가 gate()로 놓는 라우트. entered는 요청이 붙잡힌 순간 풀린다.
-function holdRequest(page: Page, match: (url: URL) => boolean) {
+async function holdRequest(page: Page, match: (url: URL) => boolean) {
   let open: () => void = () => undefined;
   let notify: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => (open = resolve));
@@ -31,7 +31,7 @@ function holdRequest(page: Page, match: (url: URL) => boolean) {
       })(),
     );
   };
-  void page.route(match, handler);
+  await page.route(match, handler);
   return { entered, release: async () => { open(); await Promise.all(finished); } };
 }
 
@@ -45,7 +45,9 @@ for (const [name, viewport] of [
     await page.goto(`${orgBase}/orders`);
     const before = await page.context().storageState();
     // 로그아웃 전에는 같은 쿠키로 API가 읽힌다(세션이 살아 있다).
-    expect((await (await request.newContext({ baseURL, storageState: before })).get(ordersApi(orgAId))).status()).toBe(200);
+    const alive = await request.newContext({ baseURL, storageState: before });
+    expect((await alive.get(ordersApi(orgAId))).status()).toBe(200);
+    await alive.dispose();
 
     // 사용자 메뉴의 로그아웃(좁은 화면은 메뉴를 먼저 연다).
     if (viewport.width < 768) await page.getByRole("button", { name: "메뉴 열기" }).click();
@@ -162,7 +164,7 @@ test("A5: 조직을 바꾸면 이전 조직의 데이터가 사라지고, 바꾸
   await expect(page.getByRole("link", { name: "조직 전환, 현재 새봄유통" })).toBeVisible();
 
   // 조직 A의 주문 읽기 하나를 붙잡아 둔다: 이 주문 번호로 좁힌 검색(그 행을 돌려줄 응답)이다.
-  const held = holdRequest(
+  const held = await holdRequest(
     page,
     (url) => url.pathname === ordersApi(orgAId) && url.searchParams.get("q") === draft.order_no,
   );
@@ -196,7 +198,7 @@ test("A5 보조: 같은 조직에서도 먼저 보낸 검색의 늦은 응답이
 
   const page = await pageAs("sales");
   await page.goto(`${orgBase}/orders`);
-  const held = holdRequest(page, (url) => url.pathname === ordersApi(orgAId) && url.searchParams.get("q") === draft.order_no);
+  const held = await holdRequest(page, (url) => url.pathname === ordersApi(orgAId) && url.searchParams.get("q") === draft.order_no);
   await page.getByLabel("주문 검색").fill(draft.order_no);
   await held.entered;
 

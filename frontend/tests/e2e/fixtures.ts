@@ -58,7 +58,16 @@ export const test = base.extend<Fixtures>({
     // 뒷정리: 테스트가 실패해 재고나 예약이 남았으면 비운다. 정상 종료면 읽기 몇 번뿐이다.
     if (claimed.length > 0) {
       const clients = { sales: await apiAs("sales"), warehouse: await apiAs("warehouse") };
-      for (const product of claimed) await drainProduct(clients, product.id);
+      // 한 상품의 뒷정리가 실패해도 나머지는 계속 비우고, 오류는 모아서 한꺼번에 던진다.
+      const errors: unknown[] = [];
+      for (const product of claimed) {
+        try {
+          await drainProduct(clients, product.id);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length > 0) throw new AggregateError(errors, `상품 ${errors.length}개의 뒷정리에 실패했습니다.`);
     }
   },
 });
