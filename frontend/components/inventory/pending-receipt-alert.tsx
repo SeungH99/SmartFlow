@@ -29,6 +29,9 @@ export type PendingReceiptAlertProps = {
   notSent: boolean;
   onRecheck: () => void;
   alertRef?: Ref<HTMLDivElement>;
+  // Where the alert stands. "table" (ERP-S03): the numbers in the table are the last confirmed ones. "form" (ERP-S04): the
+  // form is locked, and DESIGN 쓰기 table's words for the lock and the one check are used (no table to speak of).
+  place?: "table" | "form";
 };
 
 export function PendingReceiptAlert({
@@ -41,6 +44,7 @@ export function PendingReceiptAlert({
   notSent,
   onRecheck,
   alertRef,
+  place = "table",
 }: PendingReceiptAlertProps) {
   const what = (
     <>
@@ -80,10 +84,14 @@ export function PendingReceiptAlert({
         ) : undefined
       }
     >
-      {what}가 기록됐는지 아직 모릅니다. 표의 수량은 마지막 확인값
-      {canRecheck
-        ? "이고, 확인할 때까지 이 입고는 다시 등록할 수 없습니다. 처음 요청이 반영되지 않았으면 [결과 확인]을 누를 때 반영됩니다."
-        : "입니다. 결과 확인은 한 번 썼고, 이 입고는 계속 다시 등록할 수 없습니다. 요청 ID를 관리자에게 알려 주세요."}
+      {what}가 기록됐는지 아직 모릅니다.{" "}
+      {place === "form"
+        ? canRecheck
+          ? "결과를 확인할 때까지 이 입고는 다시 등록할 수 없습니다. [결과 확인]으로 한 번 확인할 수 있습니다. 처음 요청이 반영되지 않았으면 [결과 확인]을 누를 때 반영됩니다."
+          : "결과 확인은 한 번 썼고, 이 입고는 계속 다시 등록할 수 없습니다. 요청 ID를 관리자에게 알려 주세요."
+        : canRecheck
+          ? "표의 수량은 마지막 확인값이고, 확인할 때까지 이 입고는 다시 등록할 수 없습니다. 처음 요청이 반영되지 않았으면 [결과 확인]을 누를 때 반영됩니다."
+          : "표의 수량은 마지막 확인값입니다. 결과 확인은 한 번 썼고, 이 입고는 계속 다시 등록할 수 없습니다. 요청 ID를 관리자에게 알려 주세요."}
       {notSent && <> 결과 확인 요청을 보내지 못했습니다. 연결 상태를 확인한 후 다시 누르세요.</>}
     </InlineAlert>
   );

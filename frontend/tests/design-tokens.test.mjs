@@ -298,6 +298,35 @@ test("focus-ring은 불투명한 2px outline이다", () => {
   assert.equal(semantic["--focus-ring"], "var(--sky-500)");
 });
 
+test("focus-ring-inset은 focus-ring과 같은 2px 불투명 outline을 안쪽으로 그린다(목록 행이 잘리지 않게)", () => {
+  const [inset] = atRules(globals, "utility").filter(({ name }) => name === "focus-ring-inset");
+  assert.ok(inset, "focus-ring-inset 유틸리티가 없다");
+  assert.equal(
+    squash(inset.body),
+    "outline: var(--focus-width) solid var(--focus-ring); outline-offset: calc(var(--focus-width) * -1);",
+  );
+});
+
+test("bottom-bar는 768px 미만에서만 화면 아래에 붙고, 위 경계는 border-panel이며, 안쪽 아래 여백에 안전 영역을 더한다", () => {
+  const [bar] = atRules(globals, "utility").filter(({ name }) => name === "bottom-bar");
+  assert.ok(bar, "bottom-bar 유틸리티가 없다");
+  const body = squash(bar.body);
+  assert.match(body, /^@media \(max-width: 767px\) \{/);
+  for (const part of [
+    "position: fixed;",
+    "inset-inline: 0;",
+    "bottom: 0;",
+    "z-index: var(--z-nav);",
+    "padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));",
+    "background: var(--bg-surface-1);",
+    "border-top: 1px solid var(--border-panel);",
+  ]) assert.ok(body.includes(part), part);
+  // 막대가 있는 화면(data-bottom-bar)은 토스트의 기준 높이를 정하고 본문 아래에 막대만큼 여백을 둔다. 768px 이상에는 영향이 없다.
+  const page = squash(globals);
+  assert.match(page, /@media \(max-width: 767px\) \{ :root:has\(\[data-bottom-bar\]\) \{ --bottom-bar-height: calc\(var\(--space-3\) \* 2 \+ var\(--touch-target\) \+ env\(safe-area-inset-bottom, 0px\)\);/);
+  assert.match(page, /:root:has\(\[data-bottom-bar\]\) main \{ padding-bottom: calc\(var\(--space-1\) \* 24 \+ env\(safe-area-inset-bottom, 0px\)\);/);
+});
+
 test("border-invalid는 오류 입력 테두리를 danger-text로 칠한다", () => {
   // 사용자 결정(D76): 오류 입력의 테두리는 danger-text다. border-danger-text는 역할 검사가 막으므로 이름을 따로 둔다.
   const [invalid] = atRules(globals, "utility").filter(({ name }) => name === "border-invalid");

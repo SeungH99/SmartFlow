@@ -24,7 +24,9 @@ type Pending =
   | { kind: "link"; element: HTMLAnchorElement; orgSwitch: boolean }
   | { kind: "back" };
 
-type Props = { dirty: boolean; summary: string };
+// leaving: the screen is about to move on by itself (a saved form goes to the next screen). The guard then asks nothing, shows no
+// browser warning and leaves its history entry alone, so the move is the only navigation in flight.
+type Props = { dirty: boolean; summary: string; leaving?: boolean };
 
 const sentinel = { smartflowDirtyGuard: true };
 
@@ -43,7 +45,7 @@ function leavesPage(anchor: HTMLAnchorElement) {
   return !(next.pathname === window.location.pathname && next.search === window.location.search && next.hash !== "");
 }
 
-export function DirtyGuard({ dirty, summary }: Props) {
+export function DirtyGuard({ dirty, summary, leaving: movingOn = false }: Props) {
   const [pending, setPending] = useState<Pending | null>(null);
   // 닫히는 동안에도 같은 문구와 같은 링크를 보인다(닫힘 모션 중에 글이 바뀌지 않게 한다).
   const shown = useRef<Pending | null>(null);
@@ -51,6 +53,11 @@ export function DirtyGuard({ dirty, summary }: Props) {
   // 확인을 거쳤거나 이동을 시작했다. 다시 가로채지 않고 beforeunload 경고도 내지 않는다.
   const leaving = useRef(false);
   const pushed = useRef(false);
+
+  // Declared before the effect below: in the commit where the screen starts its own move, this runs first.
+  useEffect(() => {
+    if (movingOn) leaving.current = true;
+  }, [movingOn]);
 
   useEffect(() => {
     if (!dirty) {

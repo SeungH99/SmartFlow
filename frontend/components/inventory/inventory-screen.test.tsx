@@ -106,7 +106,8 @@ function screenFor({
 }
 
 beforeEach(() => {
-  // The order detail page (S07) and the receipt page (S04) exist in these tests; the tests for the gate turn them off.
+  // The order detail page (S07) exists in these tests and the receipt page (S04) exists for good (the flag is on by default);
+  // the tests for the gates turn them off.
   availableRoutes.orderDetail = true;
   availableRoutes.receipts = true;
   routes = {};
@@ -122,7 +123,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  availableRoutes.receipts = false;
+  availableRoutes.receipts = true;
   availableRoutes.orderDetail = false;
   vi.useRealTimers();
 });
@@ -319,7 +320,7 @@ describe("[입고 등록] by role", () => {
     if (link) expect(link.getAttribute("href")).toBe("/o/org-1/receipts/new");
   });
 
-  test("until the receipt page exists no role gets the button (it would open the in-shell 404)", () => {
+  test("with the flag off (no receipt page) no role gets the button (it would open the in-shell 404)", () => {
     availableRoutes.receipts = false;
     screenFor({ role: "ADMIN" });
     expect(screen.queryByRole("link", { name: /입고 등록/ })).toBeNull();

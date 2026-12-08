@@ -6,9 +6,15 @@ import {
   movementTypeLabels,
   nextHistoryPage,
   readFailureCause,
+  receiptDoneHref,
   receiptFlashKey,
   receiptFlashTtlMs,
+  receiptFormPath,
+  receiptLeaveSummary,
   saveReceiptFlash,
+  skuSearchPageSize,
+  skuSearchPath,
+  stockListPath,
   stockBalancesPath,
   stockMovementsPath,
   stockTotalPath,
@@ -133,4 +139,25 @@ test("lib/inventory.ts stays erasable: relative .ts imports only (CRLF-safe read
     assert.match(line, /from "\.\/[\w-]+\.ts";$/, line);
   }
   assert.doesNotMatch(source, /\benum\s|\bnamespace\s/);
+});
+
+test("SKU combobox read: stock balances by prefix, at most 20 at a time (G14)", () => {
+  assert.equal(skuSearchPageSize, 20);
+  assert.equal(skuSearchPath(orgId, ""), "/api/v1/organizations/org-1/stock-balances/?page_size=20");
+  assert.equal(skuSearchPath(orgId, "TWL-40"), "/api/v1/organizations/org-1/stock-balances/?page_size=20&sku=TWL-40");
+  // Text that would break a query string is encoded.
+  assert.match(skuSearchPath(orgId, "A&B=1"), /sku=A%26B%3D1$/);
+});
+
+test("S04 addresses: the form, the stock list and the list opened on the saved product", () => {
+  assert.equal(receiptFormPath("org 1"), "/o/org%201/receipts/new");
+  assert.equal(stockListPath("org 1"), "/o/org%201/inventory");
+  assert.equal(receiptDoneHref(orgId, "TWL-4080-GY", "p-1"), "/o/org-1/inventory?sku=TWL-4080-GY&product=p-1");
+});
+
+test("leave dialog: what is lost, by what is filled (DESIGN Decisions 59)", () => {
+  assert.equal(receiptLeaveSummary("TWL-4080-GY", "120"), "입력 중인 입고(TWL-4080-GY · 120개)");
+  assert.equal(receiptLeaveSummary("TWL-4080-GY", ""), "입력 중인 입고(TWL-4080-GY)");
+  assert.equal(receiptLeaveSummary(null, "120"), "입력 중인 입고(수량 120개)");
+  assert.equal(receiptLeaveSummary(null, " "), "입고 등록에 입력한 내용");
 });

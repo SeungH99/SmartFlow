@@ -1,0 +1,862 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+const api = vi.hoisted(() => ({ apiFetch: vi.fn(), apiWrite: vi.fn() }));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
+
+import { ShellContext } from "@/components/app-shell/shell-context";
+import type { ApiResult } from "@/lib/api";
+import { receiptFlashKey, takeReceiptFlash } from "@/lib/inventory";
+import { AuthRequiredContext, QueryProvider } from "@/lib/query";
+import { browserWriteStore } from "@/lib/write-store";
+import { ReceiptForm } from "./receipt-form";
+
+const orgId = "org-1";
+const userId = "user-1";
+const scope = { userId, orgId, action: "receipt", target: "collection" } as const;
+const receiptPath = `/api/v1/organizations/${orgId}/receipts/`;
+
+// ---- fixtures ---------------------------------------------------------------------------------------------------
+function balance(n: number, onHand: number, reserved: number) {
+  return {
+    product: { id: `p-${n}`, sku: `TWL-${4000 + n}`, name: `수건 ${n}호` },
+    on_hand: onHand,
+    reserved,
+    available: onHand - reserved,
+    updated_at: "2026-12-08T05:00:00Z",
+  };
+}
+const all = [balance(1, 1600, 360), balance(2, 300, 300), balance(3, 80, 10)];
+const stockPage = (results: unknown[]) => ({ count: results.length, next: null, previous: null, results });
+
+const ok = (data: unknown, status = 200): ApiResult => ({ kind: "success", status, data }) as ApiResult;
+function problem(status: number, code: string, extra: Record<string, unknown> = {}): ApiResult {
+  return { kind: "problem", problem: { status, code, requestId: "req-91c0aa57", ...extra } } as ApiResult;
+}
+const lost: ApiResult = { kind: "unavailable" };
+const notSent: ApiResult = { kind: "not-sent" };
+
+// The server's answer to a receipt of 120 for the first product. The balance is what the server computed after it.
+const receiptBody = (over: Record<string, unknown> = {}) => ({
+  id: "r-1",
+  receipt_no: "RC-2026-000012",
+  product: { id: "p-1", sku: "TWL-4001", name: "수건 1호" },
+  quantity: 120,
+  balance: { on_hand: 1720, reserved: 360, available: 1360 },
+  movement_id: "m-1",
+  created_at: "2026-12-08T05:30:00Z",
+  ...over,
+});
+
+// ---- harness ----------------------------------------------------------------------------------------------------
+const assign = vi.fn();
+const onAuthRequired = vi.fn();
+
+function formTree(): ReactNode {
+  const shell = { organization: { id: orgId, name: "한빛리빙(가상)", role: "WAREHOUSE" as const }, canSwitch: false, userId, displayName: "박도윤" };
+  return (
+    <AuthRequiredContext.Provider value={onAuthRequired}>
+      <ShellContext.Provider value={shell}>
+        <QueryProvider userId={userId} orgId={orgId}>
+          <ReceiptForm />
+        </QueryProvider>
+      </ShellContext.Provider>
+    </AuthRequiredContext.Provider>
+  );
+}
+
+function skuPaths() {
+  return api.apiFetch.mock.calls.map(([path]) => String(path)).filter((path) => path.includes("stock-balances/"));
+}
+function sent() {
+  return api.apiWrite.mock.calls.map(([path, options]) => ({ path: String(path), ...(options as { body: unknown; idempotencyKey: string; method?: string }) }));
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  assign.mockReset();
+  onAuthRequired.mockReset();
+  vi.stubGlobal("location", {
+    assign,
+    href: `http://localhost/o/${orgId}/receipts/new`,
+    origin: "http://localhost",
+    pathname: `/o/${orgId}/receipts/new`,
+    search: "",
+    hash: "",
+  });
+  api.apiFetch.mockReset();
+  api.apiWrite.mockReset();
+  // The stock balances by SKU prefix, as the server answers them (at most page_size rows).
+  api.apiFetch.mockImplementation(async (path: string) => {
+    const query = new URL(path, "http://localhost").searchParams;
+    const prefix = (query.get("sku") ?? "").toLowerCase();
+    const size = Number(query.get("page_size") ?? 50);
+    return ok(stockPage(all.filter((row) => row.product.sku.toLowerCase().startsWith(prefix)).slice(0, size)));
+  });
+  api.apiWrite.mockResolvedValue(ok(receiptBody(), 201));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const skuBox = () => screen.getByRole("combobox", { name: /SKU/ }) as HTMLInputElement;
+const qtyBox = () => screen.getByRole("textbox", { name: /수량/ }) as HTMLInputElement;
+const saveButton = () => screen.getByRole("button", { name: /입고 저장|저장 중/ });
+const alertOf = (slot: string) => document.querySelector<HTMLElement>(`[data-slot=${slot}]`);
+
+// The alert of that slot, once it is on the page (a waitFor that returns null would pass at once, so this asserts).
+async function shown(slot: string) {
+  return waitFor(() => {
+    const node = alertOf(slot);
+    expect(node).not.toBeNull();
+    return node!;
+  });
+}
+
+async function pickProduct(user: ReturnType<typeof userEvent.setup>, typed = "TWL") {
+  await user.click(skuBox());
+  await user.type(skuBox(), typed);
+  await screen.findByRole("option", { name: /TWL-4001/ });
+  await user.keyboard("{Enter}");
+}
+
+async function fill(user: ReturnType<typeof userEvent.setup>, quantity = "120") {
+  await pickProduct(user);
+  await user.type(qtyBox(), quantity);
+}
+
+async function submit(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(saveButton());
+}
+
+// ---- the page ---------------------------------------------------------------------------------------------------
+describe("the empty form", () => {
+  test("title, the two fields, the buttons, and no error on a form nobody has touched", () => {
+    render(formTree());
+    expect(screen.getByRole("heading", { level: 1, name: "입고 등록" })).toBeTruthy();
+    expect(screen.getByText("한빛리빙(가상)")).toBeTruthy();
+    expect(skuBox()).toBeTruthy();
+    expect(screen.getByText("현재 조직의 SKU만 검색됩니다.")).toBeTruthy();
+    expect(screen.getByText("필수 · 개")).toBeTruthy();
+    expect(qtyBox().getAttribute("inputmode")).toBe("numeric");
+    expect(saveButton().textContent).toContain("입고 저장");
+    expect(saveButton().className).toContain("bg-accent");
+    const back = screen.getByRole("link", { name: "재고로 돌아가기" });
+    expect(back.getAttribute("href")).toBe("/o/org-1/inventory");
+    expect(back.className).not.toContain("bg-accent");
+    expect(document.querySelectorAll("[aria-invalid=true]")).toHaveLength(0);
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Nothing is read until the list is opened.
+    expect(skuPaths()).toEqual([]);
+  });
+});
+
+describe("the SKU combobox in the form", () => {
+  test("opening it reads the first 20 products; typing reads the prefix 250ms after the typing stops, not for every key", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await user.click(skuBox());
+    await screen.findByRole("option", { name: /TWL-4001/ });
+    expect(skuPaths()).toEqual([`/api/v1/organizations/${orgId}/stock-balances/?page_size=20`]);
+
+    await user.type(skuBox(), "TWL-40");
+    await waitFor(() => expect(skuPaths().at(-1)).toBe(`/api/v1/organizations/${orgId}/stock-balances/?page_size=20&sku=TWL-40`));
+    // Six keys, one request for the end of the typing: no request for "T", "TW" and so on.
+    expect(skuPaths().filter((path) => path.includes("sku="))).toHaveLength(1);
+  });
+
+  test("while the typing waits for its search the list says it is loading and offers nothing from the earlier text", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await user.click(skuBox());
+    await screen.findByRole("option", { name: /TWL-4001/ });
+    await user.keyboard("T");
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByRole("listbox").textContent).toBe("상품을 찾는 중입니다");
+    await screen.findByRole("option", { name: /TWL-4001/ });
+  });
+
+  test("a pick puts the SKU in the input and says the name and the server's real stock with its time; the list reads no more", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    expect(skuBox().value).toBe("TWL-4001");
+    const help = document.getElementById(skuBox().getAttribute("aria-describedby")!.split(" ")[0])!;
+    expect(help.textContent).toMatch(/^수건 1호 · 현재 실재고 1,600개 · \d\d-\d\d \d\d:\d\d 기준$/);
+    expect(help.querySelector("time")).toBeTruthy();
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  test("typing after a pick drops the pick: a free text is not a SKU, and the form says so on save", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await fill(user);
+    await user.type(skuBox(), "x");
+    expect(screen.getByText("현재 조직의 SKU만 검색됩니다.")).toBeTruthy();
+    await submit(user);
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    expect(screen.getByText("SKU를 목록에서 선택하세요.")).toBeTruthy();
+  });
+
+  test("no product at all, no match and a failed read are three different lists; a failed read retries on its own and keeps the quantity and the pick", async () => {
+    const user = userEvent.setup();
+    api.apiFetch.mockImplementation(async () => ok(stockPage([])));
+    const { unmount } = render(formTree());
+    await user.click(skuBox());
+    expect((await screen.findByRole("listbox")).textContent).toBe("이 조직에 등록된 상품이 없습니다. 상품이 준비되어야 입고할 수 있습니다.");
+    await user.type(skuBox(), "ZZ");
+    await waitFor(() => expect(screen.getByRole("listbox").textContent).toBe('"ZZ"과 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.'));
+    unmount();
+
+    // The read fails (twice: the read is retried once). The quantity and the picked SKU are not touched.
+    api.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes("sku=TWL")) return lost;
+      return ok(stockPage(all));
+    });
+    render(formTree());
+    await user.click(skuBox());
+    await screen.findByRole("option", { name: /TWL-4001/ });
+    await user.type(skuBox(), "TWL");
+    const row = await screen.findByRole("option", { name: /상품을 불러오지 못했습니다/ }, { timeout: 3000 });
+    api.apiFetch.mockImplementation(async () => ok(stockPage(all)));
+    await user.keyboard("{Enter}");
+    await screen.findByRole("option", { name: /TWL-4001/ });
+    expect(row.isConnected).toBe(false);
+  }, 10_000);
+
+  test("a failed search leaves the quantity and a valid pick as they are", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await fill(user, "240");
+    api.apiFetch.mockImplementation(async () => lost);
+    await user.type(skuBox(), "{Backspace}");
+    await screen.findByRole("option", { name: /상품을 불러오지 못했습니다/ }, { timeout: 3000 });
+    expect(qtyBox().value).toBe("240");
+  }, 10_000);
+});
+
+describe("the quantity", () => {
+  test("empty, zero, a decimal and too many each get DESIGN's sentence on the field, linked to it; nothing is sent", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    const cases: [string, string][] = [
+      ["", "수량을 입력하세요."],
+      ["0", "1개 이상으로 입력하세요."],
+      ["12.5", "소수는 입력할 수 없습니다. 낱개 정수로 입력하세요."],
+      ["1000001", "1,000,000개 이하로 입력하세요."],
+    ];
+    for (const [typed, message] of cases) {
+      await user.clear(qtyBox());
+      if (typed) await user.type(qtyBox(), typed);
+      await submit(user);
+      const error = screen.getByText(message);
+      expect(qtyBox().getAttribute("aria-invalid")).toBe("true");
+      expect(qtyBox().getAttribute("aria-describedby")).toBe(error.id);
+      expect(error.className).toContain("text-danger-text");
+      // The first error field has the focus.
+      expect(document.activeElement).toBe(qtyBox());
+    }
+    expect(api.apiWrite).not.toHaveBeenCalled();
+  });
+
+  test("the first error field gets the focus: the SKU before the quantity", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await submit(user);
+    expect(document.activeElement).toBe(skuBox());
+    expect(screen.getByText("SKU를 목록에서 선택하세요.")).toBeTruthy();
+    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+    expect(api.apiWrite).not.toHaveBeenCalled();
+  });
+
+  test("the thousands commas are shown when the field is left and taken out before the request", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    await user.type(qtyBox(), "1200");
+    await user.tab();
+    expect(qtyBox().value).toBe("1,200");
+    await submit(user);
+    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 1200 });
+  });
+
+  test("letters are not kept, a decimal is told when the field is left, and a field nobody typed in shows nothing", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await user.click(qtyBox());
+    await user.tab();
+    expect(screen.queryByText("수량을 입력하세요.")).toBeNull();
+    await user.type(qtyBox(), "1a2.5");
+    expect(qtyBox().value).toBe("12.5");
+    await user.tab();
+    expect(screen.getByText("소수는 입력할 수 없습니다. 낱개 정수로 입력하세요.")).toBeTruthy();
+  });
+});
+
+// ---- saving -----------------------------------------------------------------------------------------------------
+describe("saving", () => {
+  test("a confirmed save sends product_id and quantity with one UUID key, writes the note for ERP-S03 from the server's answer, and moves there", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await fill(user, "120");
+    await submit(user);
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+
+    const [request] = sent();
+    expect(request.path).toBe(receiptPath);
+    expect(request.body).toEqual({ product_id: "p-1", quantity: 120 });
+    expect(request.idempotencyKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(assign).toHaveBeenCalledWith("/o/org-1/inventory?sku=TWL-4001&product=p-1");
+
+    // The note holds what the server said: the quantity of the receipt and the sellable number after it (1,360 here is the
+    // server's, not 1,600 - 360 + 120).
+    const note = JSON.parse(sessionStorage.getItem(receiptFlashKey)!);
+    expect(note).toMatchObject({ userId, orgId, productId: "p-1", sku: "TWL-4001", quantity: 120, available: 1360 });
+    expect(takeReceiptFlash(sessionStorage, { userId, orgId, productId: "p-1", now: Date.now() })).not.toBeNull();
+    // The stored request is gone and the leaving guard asked nothing.
+    expect(browserWriteStore().load(scope)).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  test("while it is in the air the button is busy, the inputs are locked, a second press sends nothing, and the status says so", async () => {
+    const user = userEvent.setup();
+    let finish: (result: ApiResult) => void = () => {};
+    api.apiWrite.mockImplementation(() => new Promise<ApiResult>((resolve) => { finish = resolve; }));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+
+    await waitFor(() => expect(saveButton().getAttribute("aria-busy")).toBe("true"));
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    expect(saveButton().textContent).toContain("저장 중");
+    expect(skuBox().readOnly).toBe(true);
+    expect(qtyBox().readOnly).toBe(true);
+    expect(screen.getAllByRole("status").some((node) => node.textContent === "입고를 저장하는 중입니다")).toBe(true);
+
+    await user.click(saveButton());
+    await user.type(qtyBox(), "{Enter}");
+    expect(api.apiWrite).toHaveBeenCalledTimes(1);
+
+    await act(async () => finish(ok(receiptBody(), 201)));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+  });
+
+  test("Enter in the quantity saves too", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await fill(user, "5{Enter}");
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(1));
+    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 5 });
+  });
+
+  test("a 2xx the screen cannot read still moves on, to the product, and makes up no note", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(ok({ unexpected: true }, 201));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/o/org-1/inventory?sku=TWL-4001&product=p-1"));
+    expect(sessionStorage.getItem(receiptFlashKey)).toBeNull();
+  });
+
+  test("a receipt replayed from before receipt numbers (no receipt_no) saves and moves on all the same", async () => {
+    const user = userEvent.setup();
+    const { receipt_no: _gone, ...old } = receiptBody();
+    api.apiWrite.mockResolvedValue(ok(old, 201));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/o/org-1/inventory?sku=TWL-4001&product=p-1"));
+    expect(JSON.parse(sessionStorage.getItem(receiptFlashKey)!).available).toBe(1360);
+    expect(document.body.textContent).not.toMatch(/RC-/);
+  });
+});
+
+// ---- every kind of result ---------------------------------------------------------------------------------------
+describe("results keep what the person typed", () => {
+  const kept = () => {
+    expect(skuBox().value).toBe("TWL-4001");
+    expect(qtyBox().value).toBe("120");
+  };
+
+  test("400 from the server: each message is on its field, a summary links to them, the focus is on the first error field, a fix clears it", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(
+      problem(400, "INVALID_INPUT", { errors: [{ field: "/quantity", message: "입고 뒤 실재고가 허용 상한(2,147,483,647)을 넘습니다." }] }),
+    );
+    render(formTree());
+    await fill(user);
+    await submit(user);
+
+    const summary = await shown("invalid-input-alert");
+    expect(summary.getAttribute("role")).toBe("alert");
+    expect(summary.textContent).toContain("입력을 확인하세요 (1개)");
+    // On the field itself and in the summary link ("수량: ...").
+    expect(screen.getByText("입고 뒤 실재고가 허용 상한(2,147,483,647)을 넘습니다.")).toBeTruthy();
+    expect(summary.textContent).toContain("수량: 입고 뒤 실재고가 허용 상한(2,147,483,647)을 넘습니다.");
+    expect(qtyBox().getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(qtyBox());
+    kept();
+    // The request ID is shown, the code is behind 지원 정보.
+    expect(summary.textContent).toContain("req-91c0aa57");
+    expect(within(summary).getByText("지원 정보")).toBeTruthy();
+    // The link goes to the field.
+    await user.click(within(summary).getByRole("link", { name: /수량: / }));
+    expect(document.activeElement).toBe(qtyBox());
+    // Editing the field takes its message away, and the summary with it.
+    await user.type(qtyBox(), "0");
+    expect(alertOf("invalid-input-alert")).toBeNull();
+    expect(qtyBox().getAttribute("aria-invalid")).toBeNull();
+    // The form is not locked: a fixed request goes with a new key.
+    api.apiWrite.mockResolvedValue(ok(receiptBody(), 201));
+    await user.clear(qtyBox());
+    await user.type(qtyBox(), "5");
+    await submit(user);
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(2));
+    expect(sent()[1].idempotencyKey).not.toBe(sent()[0].idempotencyKey);
+  });
+
+  test("400 on the product goes to the SKU field", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(400, "INVALID_INPUT", { errors: [{ field: "/product_id", message: "UUID 형식으로 입력하세요." }] }));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await waitFor(() => expect(skuBox().getAttribute("aria-invalid")).toBe("true"));
+    expect(document.activeElement).toBe(skuBox());
+    expect(screen.getByText("UUID 형식으로 입력하세요.")).toBeTruthy();
+    expect(alertOf("invalid-input-alert")!.textContent).toContain("SKU: UUID 형식으로 입력하세요.");
+  });
+
+  test("403 CSRF_FAILED: an alert above the input with [다시 제출], the focus on the alert, the input kept; the press sends the same input again", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED"));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("요청을 확인하지 못했습니다");
+    expect(alert.textContent).toContain("세션 정보를 다시 준비했습니다. 입력은 그대로이니 한 번 더 제출하세요.");
+    expect(document.activeElement).toBe(alert);
+    // Above the input: the alert comes before the form in the page.
+    expect(alert.compareDocumentPosition(skuBox()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    kept();
+    expect(skuBox().readOnly).toBe(false);
+
+    await user.click(within(alert).getByRole("button", { name: "다시 제출" }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1].body).toEqual(sent()[0].body);
+  });
+
+  test("403 AUTH_REQUIRED hands over to the session-expired screen (the shell's job) and leaves nothing stored", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(403, "AUTH_REQUIRED"));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await waitFor(() => expect(onAuthRequired).toHaveBeenCalledTimes(1));
+    expect(assign).not.toHaveBeenCalled();
+    expect(browserWriteStore().load(scope)).toBeNull();
+  });
+
+  test("403 ROLE_REQUIRED: the access state replaces the form, with the way back to the stock list", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(403, "ROLE_REQUIRED"));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    const title = await screen.findByRole("heading", { name: "이 작업을 할 권한이 없습니다" });
+    expect(document.activeElement).toBe(title);
+    expect(screen.getByText("입고 등록은 관리자와 창고 담당만 할 수 있습니다.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "재고 목록으로 돌아가기" }).getAttribute("href")).toBe("/o/org-1/inventory");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "입고 등록" })).toBeNull();
+  });
+
+  test("404: the access state says only that the page is not found", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(404, "NOT_FOUND"));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await screen.findByRole("heading", { name: "찾을 수 없는 페이지입니다" });
+    expect(screen.getByText("주소가 바뀌었거나 볼 수 있는 범위 밖입니다.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("TWL-4001");
+  });
+
+  test("409 IDEMPOTENCY_KEY_CONFLICT: the 'other contents' alert and [원래 요청 결과 보기] to the stock list; the input stays and nothing is sent by the link", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(409, "IDEMPOTENCY_KEY_CONFLICT"));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    const alert = await shown("key-conflict-alert");
+    expect(alert.textContent).toContain("먼저 보낸 입고 요청과 내용이 다릅니다");
+    expect(alert.textContent).toContain("같은 작업이 이미 다른 내용으로 접수돼 있습니다. 먼저 보낸 요청의 결과를 확인한 뒤, 바꾼 내용은 다시 등록하세요.");
+    expect(alert.textContent).not.toMatch(/요청 키|같은 요청/);
+    expect(within(alert).getByRole("link", { name: "원래 요청 결과 보기" }).getAttribute("href")).toBe("/o/org-1/inventory");
+    expect(document.activeElement).toBe(alert);
+    expect(alert.textContent).toContain("req-91c0aa57");
+    kept();
+    expect(api.apiWrite).toHaveBeenCalledTimes(1);
+  });
+
+  test("503 STORAGE_BUSY: 'not processed', the input kept and not locked, the same key for the same input and a new one for a fixed input", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(503, "STORAGE_BUSY"));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+
+    const alert = await shown("storage-busy-alert");
+    expect(alert.textContent).toContain("입고 요청이 처리되지 않았습니다");
+    expect(alert.textContent).toContain("저장 처리 시간을 넘겨 반영하지 않았습니다. 입력한 내용은 그대로 있습니다. 잠시 후 다시 시도하세요.");
+    expect(alert.textContent).toContain("req-91c0aa57");
+    expect(document.activeElement).toBe(alert);
+    kept();
+    expect(skuBox().readOnly).toBe(false);
+    expect(alertOf("pending-receipt-alert")).toBeNull();
+
+    await submit(user);
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(2));
+    expect(sent()[1].idempotencyKey).toBe(sent()[0].idempotencyKey);
+    await screen.findByText("입고 요청이 처리되지 않았습니다");
+    await user.clear(qtyBox());
+    await user.type(qtyBox(), "121");
+    await submit(user);
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(3));
+    expect(sent()[2].idempotencyKey).not.toBe(sent()[0].idempotencyKey);
+  });
+
+  test("not sent: 'the request could not be sent', no request ID, the input kept and not locked, the next press is a new request", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(notSent);
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    const alert = await shown("not-sent-alert");
+    expect(alert.textContent).toContain("입고 요청을 보내지 못했습니다");
+    expect(alert.textContent).toContain("입력한 내용은 그대로 있습니다. 연결 상태를 확인한 후 다시 시도하세요.");
+    expect(alert.textContent).not.toContain("요청 ID");
+    expect(document.activeElement).toBe(alert);
+    kept();
+    expect(skuBox().readOnly).toBe(false);
+    expect(browserWriteStore().load(scope)).toBeNull();
+    await submit(user);
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(2));
+    expect(sent()[1].idempotencyKey).not.toBe(sent()[0].idempotencyKey);
+  });
+
+  test("an unexpected 4xx: the fixed title and the server's own sentence, the request ID, the input kept", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(405, "METHOD_NOT_ALLOWED", { detail: "이 주소는 입고를 받지 않습니다." }));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    const alert = await shown("rejected-alert");
+    expect(alert.textContent).toContain("요청을 처리하지 못했습니다");
+    expect(alert.textContent).toContain("이 주소는 입고를 받지 않습니다.");
+    expect(alert.textContent).toContain("req-91c0aa57");
+    kept();
+    expect(skuBox().readOnly).toBe(false);
+  });
+});
+
+describe("a lost answer", () => {
+  test("the unconfirmed alert has the request ID, the time to the second, [결과 확인] and DESIGN's sentence; the form is locked and keeps its input and the same work cannot be written again", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(500, "INTERNAL_ERROR"));
+    render(formTree());
+    await fill(user, "120");
+    await submit(user);
+
+    const alert = await shown("pending-receipt-alert");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain("입고 결과를 아직 확인하지 못했습니다");
+    expect(alert.textContent).toContain("TWL-4001");
+    expect(alert.textContent).toContain("입고 120개가 기록됐는지 아직 모릅니다.");
+    expect(alert.textContent).toContain("결과를 확인할 때까지 이 입고는 다시 등록할 수 없습니다. [결과 확인]으로 한 번 확인할 수 있습니다.");
+    expect(alert.textContent).toContain("처음 요청이 반영되지 않았으면 [결과 확인]을 누를 때 반영됩니다.");
+    expect(alert.textContent).toContain("req-91c0aa57");
+    expect(alert.querySelector("time")!.textContent).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+    expect(document.activeElement).toBe(alert);
+    // Locked, with the input in place, and the last confirmed stock marked as not confirmed (no expected number).
+    expect(skuBox().readOnly).toBe(true);
+    expect(qtyBox().readOnly).toBe(true);
+    expect(skuBox().value).toBe("TWL-4001");
+    expect(qtyBox().value).toBe("120");
+    expect(saveButton().hasAttribute("disabled")).toBe(true);
+    const pending = document.querySelector("[data-slot=pending-value]")!;
+    expect(pending.textContent).toContain("1,600");
+    expect(pending.textContent).toContain("미확정");
+    expect(document.body.textContent).not.toContain("1,720");
+    expect(document.body.textContent).not.toContain("1,360");
+    await user.click(saveButton());
+    expect(api.apiWrite).toHaveBeenCalledTimes(1);
+    // The request is kept for the check.
+    expect(browserWriteStore().load(scope)?.body).toEqual({ product_id: "p-1", quantity: 120 });
+  });
+
+  test("[결과 확인] sends the same key and body once; a confirmed result moves on like a save", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(lost);
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await shown("pending-receipt-alert");
+    api.apiWrite.mockResolvedValue(ok(receiptBody(), 200));
+    await user.click(screen.getByRole("button", { name: "결과 확인" }));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/o/org-1/inventory?sku=TWL-4001&product=p-1"));
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1].idempotencyKey).toBe(sent()[0].idempotencyKey);
+    expect(sent()[1].body).toEqual(sent()[0].body);
+    expect(JSON.parse(sessionStorage.getItem(receiptFlashKey)!).available).toBe(1360);
+    expect(browserWriteStore().load(scope)).toBeNull();
+  });
+
+  test("a check that is still unconfirmed uses up the one check: the button goes, the new write stays blocked, the input stays", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(lost);
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await shown("pending-receipt-alert");
+    await user.click(screen.getByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "결과 확인" })).toBeNull());
+
+    const alert = alertOf("pending-receipt-alert")!;
+    expect(alert.textContent).toContain("결과 확인은 한 번 썼고, 이 입고는 계속 다시 등록할 수 없습니다. 요청 ID를 관리자에게 알려 주세요.");
+    expect(skuBox().readOnly).toBe(true);
+    expect(qtyBox().value).toBe("120");
+    await user.click(saveButton());
+    expect(api.apiWrite).toHaveBeenCalledTimes(2);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test("a check that could not be sent is said so and does not use up the check", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(lost);
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await shown("pending-receipt-alert");
+    api.apiWrite.mockResolvedValue(notSent);
+    await user.click(screen.getByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(alertOf("pending-receipt-alert")!.textContent).toContain("결과 확인 요청을 보내지 못했습니다. 연결 상태를 확인한 후 다시 누르세요."));
+    expect(screen.getByRole("button", { name: "결과 확인" })).toBeTruthy();
+  });
+
+  test("a check that comes back 409 key conflict shows the conflict alert, leaves a mark, drops the request and frees the form with its input", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(lost);
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await shown("pending-receipt-alert");
+    api.apiWrite.mockResolvedValue(problem(409, "IDEMPOTENCY_KEY_CONFLICT"));
+    await user.click(screen.getByRole("button", { name: "결과 확인" }));
+
+    const alert = await shown("key-conflict-alert");
+    expect(within(alert).getByRole("link", { name: "원래 요청 결과 보기" }).getAttribute("href")).toBe("/o/org-1/inventory");
+    expect(alertOf("pending-receipt-alert")).toBeNull();
+    expect(skuBox().readOnly).toBe(false);
+    expect(qtyBox().value).toBe("120");
+    expect(browserWriteStore().load(scope)).toBeNull();
+    expect(browserWriteStore().loadMarker(scope)).not.toBeNull();
+  });
+
+  test("a check refused with 400 shows the field messages (the request was never applied)", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(lost);
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await shown("pending-receipt-alert");
+    api.apiWrite.mockResolvedValue(problem(400, "INVALID_INPUT", { errors: [{ field: "/quantity", message: "수량은 정수로 입력하세요." }] }));
+    await user.click(screen.getByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(alertOf("invalid-input-alert")).not.toBeNull());
+    expect(qtyBox().getAttribute("aria-invalid")).toBe("true");
+    expect(skuBox().readOnly).toBe(false);
+  });
+
+  test("after a reload the stored request locks the form and offers its one check; the input is empty because the page forgot it", async () => {
+    browserWriteStore().save(scope, {
+      key: "11111111-1111-4111-8111-111111111111",
+      method: "POST",
+      path: receiptPath,
+      body: { product_id: "p-1", quantity: 120 },
+      sentAt: Date.now() - 60_000,
+      recheckUsed: false,
+      requestId: "req-lost-1",
+      leaveMarker: true,
+    });
+    const user = userEvent.setup();
+    render(formTree());
+    const alert = await shown("pending-receipt-alert");
+    expect(alert.textContent).toContain("입고 120개가 기록됐는지 아직 모릅니다.");
+    expect(alert.textContent).toContain("req-lost-1");
+    expect(skuBox().readOnly).toBe(true);
+    expect(saveButton().hasAttribute("disabled")).toBe(true);
+
+    api.apiWrite.mockResolvedValue(ok(receiptBody(), 200));
+    await user.click(screen.getByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(sent()[0].idempotencyKey).toBe("11111111-1111-4111-8111-111111111111");
+  });
+});
+
+// ---- the mark of an earlier lost receipt -------------------------------------------------------------------------
+describe("the warning for an earlier request that was dropped without a result", () => {
+  function dropWithoutResult() {
+    browserWriteStore().save(scope, {
+      key: "22222222-2222-4222-8222-222222222222",
+      method: "POST",
+      path: receiptPath,
+      body: { product_id: "p-1", quantity: 5 },
+      sentAt: Date.parse("2026-12-02T07:40:00Z"),
+      recheckUsed: false,
+      requestId: "req_7f3a9c21-0b4e",
+      leaveMarker: true,
+    });
+    browserWriteStore().clearOnLogout();
+  }
+
+  test("it shows once with the time and the request ID, does not lock the form, and the mark is gone from the browser", async () => {
+    dropWithoutResult();
+    expect(browserWriteStore().loadMarker(scope)).not.toBeNull();
+    const user = userEvent.setup();
+    const first = render(formTree());
+    const alert = await shown("lost-request-alert");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain("이전 입고의 결과를 확인하지 못했습니다");
+    expect(alert.textContent).toContain("2026-12-02 16:40에 보낸 요청입니다. 재고 이력에서 반영됐는지 확인한 후 다시 등록하세요.");
+    expect(alert.textContent).toContain("req_7f3a9c21-0b4e");
+    expect(within(alert).getByRole("link", { name: "재고 이력 보기" }).getAttribute("href")).toBe("/o/org-1/inventory");
+    // The focus is the page title's, as on the sheet (the screen opens with it); the form is free.
+    expect(document.activeElement).not.toBe(alert);
+    expect(skuBox().readOnly).toBe(false);
+    expect(browserWriteStore().loadMarker(scope)).toBeNull();
+    first.unmount();
+
+    // Opened again: not shown again.
+    render(formTree());
+    await screen.findByRole("heading", { name: "입고 등록" });
+    await act(async () => {});
+    expect(alertOf("lost-request-alert")).toBeNull();
+    await user.click(skuBox());
+  });
+
+  test("[알림 닫기] takes it off the screen", async () => {
+    dropWithoutResult();
+    const user = userEvent.setup();
+    render(formTree());
+    const alert = await shown("lost-request-alert");
+    await user.click(within(alert).getByRole("button", { name: "알림 닫기" }));
+    expect(alertOf("lost-request-alert")).toBeNull();
+  });
+
+  test("an old mark (written more than 7 days ago) is not shown", async () => {
+    dropWithoutResult();
+    // The store's clock is Date.now as it was when the store was made, so the age is written into the stored mark.
+    const key = Object.keys(localStorage).find((name) => name.startsWith("sf:marker:"))!;
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key, JSON.stringify({ ...stored, writtenAt: Date.now() - 8 * 24 * 60 * 60 * 1000 }));
+    render(formTree());
+    await act(async () => {});
+    expect(alertOf("lost-request-alert")).toBeNull();
+  });
+
+});
+
+// ---- leaving ------------------------------------------------------------------------------------------------------
+describe("leaving with input", () => {
+  // The click goes on to the window when the guard let it through; jsdom has no navigation, so it is cut there.
+  function watchLinks() {
+    const reached: string[] = [];
+    const listener = (event: MouseEvent) => {
+      const anchor = (event.target as Element | null)?.closest("a");
+      if (!anchor) return;
+      reached.push(anchor.getAttribute("href") ?? "");
+      event.preventDefault();
+    };
+    window.addEventListener("click", listener);
+    return { reached, stop: () => window.removeEventListener("click", listener) };
+  }
+
+  test("no input: [재고로 돌아가기] goes at once", async () => {
+    const user = userEvent.setup();
+    const links = watchLinks();
+    render(formTree());
+    await user.click(screen.getByRole("link", { name: "재고로 돌아가기" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(links.reached).toEqual(["/o/org-1/inventory"]);
+    links.stop();
+  });
+
+  test("a SKU and a quantity: the guard asks, naming what is lost; [계속 편집] stays with the input, [입력 버리고 이동] goes", async () => {
+    const user = userEvent.setup();
+    const links = watchLinks();
+    render(formTree());
+    await fill(user, "120");
+    await user.click(screen.getByRole("link", { name: "재고로 돌아가기" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByRole("heading", { name: "저장하지 않은 입력을 버릴까요?" })).toBeTruthy();
+    expect(dialog.textContent).toContain("이 화면을 떠나면 입력 중인 입고(TWL-4001 · 120개)이 사라집니다.");
+    expect(links.reached).toEqual([]);
+
+    await user.click(within(dialog).getByRole("button", { name: "계속 편집" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(qtyBox().value).toBe("120");
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "재고로 돌아가기" }));
+
+    await user.click(screen.getByRole("link", { name: "재고로 돌아가기" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "입력 버리고 이동" }));
+    expect(links.reached).toEqual(["/o/org-1/inventory"]);
+    links.stop();
+  });
+
+  test.each([
+    ["only a quantity", async (user: ReturnType<typeof userEvent.setup>) => user.type(qtyBox(), "120"), "입력 중인 입고(수량 120개)"],
+    ["only a typed search", async (user: ReturnType<typeof userEvent.setup>) => user.type(skuBox(), "TW"), "입고 등록에 입력한 내용"],
+  ])("%s: the dialog names only what is there", async (_name, act_, words) => {
+    const user = userEvent.setup();
+    const links = watchLinks();
+    render(formTree());
+    await act_(user);
+    await user.click(screen.getByRole("link", { name: "재고로 돌아가기" }));
+    expect((await screen.findByRole("alertdialog")).textContent).toContain(words);
+    links.stop();
+  });
+
+  test("closing the tab asks too, with the browser's own warning", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await fill(user);
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+  });
+
+  test("a locked form with a stored request does not ask: the request is what is kept", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(lost);
+    const links = watchLinks();
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await shown("pending-receipt-alert");
+    await user.click(screen.getByRole("link", { name: "재고로 돌아가기" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(links.reached).toEqual(["/o/org-1/inventory"]);
+    links.stop();
+  });
+});
