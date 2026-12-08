@@ -14,7 +14,7 @@ export function FocusHeading({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  return <h1 id="page-title" ref={title} tabIndex={-1}>{children}</h1>;
+  return <h1 id="page-title" ref={title} tabIndex={-1} className="text-page-title text-strong">{children}</h1>;
 }
 
 export function PreventSessionSnapshot() {

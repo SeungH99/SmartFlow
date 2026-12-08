@@ -9,14 +9,27 @@ import { entryPath, login, readSession } from "@/lib/auth";
 
 type LoginError = "username" | "password" | "credentials" | "csrf" | "network" | "session" | null;
 
+// 인증 실패의 제목과 본문은 시안(SB ERP-S01 7번)의 문구다. 나머지는 시안이 그리지 않는 상태라 기존 문구를 둔다.
 const messages = {
   username: "계정을 입력하세요.",
   password: "비밀번호를 입력하세요.",
-  credentials: "계정과 비밀번호를 확인하세요.",
+  credentials: "계정 또는 비밀번호가 맞지 않습니다",
   csrf: "로그인 요청을 확인하지 못했습니다. 다시 시도하면 보안 정보를 새로 받아옵니다.",
   network: "연결 상태를 확인한 후 다시 시도하세요.",
   session: "로그인했습니다. 소속을 불러오지 못했습니다.",
 };
+
+const credentialsBody = "비밀번호를 다시 입력하세요.";
+
+// 라벨 뒤의 "필수"는 눈으로 보는 표시다. 입력에 required가 있어 보조 기술은 이미 필수로 읽으므로 이름에서 뺀다.
+function Label({ htmlFor, children }: { htmlFor: string; children: string }) {
+  return (
+    <label htmlFor={htmlFor} className="text-label text-muted">
+      {children}{" "}
+      <span aria-hidden="true" className="ml-1 font-normal text-subtle">필수</span>
+    </label>
+  );
+}
 
 export function LoginForm() {
   const [phase, setPhase] = useState<"form" | "login" | "session" | "retry">("form");
@@ -97,34 +110,43 @@ export function LoginForm() {
 
   const usernameInvalid = error === "username" || error === "credentials";
   const passwordInvalid = error === "password" || error === "credentials";
+  // 인증에 실패해 비밀번호를 지웠을 때만 도움말을 보인다(시안 8번).
+  const wiped = error === "credentials";
 
   return (
     <>
-      {error && <InlineAlert tone="danger" id="login-error" ref={feedback} title={messages[error]} />}
+      {error && (
+        <InlineAlert tone="danger" id="login-error" ref={feedback} title={messages[error]}>
+          {error === "credentials" && credentialsBody}
+        </InlineAlert>
+      )}
       <p className="sr-only" role="status">
         {phase === "login" ? "로그인하는 중입니다" : phase === "session" ? "소속을 불러오는 중" : ""}
       </p>
       {phase === "retry" || phase === "session" ? (
-        <Button type="button" variant="primary" className="w-full" onClick={retry} loading={loading}>
+        <Button type="button" variant="primary" className="min-h-11 w-full" onClick={retry} loading={loading}>
           {loading ? "소속을 불러오는 중" : "소속 다시 불러오기"}
         </Button>
       ) : (
-        <form className="login-form" method="post" noValidate onSubmit={submit}>
+        <form className="grid gap-4" method="post" noValidate onSubmit={submit}>
           <div className="grid gap-2">
-            <label htmlFor="username" className="text-label text-muted">계정</label>
+            <Label htmlFor="username">계정</Label>
             <Input id="username" name="username" type="text" autoComplete="username" autoCapitalize="none"
               spellCheck={false} autoFocus required ref={username}
               aria-invalid={usernameInvalid || undefined} aria-describedby={usernameInvalid ? "login-error" : undefined} />
           </div>
           <div className="grid gap-2">
-            <label htmlFor="password" className="text-label text-muted">비밀번호</label>
+            <Label htmlFor="password">비밀번호</Label>
             <PasswordInput id="password" name="password" autoComplete="current-password"
               required ref={password} visible={showPassword} onVisibleChange={setShowPassword}
-              aria-invalid={passwordInvalid || undefined} aria-describedby={passwordInvalid ? "login-error" : undefined} />
+              aria-invalid={passwordInvalid || undefined}
+              aria-describedby={[passwordInvalid && "login-error", wiped && "password-help"].filter(Boolean).join(" ") || undefined} />
+            {wiped && <p id="password-help" className="text-caption text-subtle">보안을 위해 비밀번호를 지웠습니다.</p>}
           </div>
-          <Button type="submit" variant="primary" className="w-full" loading={loading}>
+          <Button type="submit" variant="primary" className="min-h-11 w-full" loading={loading}>
             {loading ? "로그인 중" : "로그인"}
           </Button>
+          <p className="mt-2 text-caption text-muted max-md:mt-3">비밀번호를 잊었으면 관리자에게 초기화를 요청하세요.</p>
         </form>
       )}
     </>

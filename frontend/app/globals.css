@@ -529,105 +529,10 @@
     background: var(--bg-surface-1);
   }
 
-  .brand {
-    color: var(--text-strong);
-    font-size: var(--fs-panel-title);
-    font-weight: var(--fw-panel-title);
-    line-height: var(--lh-panel-title);
-  }
-
-  .account-page {
-    min-height: 100vh;
-  }
-
-  .account-content {
-    display: flex;
-    justify-content: center;
-    padding: clamp(48px, 12vh, 112px) 24px 48px;
-  }
-
-  .account-panel {
-    display: grid;
-    gap: 24px;
-    width: min(100%, var(--dialog-width));
-    height: fit-content;
-    padding: 32px;
-    border: 1px solid var(--border-panel);
-    border-radius: var(--radius-lg);
-    background: var(--bg-surface-1);
-  }
-
-  .login-form,
-  .organization-form {
-    display: grid;
-    gap: 24px;
-  }
-
-  .logout-control {
-    display: grid;
-    justify-items: start;
-    gap: 8px;
-  }
-
-  .top-bar > .logout-control {
-    position: relative;
-    justify-items: end;
-  }
-
-  /* 상단 바의 로그아웃 오류 알림은 버튼 아래에 띄운다. */
-  .top-bar > .logout-control [data-slot="inline-alert"] {
-    position: absolute;
-    z-index: var(--z-popover);
-    top: calc(100% + 8px);
-    width: min(300px, 80vw);
-  }
-
-  .organization-form fieldset {
-    display: grid;
-    gap: 8px;
-  }
-
-  .organization-option {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 12px;
-    min-height: 56px;
-    padding: 12px;
-    border: 1px solid var(--border-control);
-    border-radius: var(--radius-md);
-    cursor: pointer;
-  }
-
-  .organization-option:hover {
-    border-color: var(--border-control-hover);
-  }
-
-  .organization-option:has(:checked) {
-    border-color: var(--border-control-hover);
-    background: var(--bg-surface-3);
-  }
-
-  .organization-option input {
-    width: 16px;
-    height: 16px;
-  }
-
-  .option-name {
-    color: var(--text-strong);
-    font-weight: var(--fw-body-strong);
-  }
-
   .role-label {
     color: var(--text-muted);
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
-  }
-
-  .organization-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
   }
 
   .workspace-layout {
@@ -799,14 +704,6 @@
   @media (max-width: 767px) {
     .top-bar {
       padding-inline: 16px;
-    }
-
-    .account-content {
-      padding: 32px 16px;
-    }
-
-    .account-panel {
-      padding: 24px;
     }
 
     .workspace-content,

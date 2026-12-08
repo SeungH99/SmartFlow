@@ -41,7 +41,7 @@ function makesCss(name: string) {
 }
 // Tailwind 유틸리티가 아닌 이름은 검사하지 않는다.
 // - Lucide가 svg에 붙이는 이름(lucide, lucide-search)
-// - globals.css가 직접 정의한 전역 클래스(logout-control, account-panel 등)
+// - globals.css가 직접 정의한 전역 클래스(role-label, top-bar 등)
 // - CSS 없이 상태만 전하는 표식(group, peer)
 const globalClasses = new Set(
   [...readFileSync(join(appDirectory, "globals.css"), "utf8").matchAll(/\.([a-zA-Z][\w-]*)/g)].map(([, name]) => name),

@@ -88,12 +88,71 @@ test("인증에 실패하면 비밀번호를 지우고 다시 가린다", async 
   expect(password().getAttribute("type")).toBe("text");
 
   await user.click(screen.getByRole("button", { name: "로그인" }));
-  await screen.findByText("계정과 비밀번호를 확인하세요.");
+  await screen.findByText("계정 또는 비밀번호가 맞지 않습니다");
 
   expect(password().value).toBe("");
   expect(password().getAttribute("type")).toBe("password");
   expect(toggle().getAttribute("aria-pressed")).toBe("false");
   expect(account().value).toBe("admin");
+});
+
+test("인증에 실패하면 시안의 알림(제목과 본문)과 비밀번호 도움말을 보인다", async () => {
+  const user = userEvent.setup();
+  auth.login.mockResolvedValue("invalid");
+  render(<LoginForm />);
+  await fill(user);
+  expect(screen.queryByText("보안을 위해 비밀번호를 지웠습니다.")).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  const alert = await screen.findByRole("alert");
+
+  // 폼 위에 놓이고 제목과 본문이 따로 있다.
+  expect(alert.querySelector("p")!.textContent).toBe("계정 또는 비밀번호가 맞지 않습니다");
+  expect(alert.textContent).toContain("비밀번호를 다시 입력하세요.");
+  expect(alert.compareDocumentPosition(document.querySelector("form")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const help = screen.getByText("보안을 위해 비밀번호를 지웠습니다.");
+  expect(help.className).toContain("text-subtle");
+  expect(password().getAttribute("aria-describedby")).toBe("login-error password-help");
+  expect(help.id).toBe("password-help");
+  // 인증 실패에서는 지금처럼 비워 둔 비밀번호에 포커스를 돌려준다(시안은 알림이라고 적는다, 보고서 열린 질문).
+  expect(document.activeElement).toBe(password());
+});
+
+test("연결 실패에는 본문과 도움말이 없다", async () => {
+  const user = userEvent.setup();
+  auth.login.mockResolvedValue("network");
+  render(<LoginForm />);
+  await fill(user);
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  const alert = await screen.findByRole("alert");
+
+  expect(alert.textContent).toBe("연결 상태를 확인한 후 다시 시도하세요.");
+  expect(screen.queryByText("보안을 위해 비밀번호를 지웠습니다.")).toBeNull();
+  expect(password().getAttribute("aria-describedby")).toBeNull();
+});
+
+test("빈 폼에는 오류가 없고 필수 표시와 비밀번호 안내가 있다", () => {
+  render(<LoginForm />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(document.activeElement).toBe(account());
+
+  // 보이는 "필수"는 이름에서 빠지고(입력의 required가 알린다) 라벨 뒤에 subtle 400으로 붙는다.
+  const marker = document.querySelector("label[for='username'] span")!;
+  expect(marker.textContent).toBe("필수");
+  expect(marker.getAttribute("aria-hidden")).toBe("true");
+  expect(marker.className).toContain("text-subtle");
+  expect(marker.className).toContain("font-normal");
+  expect(screen.getByRole("textbox", { name: "계정" })).toBe(account());
+  expect(account().required).toBe(true);
+  expect(password().required).toBe(true);
+  expect(account().getAttribute("autocomplete")).toBe("username");
+  expect(password().getAttribute("autocomplete")).toBe("current-password");
+
+  const note = screen.getByText("비밀번호를 잊었으면 관리자에게 초기화를 요청하세요.");
+  expect(note.className).toContain("text-muted");
+  expect(note.className).toContain("text-caption");
+  expect(note.closest("form")).not.toBeNull();
+  expect(screen.getByRole("button", { name: "로그인" }).className.split(/\s+/)).toEqual(expect.arrayContaining(["w-full", "min-h-11", "bg-accent"]));
 });
 
 test("제출하면 보이던 비밀번호를 다시 가린다", async () => {
@@ -137,7 +196,7 @@ test("로그인 뒤 세션이 없어 폼으로 돌아오면 비밀번호는 가�
   await user.click(toggle());
 
   await user.click(screen.getByRole("button", { name: "로그인" }));
-  await screen.findByText("계정과 비밀번호를 확인하세요.");
+  await screen.findByText("계정 또는 비밀번호가 맞지 않습니다");
 
   expect(password().getAttribute("type")).toBe("password");
   expect(toggle().getAttribute("aria-pressed")).toBe("false");

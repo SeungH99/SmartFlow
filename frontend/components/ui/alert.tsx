@@ -1,10 +1,10 @@
 import type { ComponentProps, ReactNode } from "react";
-import { CircleAlert, CircleCheck, Info, TriangleAlert } from "lucide-react";
+import { CircleCheck, CircleX, Info, TriangleAlert } from "lucide-react";
 import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
 
 const tones = {
-  danger: { icon: CircleAlert, box: "border-danger-border bg-danger-bg", ink: "text-danger-text" },
+  danger: { icon: CircleX, box: "border-danger-border bg-danger-bg", ink: "text-danger-text" },
   warning: { icon: TriangleAlert, box: "border-warning-border bg-warning-bg", ink: "text-warning-text" },
   info: { icon: Info, box: "border-info-border bg-info-bg", ink: "text-info-text" },
   success: { icon: CircleCheck, box: "border-success-border bg-success-bg", ink: "text-success-text" },

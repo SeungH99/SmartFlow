@@ -21,6 +21,9 @@ before(async () => {
       if (request.headers.cookie === "sessionid=unavailable") {
         return response.writeHead(503).end();
       }
+      if (request.headers.cookie === "sessionid=failing") {
+        return response.writeHead(500).end(JSON.stringify({ code: "INTERNAL_ERROR", request_id: "req_2b71c0e4" }));
+      }
       return response.writeHead(403).end(JSON.stringify({ code: "AUTH_REQUIRED" }));
     }
     if (request.url === "/api/v1/auth/csrf/") {
@@ -65,6 +68,10 @@ test("server-side session lookup derives membership from the supplied session co
   assert.deepEqual(await readSession({ origin: backendUrl, cookie: "sessionid=expired" }), { status: "signed-out" });
   assert.deepEqual(await readSession({ origin: backendUrl, cookie: "sessionid=malformed" }), { status: "unavailable" });
   assert.deepEqual(await readSession({ origin: backendUrl, cookie: "sessionid=unavailable" }), { status: "unavailable" });
+  // 서버가 요청 ID를 준 실패에는 화면(ERP-S02 조회 실패)이 보여 줄 수 있도록 실어 보낸다.
+  assert.deepEqual(await readSession({ origin: backendUrl, cookie: "sessionid=failing" }), {
+    status: "unavailable", requestId: "req_2b71c0e4",
+  });
 });
 
 test("login and logout each retrieve a fresh CSRF token before posting", async () => {

@@ -76,3 +76,15 @@ test("쓰기 실패를 알리는 warning도 role=alert이고 포커스를 받을
   alert.focus();
   expect(document.activeElement).toBe(alert);
 });
+
+test("톤마다 아이콘 모양이 다르다(시안: danger는 원 안의 X, warning은 삼각형)", () => {
+  const shapes = (["danger", "warning", "info", "success"] as const).map((tone) => {
+    const { container, unmount } = render(<InlineAlert tone={tone} title="알림" />);
+    const classes = container.querySelector("svg")!.getAttribute("class")!;
+    unmount();
+    return classes;
+  });
+  expect(shapes[0]).toContain("lucide-circle-x");
+  expect(shapes[1]).toContain("lucide-triangle-alert");
+  expect(new Set(shapes.map((classes) => classes.match(/lucide-[a-z-]+/)![0])).size).toBe(4);
+});
