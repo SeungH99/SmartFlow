@@ -82,7 +82,7 @@ test.each([
   render(<HistoryDrawer side={side} />);
   await user.click(trigger());
   const drawer = screen.getByRole("dialog");
-  expect(drawer.className.split(/\s+/)).toEqual(expect.arrayContaining([...names, "bg-surface-3", "border-panel", "shadow-overlay"]));
+  expect(drawer.className.split(/\s+/)).toEqual(expect.arrayContaining([...names, "bg-surface-1", "border-panel", "shadow-overlay"]));
   const layer = names[0];
   expect(document.querySelector("[data-slot='sheet-overlay']")!.className.split(/\s+/)).toEqual(expect.arrayContaining([layer, "bg-scrim", "motion-scrim"]));
 });

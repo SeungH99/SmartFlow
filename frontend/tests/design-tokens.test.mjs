@@ -332,6 +332,50 @@ test("press-motion은 정밀 포인터와 no-preference에서만 shift-btn과 sc
   assert.ok(body.includes("transition-timing-function: var(--ease-enter)"));
 });
 
+test("page-enter는 이동 없이 투명도만 dur-control, ease-enter로 들어오고 퇴장과 transition이 없다", () => {
+  const [pageEnter] = atRules(globals, "utility").filter(({ name }) => name === "page-enter");
+  assert.ok(pageEnter, "page-enter 유틸리티가 없다");
+  // 이름이 motion-으로 시작하면 진입·퇴장 모션 검사(motion-* 여섯 개)와 섞인다.
+  assert.equal(pageEnter.name.startsWith("motion-"), false);
+  const declared = [...pageEnter.body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map(([, property, value]) => [property, value.trim()]);
+  assert.deepEqual(declared, [["animation", "motion-enter var(--dur-control) var(--ease-enter)"]]);
+  assert.doesNotMatch(pageEnter.body, /transition|--motion-[xy]|motion-exit|forwards/);
+  // motion-enter의 transform은 위치 변수가 없으면 translate(0, 0)이다. page-enter는 변수를 정하지 않는다.
+  const enter = atRules(globals, "keyframes").find(({ name }) => name === "motion-enter").body;
+  assert.match(squash(enter), /transform: translate\(var\(--motion-x, 0\), var\(--motion-y, 0\)\)/);
+  assert.equal(properties["--motion-x"].inherits, "false");
+  const css = squash(compiler.build(["page-enter"]));
+  assert.match(css, /\.page-enter \{ animation: motion-enter var\(--dur-control\) var\(--ease-enter\); \}/);
+});
+
+test("세그먼트 알약은 등록한 길이 속성이 dur-control, ease-move로 옮겨 가고 칸의 ink 층을 알약 모양으로 자른다", () => {
+  // 알약의 자리 속성은 길이로 등록해야 transition이 된다. 칸이 clip-path에서 읽으므로 상속한다.
+  for (const name of ["--seg-x", "--seg-w"]) {
+    assert.deepEqual(properties[name], { syntax: '"<length>"', inherits: "true", "initial-value": "0px" }, name);
+  }
+  const rule = (name) => squash(atRules(globals, "utility").find((utility) => utility.name === name).body);
+  const track = rule("segment-track");
+  assert.ok(track.includes("transition-property: --seg-x, --seg-w;"));
+  assert.ok(track.includes("transition-duration: var(--dur-control);"));
+  assert.ok(track.includes("transition-timing-function: var(--ease-move);"));
+  assert.ok(track.includes("padding: 2px; gap: 2px;"));
+  // 처음 그릴 때와 크기가 바뀔 때는 data-instant로 즉시 놓는다.
+  assert.ok(track.includes('&[data-instant] { transition-property: none; }'));
+  const ink = rule("segment-ink");
+  assert.ok(ink.includes("clip-path: inset("));
+  assert.ok(ink.includes("round var(--radius-btn)"));
+  assert.ok(ink.includes("var(--seg-x)") && ink.includes("var(--seg-w)") && ink.includes("var(--item-x, 0px)"));
+  // Windows 고대비: 선택된 칸은 시스템 색으로 구분된다(open-items 16).
+  assert.match(ink, /@media \(forced-colors: active\) \{ forced-color-adjust: none; background-color: Highlight; color: HighlightText; \}/);
+  // 이름이 motion-으로 시작하지 않는다(진입·퇴장 모션 검사와 섞이지 않는다).
+  assert.ok(!"segment-track".startsWith("motion-") && !"segment-ink".startsWith("motion-"));
+  const css = squash(compiler.build(["segment-track", "segment-ink"]));
+  assert.match(css, /\.segment-track \{[^}]*transition-property: --seg-x, --seg-w;/);
+  assert.match(css, /\.segment-ink \{ clip-path: inset\(/);
+  // 알약을 옮기는 transition은 scale과 transform을 쓰지 않는다. 움직이는 것은 알약 자리 하나다.
+  assert.doesNotMatch(track + ink, /scale|transform/);
+});
+
 test("prefers-reduced-motion에서 모든 duration이 0ms다", () => {
   const reduced = tokens.slice(tokens.indexOf("@media (prefers-reduced-motion: reduce)"));
   const durations = declarations(reduced, /:root\s*\{/);
@@ -590,6 +634,7 @@ test("허용한 토큰 클래스는 실제로 CSS를 만든다", () => {
     "focus-visible:focus-ring", "border-invalid", "motion-dialog", "motion-scrim", "motion-drawer-left", "motion-drawer-right",
     "motion-sheet", "motion-popover", "duration-press", "duration-control", "duration-overlay", "ease-enter", "ease-move",
     "transition-colors", "motion-safe:animate-spin", "motion-safe:animate-pulse", "placeholder:text-subtle", "bg-scrim",
+    "page-enter", "segment-track", "segment-ink",
     "font-sans", "font-mono", "font-medium", "num", "p-4",
   ];
   for (const name of names) assert.notEqual(ruleOf(name), "", name);

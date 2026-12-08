@@ -12,7 +12,7 @@ function Table({ label, className, ...props }: ComponentProps<"table"> & { label
       role="region"
       aria-label={label}
       tabIndex={0}
-      className={cn("overflow-auto rounded-lg border border-panel bg-surface-1 focus-visible:focus-ring", className)}
+      className={cn("overflow-auto rounded-md border border-panel bg-surface-1 focus-visible:focus-ring", className)}
     >
       <table data-slot="table" className="w-full border-separate border-spacing-0 text-body" {...props} />
     </div>

@@ -52,7 +52,7 @@ function SheetContent({ side = "right", focusTitleOnOpen = true, className, onOp
           onKeyDown?.(event);
           wrapFromTitle(event);
         }}
-        className={cn("fixed flex flex-col overflow-y-auto border-panel bg-surface-3 text-default shadow-overlay", layer, box, className)}
+        className={cn("fixed flex flex-col overflow-y-auto border-panel bg-surface-1 text-default shadow-overlay", layer, box, className)}
         {...props}
       />
     </SheetPrimitive.Portal>

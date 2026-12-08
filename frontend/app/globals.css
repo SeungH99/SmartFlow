@@ -379,6 +379,58 @@
   }
 }
 
+/* 페이지 전환(DESIGN Motion, Decisions 88, 105): 들어오는 본문만 투명도 0에서 1로 dur-control, ease-enter로 들어온다.
+   이동이 없다. --motion-x와 --motion-y를 정하지 않으므로 motion-enter의 transform은 translate(0, 0)이다.
+   나가는 화면은 한 번에 사라지므로 퇴장 애니메이션이 없다. 이름이 motion-으로 시작하지 않아
+   진입·퇴장 모션 유틸리티 검사와 섞이지 않는다. 앱 셸의 본문을 감싸는 요소(template.tsx)에 건다. */
+@utility page-enter {
+  animation: motion-enter var(--dur-control) var(--ease-enter);
+}
+
+/* 세그먼트(ToggleGroup)의 선택 알약(DESIGN Decisions 91, 98). 알약의 자리 --seg-x, --seg-w는 길이로 등록해야
+   transition이 된다. 자식 칸이 clip-path 계산에서 읽으므로 상속한다. 처음 값 0px는 알약이 없는 상태다. */
+@property --seg-x {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --seg-w {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+/* 트랙의 안쪽 간격과 칸 사이 간격은 2px다(bundle.css의 .sf-seg). 간격 토큰에 2px가 없어 여기에서 정한다.
+   알약은 dur-control, ease-move로 옮겨 간다. 처음 그릴 때와 크기가 바뀔 때는 컴포넌트가 data-instant를 달아 즉시 놓는다. */
+@utility segment-track {
+  position: relative;
+  padding: 2px;
+  gap: 2px;
+  transition-property: --seg-x, --seg-w;
+  transition-duration: var(--dur-control);
+  transition-timing-function: var(--ease-move);
+
+  &[data-instant] {
+    transition-property: none;
+  }
+}
+
+/* 칸마다 하나씩 그리는 선택된 모습의 층(bg-inverse + text-on-inverse). 알약 모양으로 잘라 알약이 지나가는 영역만 보인다.
+   --item-x는 칸의 왼쪽 자리(JS가 정한다)이고 100%는 칸의 폭이다. 알약이 칸 밖에 있으면 자른 영역이 비어 보이지 않는다.
+   Windows 고대비에서는 시스템 색(Highlight, HighlightText)으로 선택을 구분한다. */
+@utility segment-ink {
+  clip-path: inset(
+    0 calc(100% - (var(--seg-x) - var(--item-x, 0px)) - var(--seg-w)) 0 calc(var(--seg-x) - var(--item-x, 0px)) round var(--radius-btn)
+  );
+
+  @media (forced-colors: active) {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}
+
 @layer base {
   html {
     min-height: 100%;

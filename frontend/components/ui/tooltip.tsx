@@ -25,7 +25,7 @@ function TooltipContent({ className, sideOffset = 4, ...props }: ComponentProps<
         data-slot="tooltip-content"
         sideOffset={sideOffset}
         className={cn(
-          "z-popover rounded-sm border border-panel bg-surface-3 px-2 py-1 text-caption text-default shadow-popover motion-popover",
+          "z-popover rounded-sm border border-panel bg-surface-2 px-2 py-1 text-caption text-default shadow-popover motion-popover",
           className,
         )}
         {...props}

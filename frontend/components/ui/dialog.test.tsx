@@ -87,10 +87,36 @@ test("면과 층, 모션은 토큰 유틸리티를 쓴다", async () => {
   const user = userEvent.setup();
   render(<ShipDialog />);
   await user.click(trigger());
-  expect(screen.getByRole("dialog").className.split(/\s+/)).toEqual(expect.arrayContaining([
-    "z-dialog", "max-w-dialog", "rounded-lg", "border-panel", "bg-surface-3", "shadow-overlay", "motion-dialog",
+  const classes = screen.getByRole("dialog").className.split(/\s+/);
+  expect(classes).toEqual(expect.arrayContaining([
+    "z-dialog", "max-w-dialog", "rounded-lg", "border", "border-panel", "bg-surface-1", "shadow-overlay", "motion-dialog",
   ]));
+  // 겹쳐 뜨는 면은 bg-surface-1이다. bg-surface-3은 보조 버튼의 면이라 안의 [취소]가 보이지 않는다(Decisions 84).
+  expect(classes).not.toContain("bg-surface-3");
+  // 폭은 min(dialog-width, 100vw - 32px)다.
+  expect(classes).toEqual(expect.arrayContaining(["w-[calc(100%-2rem)]", "max-w-dialog"]));
   expect(document.querySelector("[data-slot='dialog-overlay']")!.className.split(/\s+/)).toEqual(expect.arrayContaining(["z-dialog", "bg-scrim", "motion-scrim"]));
+});
+
+test("머리 p-6 pb-2, 본문 px-6 pb-4 gap-3, 바닥 px-6 pt-2 pb-6 gap-2 오른쪽 정렬, 제목은 panel-title이다", async () => {
+  const user = userEvent.setup();
+  render(<ShipDialog />);
+  await user.click(trigger());
+  const classesOf = (slot: string) => document.querySelector(`[data-slot='${slot}']`)!.className.split(/\s+/);
+  expect(classesOf("dialog-header")).toEqual(expect.arrayContaining(["px-6", "pt-6", "pb-2"]));
+  expect(classesOf("dialog-body")).toEqual(expect.arrayContaining(["px-6", "pb-4", "gap-3"]));
+  expect(classesOf("dialog-footer")).toEqual(expect.arrayContaining(["px-6", "pt-2", "pb-6", "gap-2", "justify-end"]));
+  expect(classesOf("dialog-title")).toEqual(expect.arrayContaining(["text-panel-title", "text-strong"]));
+  expect(classesOf("dialog-description")).toEqual(expect.arrayContaining(["text-body", "text-muted"]));
+});
+
+test("보조 버튼(bg-surface-3)이 대화상자 면(bg-surface-1)과 다른 면이다", async () => {
+  const user = userEvent.setup();
+  render(<ShipDialog />);
+  await user.click(trigger());
+  const cancel = screen.getByRole("button", { name: "취소" });
+  expect(cancel.className.split(/\s+/)).toContain("bg-surface-3");
+  expect(screen.getByRole("dialog").className.split(/\s+/)).not.toContain("bg-surface-3");
 });
 
 test("열자마자 Shift+Tab을 누르면 마지막 요소로 간다", async () => {

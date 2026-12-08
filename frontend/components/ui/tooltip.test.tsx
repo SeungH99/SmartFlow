@@ -18,7 +18,9 @@ test("포커스하면 항목 이름을 보여 주고 Esc로 닫힌다", async ()
   const tooltip = await screen.findByRole("tooltip");
   expect(tooltip.textContent).toBe("재고");
   const content = document.querySelector<HTMLElement>("[data-slot='tooltip-content']")!;
-  expect(content.className.split(/\s+/)).toEqual(expect.arrayContaining(["z-popover", "border-panel", "bg-surface-3", "shadow-popover", "motion-popover"]));
+  expect(content.className.split(/\s+/)).toEqual(expect.arrayContaining([
+    "z-popover", "rounded-sm", "border", "border-panel", "bg-surface-2", "px-2", "py-1", "text-caption", "shadow-popover", "motion-popover",
+  ]));
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
