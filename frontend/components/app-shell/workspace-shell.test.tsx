@@ -34,7 +34,7 @@ const topBar = () => document.querySelector<HTMLElement>("[data-slot='top-bar']"
 const classes = (element: Element) => element.className.split(/\s+/);
 
 beforeEach(() => {
-  // The receipt page is built in S04. Most tests here draw the item as it will be once that page exists.
+  // The receipt page (S04) exists, so the flag is on by default. The tests for the gate turn it off and the next test finds it on again.
   availableRoutes.receipts = true;
   navigation.pathname = "/o/org-1/inventory";
   localStorage.clear();
@@ -43,11 +43,18 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  availableRoutes.receipts = false;
+  availableRoutes.receipts = true;
 });
 
 describe("항목", () => {
-  test("입고 페이지가 아직 없으면 어느 역할에도 입고 등록 항목이 없다", async () => {
+  test("입고 페이지가 열려 있어(플래그 켬) ADMIN과 WAREHOUSE에게만 입고 등록 항목이 있다", () => {
+    const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
+    expect(names("ADMIN")).toEqual(["주문", "재고", "입고 등록"]);
+    expect(names("WAREHOUSE")).toEqual(["주문", "재고", "입고 등록"]);
+    expect(names("SALES")).toEqual(["주문", "재고"]);
+  });
+
+  test("플래그를 끄면(입고 페이지가 없는 상태) 어느 역할에도 입고 등록 항목이 없다", async () => {
     availableRoutes.receipts = false;
     const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
     expect(names("ADMIN")).toEqual(["주문", "재고"]);

@@ -1,5 +1,6 @@
 "use client";
 
+import { subjectParticle } from "@/lib/korean";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
@@ -19,12 +20,36 @@ import { DialogBody, DialogFooter, DialogHeader } from "./ui/dialog";
 //   4. 탭 닫기와 새로고침. 브라우저 기본 경고(beforeunload)만 쓴다.
 // 입력이 없으면 아무것도 하지 않는다(리스너도 달지 않는다).
 // summary는 「사라지는 것」이다(예: 「이 주문 초안의 수정 내용(품목 3개)」, 「입력 중인 입고(TWL-4080-GY · 120개)」).
-// 조사는 G10과 장의 문구 그대로 「이」다(받침에 따른 이/가는 가리지 않는다, 보고서의 열린 질문).
+// 조사 「이/가」는 summary에서 고른다(lib/korean.ts의 subjectParticle, 2026-12-08 결정): 끝의 괄호 앞 낱말의 마지막 한글 음절 받침으로
+// 정한다. 「…수정 내용(품목 3개)」는 이, 「…입고(TWL-4080-GY · 120개)」는 가다.
+export { subjectParticle };
+
+// 저장이 끝나 화면이 스스로 다음 화면으로 가는 길. 쌓아 둔 센티널이 현재 기록이면 먼저 뒤로 가서 걷어 낸 뒤 이동한다.
+// 그러지 않으면 새 화면에서 뒤로 갈 때 폼이 센티널 기록으로 한 번 더 나타난다. popstate가 오지 않으면 400ms 뒤에 이동한다.
+export function leaveTo(href: string) {
+  if (!window.history.state?.smartflowDirtyGuard) {
+    window.location.assign(href);
+    return;
+  }
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    window.removeEventListener("popstate", go);
+    window.location.assign(href);
+  };
+  window.addEventListener("popstate", go);
+  window.setTimeout(go, 400);
+  window.history.back();
+}
+
 type Pending =
   | { kind: "link"; element: HTMLAnchorElement; orgSwitch: boolean }
   | { kind: "back" };
 
-type Props = { dirty: boolean; summary: string };
+// leaving: the screen is about to move on by itself (a saved form goes to the next screen). The guard then asks nothing, shows no
+// browser warning and leaves its history entry alone, so the move is the only navigation in flight.
+type Props = { dirty: boolean; summary: string; leaving?: boolean };
 
 const sentinel = { smartflowDirtyGuard: true };
 
@@ -43,7 +68,7 @@ function leavesPage(anchor: HTMLAnchorElement) {
   return !(next.pathname === window.location.pathname && next.search === window.location.search && next.hash !== "");
 }
 
-export function DirtyGuard({ dirty, summary }: Props) {
+export function DirtyGuard({ dirty, summary, leaving: movingOn = false }: Props) {
   const [pending, setPending] = useState<Pending | null>(null);
   // 닫히는 동안에도 같은 문구와 같은 링크를 보인다(닫힘 모션 중에 글이 바뀌지 않게 한다).
   const shown = useRef<Pending | null>(null);
@@ -51,6 +76,11 @@ export function DirtyGuard({ dirty, summary }: Props) {
   // 확인을 거쳤거나 이동을 시작했다. 다시 가로채지 않고 beforeunload 경고도 내지 않는다.
   const leaving = useRef(false);
   const pushed = useRef(false);
+
+  // Declared before the effect below: in the commit where the screen starts its own move, this runs first.
+  useEffect(() => {
+    if (movingOn) leaving.current = true;
+  }, [movingOn]);
 
   useEffect(() => {
     if (!dirty) {
@@ -85,7 +115,8 @@ export function DirtyGuard({ dirty, summary }: Props) {
       setPending({ kind: "back" });
     }
 
-    if (!pushed.current) {
+    // 이동을 시작한 화면(leaving)은 센티널을 새로 쌓지 않는다.
+    if (!pushed.current && !leaving.current) {
       window.history.pushState(sentinel, "");
       pushed.current = true;
     }
@@ -116,8 +147,8 @@ export function DirtyGuard({ dirty, summary }: Props) {
 
   const link = shown.current?.kind === "link" ? shown.current : null;
   const description = link?.orgSwitch
-    ? `조직 선택으로 이동하면 ${summary}이 사라집니다. 이전 조직의 화면 데이터도 모두 지웁니다.`
-    : `이 화면을 떠나면 ${summary}이 사라집니다.`;
+    ? `조직 선택으로 이동하면 ${summary}${subjectParticle(summary)} 사라집니다. 이전 조직의 화면 데이터도 모두 지웁니다.`
+    : `이 화면을 떠나면 ${summary}${subjectParticle(summary)} 사라집니다.`;
 
   return (
     <AlertDialog open={pending !== null} onOpenChange={(open) => { if (!open) setPending(null); }}>

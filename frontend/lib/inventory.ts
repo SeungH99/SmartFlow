@@ -148,3 +148,41 @@ export function takeReceiptFlash(
   if (who.now - flash.savedAt > receiptFlashTtlMs || flash.savedAt > who.now + 60_000) return null;
   return flash;
 }
+
+// ---------------------------------------------------------------------------------------------
+// ERP-S04 (receipt registration): the SKU combobox read, the leave dialog words and the way back to ERP-S03.
+
+// The combobox shows at most 20 products at a time (task brief, DESIGN SkuCombobox).
+export const skuSearchPageSize = 20;
+
+// Rulings G14: the SKU list is the stock balances of the organization, read by SKU prefix (the backend lowercases and
+// matches the start of the SKU). An empty prefix is the first 20 products.
+export function skuSearchPath(orgId: string, prefix: string): string {
+  const query = new URLSearchParams({ page_size: String(skuSearchPageSize) });
+  if (prefix) query.set("sku", prefix);
+  return `${base(orgId)}stock-balances/?${query.toString()}`;
+}
+
+export function stockListPath(orgId: string): string {
+  return `/o/${encodeURIComponent(orgId)}/inventory`;
+}
+
+export function receiptFormPath(orgId: string): string {
+  return `/o/${encodeURIComponent(orgId)}/receipts/new`;
+}
+
+// ERP-S03 with the saved SKU's row selected and its history open (화면정의서 ERP-S04 상태, Rulings G11).
+export function receiptDoneHref(orgId: string, sku: string, productId: string): string {
+  const query = new URLSearchParams({ sku, product: productId });
+  return `${stockListPath(orgId)}?${query.toString()}`;
+}
+
+// What is lost when the person leaves (DESIGN Dialog 입력 폐기 확인, Decisions 59): the SKU and the quantity when both are
+// filled, only the filled one otherwise, and no values when only a search text was typed.
+export function receiptLeaveSummary(sku: string | null, quantityText: string): string {
+  const quantity = quantityText.trim();
+  if (sku && quantity) return `입력 중인 입고(${sku} · ${quantity}개)`;
+  if (sku) return `입력 중인 입고(${sku})`;
+  if (quantity) return `입력 중인 입고(수량 ${quantity}개)`;
+  return "입고 등록에 입력한 내용";
+}

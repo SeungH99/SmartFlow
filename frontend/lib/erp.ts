@@ -421,9 +421,10 @@ function classifyFirst(result: ApiResult): Cell {
       const { problem } = result;
       if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit");
       if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT")) return settled("business-conflict", "reread");
-      // The record of the key is on the server, so the original request exists. Keep ours until
-      // the user has seen its result (75번).
-      if (matches(problem, 409, "IDEMPOTENCY_KEY_CONFLICT")) return held("key-conflict", "recheck", false);
+      // User decision 2026-12-08 (SB-09-2 number 4): the first send found the key taken by another body. The stored
+      // request is dropped, the form is free with its input, and the next submit is a new request with a new key. This
+      // replaces the open-items 75 row for the first send. The result check (below) keeps its own row.
+      if (matches(problem, 409, "IDEMPOTENCY_KEY_CONFLICT")) return settled("key-conflict", "resubmit");
       if (matches(problem, 403, "AUTH_REQUIRED")) return settled("session-expired", "login", false);
       if (matches(problem, 403, "CSRF_FAILED")) return settled("csrf-failed", "resubmit");
       if (matches(problem, 403, "ROLE_REQUIRED") || matches(problem, 404, "NOT_FOUND")) {

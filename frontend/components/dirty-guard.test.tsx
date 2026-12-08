@@ -2,7 +2,7 @@ import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { DirtyGuard } from "./dirty-guard";
+import { DirtyGuard, leaveTo } from "./dirty-guard";
 
 const summary = "이 주문 초안의 수정 내용(품목 3개)";
 
@@ -202,4 +202,52 @@ test("입력이 없을 때 popstate와 클릭은 아무 일도 일으키지 않�
   render(<Screen dirty={false} />);
   fireEvent(window, new PopStateEvent("popstate"));
   expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+test.each([
+  ["이 주문 초안의 수정 내용(품목 3개)", "이 화면을 떠나면 이 주문 초안의 수정 내용(품목 3개)이 사라집니다."],
+  ["입력 중인 입고(TWL-4080-GY · 120개)", "이 화면을 떠나면 입력 중인 입고(TWL-4080-GY · 120개)가 사라집니다."],
+  ["입고 등록에 입력한 내용", "이 화면을 떠나면 입고 등록에 입력한 내용이 사라집니다."],
+])("대화상자 본문의 조사는 괄호 앞 낱말의 받침으로 고른다: %s", async (words, sentence) => {
+  const user = userEvent.setup();
+  render(
+    <>
+      <a href="/o/org-1/inventory">재고</a>
+      <DirtyGuard dirty summary={words} />
+    </>,
+  );
+  await user.click(screen.getByRole("link", { name: "재고" }));
+  expect((await screen.findByRole("alertdialog")).textContent).toContain(sentence);
+});
+
+test("leaving: 이동을 시작한 화면은 센티널을 새로 쌓지 않는다", () => {
+  const push = vi.spyOn(window.history, "pushState");
+  const { rerender } = render(<DirtyGuard dirty={false} leaving summary={summary} />);
+  rerender(<DirtyGuard dirty leaving summary={summary} />);
+  expect(push).not.toHaveBeenCalled();
+  push.mockRestore();
+});
+
+test("leaveTo: 센티널이 현재 기록이면 뒤로 가서 걷어 낸 뒤에 한 번만 이동한다", async () => {
+  const assign = vi.fn();
+  vi.stubGlobal("location", { ...window.location, assign });
+  const back = vi.spyOn(window.history, "back");
+  render(<DirtyGuard dirty summary={summary} />);
+  expect(window.history.state?.smartflowDirtyGuard).toBeTruthy();
+  leaveTo("/o/org-1/inventory?sku=A");
+  expect(assign).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+  expect(back).toHaveBeenCalledTimes(1);
+  expect(assign).toHaveBeenCalledWith("/o/org-1/inventory?sku=A");
+  back.mockRestore();
+  vi.unstubAllGlobals();
+});
+
+test("leaveTo: 센티널이 없으면 바로 이동한다", () => {
+  const assign = vi.fn();
+  vi.stubGlobal("location", { ...window.location, assign });
+  window.history.replaceState(null, "");
+  leaveTo("/x");
+  expect(assign).toHaveBeenCalledWith("/x");
+  vi.unstubAllGlobals();
 });

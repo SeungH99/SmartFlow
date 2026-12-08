@@ -226,7 +226,7 @@ const table = [
   {
     row: "409 IDEMPOTENCY_KEY_CONFLICT",
     results: [problem(409, "IDEMPOTENCY_KEY_CONFLICT")],
-    first: cell("key-conflict", false, true, true, "recheck"), // kept until the original result is seen
+    first: cell("key-conflict", true, false, true, "resubmit"), // 2026-12-08 decision (SB-09-2 4): new request with a new key
     recheck: cell("key-conflict", true, false, true, "navigate", { leaveMarker: true }), // D16
   },
   {
