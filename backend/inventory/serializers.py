@@ -42,7 +42,16 @@ class StockMovementSerializer(serializers.Serializer):
     def get_source(self, movement):
         if movement.type == MovementType.RECEIPT:
             return {"type": "RECEIPT", "receipt_id": str(movement.receipt_id)}
-        # 주문 출처(order_line_id)의 모양은 T3가 정한다. 그 전에는 이런 행이 생기지 않는다.
+        if movement.order_line_id is not None:
+            # 뷰가 order_line__order를 select_related로 읽어 오므로 행마다 쿼리가 늘지 않는다.
+            line = movement.order_line
+            return {
+                "type": "SALES_ORDER",
+                "order_id": str(line.order_id),
+                "order_line_id": str(movement.order_line_id),
+                "order_no": line.order.order_no,
+            }
+        # 원장 CHECK가 RECEIPT는 receipt, 그 밖은 order_line을 요구하므로 여기에 오지 않는다.
         return None
 
 
