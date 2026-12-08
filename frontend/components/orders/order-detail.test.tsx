@@ -544,6 +544,7 @@ describe("confirming", () => {
     expect(alert.querySelector("[data-slot=status-badge]")?.getAttribute("data-status")).toBe("CONFIRMED");
     expect(alert.textContent).toContain("버전 4");
     expect(alert.textContent).toContain("이미 확정된 주문입니다.");
+    expect(alert.textContent).not.toContain("저장하지 않은 수정은 반영되지 않았습니다");
     expect(document.activeElement).toBe(alert);
     // The latest order is on the page, and the button that was pressed is gone.
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("주문 SO-2026-001286 확정"));
@@ -566,6 +567,7 @@ describe("confirming", () => {
     expect(alert.textContent).toContain("버전 5");
     expect(alert.textContent).toContain("다른 곳에서 고쳐 버전이 달라졌습니다.");
     expect(alert.textContent).not.toContain("그대로 있습니다");
+    expect(alert.textContent).toContain("다른 곳에서 먼저 저장해 최신 내용으로 바꿨습니다. 저장하지 않은 수정은 반영되지 않았습니다.");
     expect(document.activeElement).toBe(alert);
     await waitFor(() => expect(qty(1, 1).value).toBe("120"));
     expect(qty(3, 2).value).toBe("7");

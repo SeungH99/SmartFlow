@@ -160,7 +160,7 @@ export function OrderDetail({ orderId, onShipAll }: { orderId: string; onShipAll
 
 // ---- the loaded order --------------------------------------------------------------------------------------------------
 
-type ConflictState = { current: { status: Order["status"]; version: number }; label: string; requestId?: string };
+type ConflictState = { current: { status: Order["status"]; version: number }; label: string; requestId?: string; droppedEdits: boolean };
 type ShortageState = { rows: readonly Shortage[]; requestId?: string; code?: string; status?: number };
 
 function useDetailLinks(orgId: string, userId: string, orderNo: string, fallback: string) {
@@ -394,8 +394,9 @@ function OrderView({
     const status = (latest?.status ?? found?.currentStatus) as Order["status"] | undefined;
     const version = latest?.version ?? found?.currentVersion;
     if (!status || version === undefined) return;
+    const dropped = which === "save" && latest?.status === "DRAFT";
     if (latest && latest.status === "DRAFT") seed(latest);
-    setConflict({ current: { status, version }, label: label[which], requestId: problem?.requestId });
+    setConflict({ current: { status, version }, label: label[which], requestId: problem?.requestId, droppedEdits: dropped });
   }
 
   async function afterSave(result: WriteOutcome | null) {
@@ -884,6 +885,12 @@ function StateConflictAlert({ conflict, alertRef }: { conflict: ConflictState; a
       </span>
       <br />
       {`${sentence} ${conflict.label} 요청은 적용되지 않았습니다.`}
+      {conflict.droppedEdits && (
+        <>
+          <br />
+          다른 곳에서 먼저 저장해 최신 내용으로 바꿨습니다. 저장하지 않은 수정은 반영되지 않았습니다.
+        </>
+      )}
     </InlineAlert>
   );
 }
