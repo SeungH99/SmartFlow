@@ -4,11 +4,11 @@ import type { ComponentProps, KeyboardEvent } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 
-// DESIGN Dialog: 폭 최대 480px, bg-surface-3, radius-lg, shadow-overlay, bg-scrim.
+// DESIGN Dialog: 폭 최대 480px, bg-surface-1(겹쳐 뜨는 면, Decisions 84), radius-lg, shadow-overlay, bg-scrim.
 // 가운데 정렬은 translate 속성으로 하고, 진입·퇴장 모션은 transform을 쓰므로 서로 덮어쓰지 않는다.
 const overlayClass = "fixed inset-0 z-dialog bg-scrim motion-scrim";
 const contentClass =
-  "fixed top-1/2 left-1/2 z-dialog flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-dialog -translate-x-1/2 -translate-y-1/2 flex-col overflow-y-auto rounded-lg border border-panel bg-surface-3 text-default shadow-overlay motion-dialog";
+  "fixed top-1/2 left-1/2 z-dialog flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-dialog -translate-x-1/2 -translate-y-1/2 flex-col overflow-y-auto rounded-lg border border-panel bg-surface-1 text-default shadow-overlay motion-dialog";
 const titleClass = "text-panel-title text-strong";
 const descriptionClass = "text-body text-muted";
 
@@ -89,15 +89,15 @@ function DialogContent({ className, dismissOnOutside = false, onOpenAutoFocus, o
 }
 
 function DialogHeader({ className, ...props }: ComponentProps<"div">) {
-  return <div data-slot="dialog-header" className={cn("grid gap-1 px-5 pt-5 pb-2", className)} {...props} />;
+  return <div data-slot="dialog-header" className={cn("grid gap-1 px-6 pt-6 pb-2", className)} {...props} />;
 }
 
 function DialogBody({ className, ...props }: ComponentProps<"div">) {
-  return <div data-slot="dialog-body" className={cn("grid gap-3 px-5 pb-4", className)} {...props} />;
+  return <div data-slot="dialog-body" className={cn("grid gap-3 px-6 pb-4", className)} {...props} />;
 }
 
 function DialogFooter({ className, ...props }: ComponentProps<"div">) {
-  return <div data-slot="dialog-footer" className={cn("flex flex-wrap justify-end gap-2 px-5 pt-3 pb-5", className)} {...props} />;
+  return <div data-slot="dialog-footer" className={cn("flex flex-wrap justify-end gap-2 px-6 pt-2 pb-6", className)} {...props} />;
 }
 
 function DialogTitle({ className, ...props }: ComponentProps<typeof DialogPrimitive.Title>) {

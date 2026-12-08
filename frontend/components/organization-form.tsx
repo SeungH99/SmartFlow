@@ -1,41 +1,46 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
+import { ChevronRight } from "lucide-react";
+import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { ordersPath, roleLabels, type Organization } from "@/lib/auth";
 
-export function OrganizationForm({ organizations, cancelPath }: { organizations: Organization[]; cancelPath?: string }) {
-  const [selection, setSelection] = useState("");
-  const [opening, setOpening] = useState(false);
+// ERP-S02 조직 목록. 행 하나가 버튼이고 누르면 바로 그 조직의 주문 목록으로 들어간다(화면정의서 "행 선택이 곧 열기").
+// 이동하는 동안에는 어느 행도 다시 누를 수 없고, 누른 행에는 아이콘 자리에 스피너가 돈다.
+export function OrganizationForm({ organizations }: { organizations: Organization[] }) {
+  const [opening, setOpening] = useState<string | null>(null);
 
-  function openOrganization(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const organization = organizations.find(({ id }) => id === selection);
-    if (opening || !organization) return;
-    setOpening(true);
+  function openOrganization(organization: Organization) {
+    if (opening) return;
+    setOpening(organization.id);
     window.location.assign(ordersPath(organization));
   }
 
   return (
-    <form className="organization-form" method="post" onSubmit={openOrganization} aria-busy={opening}>
-      <fieldset>
-        <legend className="sr-only">접근 가능한 조직</legend>
-        {organizations.map((organization) => (
-          <label className="organization-option" key={organization.id}>
-            <input type="radio" name="organization" value={organization.id} required
-              checked={selection === organization.id} onChange={() => setSelection(organization.id)} />
-            <span className="option-name">{organization.name}</span>
-            <span className="role-label">{roleLabels[organization.role]}</span>
-          </label>
-        ))}
-      </fieldset>
-      <div className="organization-actions">
-        <Button type="submit" variant="primary" disabled={!selection} loading={opening} loadingLabel="조직을 여는 중">
-          조직 열기
-        </Button>
-        {cancelPath && <Button asChild><a href={`${cancelPath}#switch-organization`}>취소</a></Button>}
-      </div>
+    <>
+      <p className="text-muted">작업할 조직을 고르세요.</p>
+      <ul aria-labelledby="page-title" className="grid gap-2">
+        {organizations.map((organization) => {
+          const active = opening === organization.id;
+          return (
+            <li key={organization.id}>
+              <Button className="min-h-13 w-full justify-between whitespace-normal pointer-coarse:min-h-13 max-md:min-h-13"
+                aria-disabled={opening !== null || undefined} aria-busy={active || undefined}
+                onClick={() => openOrganization(organization)}>
+                <span className="min-w-0 text-left">
+                  <span className="block">{organization.name}</span>
+                  {" "}
+                  <span className="block text-caption text-subtle">{roleLabels[organization.role]}</span>
+                </span>
+                {active ? <Spinner /> : <Icon icon={ChevronRight} />}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
       <p className="sr-only" role="status">{opening ? "조직 접근 권한을 확인하는 중" : ""}</p>
-    </form>
+    </>
   );
 }

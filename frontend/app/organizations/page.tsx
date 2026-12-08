@@ -3,7 +3,8 @@ import { redirect } from "next/navigation";
 import { LogoutButton } from "@/components/logout-button";
 import { PreventSessionSnapshot } from "@/components/navigation-focus";
 import { OrganizationForm } from "@/components/organization-form";
-import { AccountPage, SessionUnavailable } from "@/components/page-ui";
+import { OrganizationsUnavailable } from "@/components/organizations-unavailable";
+import { AccountPage } from "@/components/page-ui";
 import { ordersPath } from "@/lib/auth";
 import { getServerSession } from "@/lib/server-session";
 
@@ -12,7 +13,7 @@ export const metadata: Metadata = { title: "조직 선택" };
 export default async function OrganizationsPage({ searchParams }: PageProps<"/organizations">) {
   const session = await getServerSession();
   if (session.status === "signed-out") redirect("/login");
-  if (session.status !== "active") return <SessionUnavailable />;
+  if (session.status !== "active") return <OrganizationsUnavailable requestId={session.requestId} />;
   const { organizations } = session;
   if (organizations.length === 1) redirect(ordersPath(organizations[0]));
 
@@ -23,12 +24,16 @@ export default async function OrganizationsPage({ searchParams }: PageProps<"/or
     : ordersPath(previous));
 
   return (
-    <AccountPage title="조직 선택" actions={<LogoutButton />}>
+    <AccountPage title="조직 선택" actions={<LogoutButton floatingAlert />}
+      backHref={cancelPath && `${cancelPath}#switch-organization`}>
       <PreventSessionSnapshot />
       {organizations.length > 0 ? (
-        <OrganizationForm organizations={organizations} cancelPath={cancelPath} />
+        <OrganizationForm organizations={organizations} />
       ) : (
-        <p>이 계정으로 접근할 수 있는 조직이 없습니다. 소속이 필요하면 조직 관리자에게 문의하세요.</p>
+        <div className="grid gap-2">
+          <p className="text-panel-title text-strong">접근할 수 있는 조직이 없습니다</p>
+          <p className="text-muted">관리자에게 소속 추가를 요청하세요.</p>
+        </div>
       )}
     </AccountPage>
   );

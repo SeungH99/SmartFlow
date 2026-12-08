@@ -1,14 +1,14 @@
 import type { ComponentProps } from "react";
 import { cn } from "@/lib/utils";
 
-// DESIGN Skeleton: bg-surface-3 막대(radius-xs)를 실제 열 폭에 맞춰 그린다. 폭은 쓰는 쪽이 className으로 준다.
-// 깜빡임은 motion-safe에서만 켠다.
+// DESIGN Skeleton: bg-surface-3 막대(radius-xs, 높이 12px)를 실제 열 폭에 맞춰 그린다. 폭은 쓰는 쪽이 className으로 준다.
+// 깜빡임은 motion-safe에서만 켠다. 맥박은 loop-pulse 1600ms, 투명도 1과 opacity-pulse-min 사이다(globals.css의 pulse).
 function Skeleton({ className, ...props }: ComponentProps<"span">) {
   return (
     <span
       data-slot="skeleton"
       aria-hidden="true"
-      className={cn("block h-2.5 rounded-xs bg-surface-3 motion-safe:animate-pulse", className)}
+      className={cn("block h-3 rounded-xs bg-surface-3 motion-safe:animate-pulse", className)}
       {...props}
     />
   );

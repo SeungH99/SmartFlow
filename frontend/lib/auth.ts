@@ -10,15 +10,17 @@ export type Organization = {
 
 export type SessionResult =
   | { status: "active"; organizations: Organization[] }
-  | { status: "signed-out" | "unavailable" };
+  | { status: "signed-out" }
+  // requestId는 서버가 오류 본문에 담아 준 값이다. 연결 실패처럼 서버가 답하지 못한 경우에는 없다.
+  | { status: "unavailable"; requestId?: string };
 
 type AuthResult = "ok" | "signed-out" | "csrf" | "invalid" | "unavailable";
 type AuthOptions = { origin?: string; cookie?: string };
 
 export const roleLabels: Record<Role, string> = {
   ADMIN: "관리자",
-  SALES: "영업",
-  WAREHOUSE: "창고",
+  SALES: "영업 담당",
+  WAREHOUSE: "창고 담당",
 };
 
 export function ordersPath(organization: Organization): string {
@@ -69,7 +71,8 @@ export async function readSession({ origin, cookie }: AuthOptions = {}): Promise
     return { status: "signed-out" };
   }
   // A disconnected or invalid session endpoint cannot establish membership.
-  return { status: "unavailable" };
+  const requestId = result.kind === "problem" ? result.problem.requestId : undefined;
+  return requestId ? { status: "unavailable", requestId } : { status: "unavailable" };
 }
 
 async function writeAuth(endpoint: "login" | "logout", origin?: string, body?: unknown): Promise<AuthResult> {

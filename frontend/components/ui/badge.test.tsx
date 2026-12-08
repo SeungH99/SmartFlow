@@ -48,9 +48,22 @@ test("다섯 값이 아니면 배지를 그리지 않는다", () => {
   expect(isStatus("SHIPPED")).toBe(true);
 });
 
-test("모양은 높이 22px, radius-xs이고 알약 모양이 아니다", () => {
+test("모양은 높이 24px, radius-xs, label 13/18/500이고 알약 모양이 아니다", () => {
   render(<StatusBadge status="CONFIRMED" />);
   const names = screen.getByText("확정").className.split(/\s+/);
-  expect(names).toEqual(expect.arrayContaining(["h-5.5", "rounded-xs", "border-info-border", "bg-info-bg", "text-info-text"]));
+  expect(names).toEqual(expect.arrayContaining([
+    "h-6", "px-2", "border", "rounded-xs", "text-label", "border-info-border", "bg-info-bg", "text-info-text",
+  ]));
+  // 알약(radius-btn, radius-full)은 누를 수 있는 것에만 쓴다. 배지는 누를 수 없다.
   expect(names).not.toContain("rounded-full");
+  expect(names).not.toContain("rounded-btn");
+});
+
+test("값마다 상태색의 면, 글자, 테두리를 쓰고 초안은 중립이다", () => {
+  const tones = Object.fromEntries(renderAll().map((badge) => [badge.dataset.status, badge.className.split(/\s+/)]));
+  expect(tones.DRAFT).toEqual(expect.arrayContaining(["bg-surface-2", "text-muted", "border-panel"]));
+  expect(tones.CONFIRMED).toEqual(expect.arrayContaining(["bg-info-bg", "text-info-text", "border-info-border"]));
+  expect(tones.SHIPPED).toEqual(expect.arrayContaining(["bg-success-bg", "text-success-text", "border-success-border"]));
+  expect(tones.AVAILABLE).toEqual(expect.arrayContaining(["bg-success-bg", "text-success-text", "border-success-border"]));
+  expect(tones.OUT_OF_STOCK).toEqual(expect.arrayContaining(["bg-warning-bg", "text-warning-text", "border-warning-border"]));
 });

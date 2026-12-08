@@ -1,10 +1,10 @@
 import type { ComponentProps, ReactNode } from "react";
-import { CircleAlert, CircleCheck, Info, TriangleAlert } from "lucide-react";
+import { CircleCheck, CircleX, Info, TriangleAlert } from "lucide-react";
 import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
 
 const tones = {
-  danger: { icon: CircleAlert, box: "border-danger-border bg-danger-bg", ink: "text-danger-text" },
+  danger: { icon: CircleX, box: "border-danger-border bg-danger-bg", ink: "text-danger-text" },
   warning: { icon: TriangleAlert, box: "border-warning-border bg-warning-bg", ink: "text-warning-text" },
   info: { icon: Info, box: "border-info-border bg-info-bg", ink: "text-info-text" },
   success: { icon: CircleCheck, box: "border-success-border bg-success-bg", ink: "text-success-text" },
@@ -34,17 +34,20 @@ function InlineAlert({ tone, title, meta, actions, className, children, ...props
       role={urgent ? "alert" : "status"}
       tabIndex={urgent ? -1 : undefined}
       className={cn(
-        "grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 rounded-md border px-3.5 py-3 text-body text-default",
+        "grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 rounded-md border px-4 py-3 text-body text-default",
         box,
         className,
       )}
       {...props}
     >
-      <Icon icon={icon} className={cn("mt-0.75", ink)} />
+      {/* 아이콘은 첫 줄(22px)의 가운데에 놓는다. 시안의 margin-top 3px과 같다. */}
+      <span className="flex h-5.5 items-center">
+        <Icon icon={icon} className={ink} />
+      </span>
       <div className="grid min-w-0 gap-1">
         {title && <p className={cn("text-body-strong", ink)}>{title}</p>}
         {children && <div>{children}</div>}
-        {actions && <div className="mt-1.5 flex flex-wrap gap-2">{actions}</div>}
+        {actions && <div className="mt-2 flex flex-wrap gap-2">{actions}</div>}
         {meta && <p className="text-caption text-muted">{meta}</p>}
       </div>
     </div>

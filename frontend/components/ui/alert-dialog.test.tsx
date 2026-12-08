@@ -33,6 +33,19 @@ test("alertdialog로 열리고 제목으로 포커스가 간다", async () => {
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "입력한 품목 3개가 사라집니다" }));
 });
 
+test("면과 층, 모션은 dialog와 같다", async () => {
+  const user = userEvent.setup();
+  render(<DiscardDialog onDiscard={() => {}} />);
+  await user.click(trigger());
+  const classes = screen.getByRole("alertdialog").className.split(/\s+/);
+  expect(classes).toEqual(expect.arrayContaining([
+    "z-dialog", "max-w-dialog", "rounded-lg", "border-panel", "bg-surface-1", "shadow-overlay", "motion-dialog",
+  ]));
+  expect(classes).not.toContain("bg-surface-3");
+  expect(document.querySelector("[data-slot='alert-dialog-overlay']")!.className.split(/\s+/)).toEqual(expect.arrayContaining(["z-dialog", "bg-scrim", "motion-scrim"]));
+  expect(document.querySelector("[data-slot='alert-dialog-title']")!.className.split(/\s+/)).toContain("text-panel-title");
+});
+
 test("바깥을 눌러도 닫히지 않는다", async () => {
   const user = userEvent.setup();
   render(<DiscardDialog onDiscard={() => {}} />);
@@ -59,7 +72,7 @@ test("입력 버리기는 danger 버튼이고 누르면 동작을 실행한 뒤 
   await user.click(trigger());
   const action = screen.getByRole("button", { name: "입력 버리고 전환" });
   expect(action.className.split(/\s+/)).toContain("bg-danger-solid");
-  expect(screen.getByRole("button", { name: "계속 편집" }).className.split(/\s+/)).toContain("bg-surface-2");
+  expect(screen.getByRole("button", { name: "계속 편집" }).className.split(/\s+/)).toContain("bg-surface-3");
   await user.click(action);
   expect(onDiscard).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alertdialog")).toBeNull();

@@ -60,7 +60,10 @@ test("토글은 입력 오른쪽에 붙은 ghost 아이콘 버튼이고 폼을 �
   // 입력과 같은 높이·폭 규칙: 36px, 터치와 좁은 화면에서 44px.
   expect(toggle.className.split(/\s+/)).toEqual(expect.arrayContaining([
     "bg-transparent", "border-transparent", "w-9", "min-h-9", "pointer-coarse:w-11", "max-md:w-11",
+    "rounded-btn", "no-underline", "hover:bg-surface-2", "active:bg-surface-3",
   ]));
+  // 입력은 Input과 같은 모양(8px 모서리, 12px 안쪽 여백)이다.
+  expect(input.className.split(/\s+/)).toEqual(expect.arrayContaining(["rounded-sm", "px-3", "border-control", "aria-invalid:border-invalid"]));
   expect(toggle.getAttribute("type")).toBe("button");
 
   await user.click(toggle);
