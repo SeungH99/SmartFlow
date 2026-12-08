@@ -32,10 +32,10 @@ export function PendingOrderAlert({
   notSent: boolean;
   onRecheck: () => void;
   alertRef?: Ref<HTMLDivElement>;
-  // A first sentence before the lock sentence. SB-09-2 number 5 writes it for the ship:
+  // 잠금 문장 앞에 오는 첫 문장. SB-09-2 5번이 출고용으로 적었다:
   // 「서버 응답이 끊겨 출고가 기록됐는지 모릅니다.」
   lead?: string;
-  // And one after it (the same sheet: 「새로고침해도 이 알림은 남습니다.」), shown while the check is still open.
+  // 그 뒤에 오는 문장(같은 시안: 「새로고침해도 이 알림은 남습니다.」). 확인이 아직 열려 있는 동안만 보인다.
   trail?: string;
 }) {
   return (

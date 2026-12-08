@@ -402,6 +402,16 @@ describe("the latest read of the order", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  test("a 403 of another code than CSRF_FAILED on the read is the same forbidden state; CSRF_FAILED is not", async () => {
+    const user = userEvent.setup();
+    render(tree());
+    await loaded();
+    readQueue.push(async () => problem(403, "PERMISSION_DENIED"));
+    await user.click(screen.getByRole("button", { name: "전체 출고" }));
+    await screen.findByRole("heading", { level: 1, name: "이 작업을 할 권한이 없습니다" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   test("the right to ship is gone (403 on the read): the forbidden state with the way back to the list", async () => {
     const user = userEvent.setup();
     render(tree());
@@ -545,7 +555,7 @@ describe("the write", () => {
     await waitFor(() => expect(titleOf().textContent).toBe("주문 SO-2026-001284 출고 완료"));
   });
 
-  test("409 INSUFFICIENT_STOCK: the same table of shortages (SKU, requested, sellable, short by with U+2212) in a danger alert; the order stays confirmed", async () => {
+  test("409 INSUFFICIENT_STOCK: a table of shortages (SKU, requested, short by with U+2212; the server's number is not called 판매 가능) in a danger alert; the order stays confirmed", async () => {
     const user = userEvent.setup();
     render(tree());
     await loaded();
@@ -568,10 +578,13 @@ describe("the write", () => {
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.textContent).toContain("재고가 부족해 출고하지 못했습니다 (2개 품목)");
     expect(alert.textContent).toContain("주문은 확정 상태로 남아 있습니다.");
-    const rows = within(within(alert).getByRole("region", { name: "부족한 품목" })).getAllByRole("row").slice(1);
+    const table = within(alert).getByRole("region", { name: "부족한 품목" });
+    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["SKU", "요청", "부족"]);
+    expect(alert.textContent).not.toContain("판매 가능");
+    const rows = within(table).getAllByRole("row").slice(1);
     expect(rows.map((row) => Array.from(row.querySelectorAll("td")).map((cell) => cell.textContent))).toEqual([
-      ["TWL-4001", "360", "300", "−60"],
-      ["TWL-4003", "125", "100", "−25"],
+      ["TWL-4001", "360", "−60"],
+      ["TWL-4003", "125", "−25"],
     ]);
     // No editor here: the SKU is text, not a link to a line.
     expect(within(alert).queryByRole("link")).toBeNull();
@@ -591,6 +604,9 @@ describe("the write", () => {
     const alert = await shown("key-conflict-alert");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(alert.textContent).toContain("먼저 보낸 출고 요청과 내용이 다릅니다");
+    // The closing verb is the action's own: a ship is not "saved".
+    expect(alert.textContent).toContain("바꾼 내용은 다시 기록하세요.");
+    expect(alert.textContent).not.toContain("다시 저장하세요");
     expect(within(alert).getByRole("link", { name: "원래 요청 결과 보기" }).getAttribute("href")).toBe("/o/org-1/orders/o-1");
     expect(document.activeElement).toBe(alert);
   });
@@ -697,6 +713,92 @@ describe("the write", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(titleOf()));
   });
+
+  test("409 ORDER_STATE_CONFLICT: the dialog closes before the read of the order is back (it does not hold the focus while it waits), then the alert takes the focus", async () => {
+    const user = userEvent.setup();
+    render(tree());
+    await loaded();
+    let release!: () => void;
+    api.apiWrite.mockImplementation(async () => {
+      current = shippedBody({ version: 6 });
+      readQueue.push(() => new Promise<ApiResult>((resolve) => (release = () => resolve(ok(current)))));
+      return problem(409, "ORDER_STATE_CONFLICT", {
+        stateConflict: { expectedStatus: "CONFIRMED", currentStatus: "SHIPPED", providedVersion: 5, currentVersion: 6 },
+      });
+    });
+    await readyDialog(user);
+    await user.click(recordButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    await waitFor(() => expect(release).toBeTypeOf("function"));
+    // The read is still held: the dialog is already gone and no alert is drawn yet.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(slot("state-conflict-alert")).toBeNull();
+    await act(async () => release());
+    const alert = await shown("state-conflict-alert");
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+    expect(alert.textContent).toContain("이미 출고된 주문입니다.");
+  });
+
+  test("another 409 code: the general danger alert takes the focus when the dialog has closed", async () => {
+    const user = userEvent.setup();
+    render(tree());
+    await loaded();
+    api.apiWrite.mockResolvedValue(problem(409, "SOMETHING_NEW", { detail: "서버가 보낸 설명입니다." }));
+    await readyDialog(user);
+    await user.click(recordButton());
+    const alert = await shown("rejected-alert");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(alert.textContent).toContain("서버가 보낸 설명입니다.");
+    expect(document.activeElement).toBe(alert);
+  });
+
+  test("a result that comes while the dialog is already closed (after [다시 제출]) moves the focus to its alert too", async () => {
+    const user = userEvent.setup();
+    render(tree());
+    await loaded();
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED"));
+    await readyDialog(user);
+    await user.click(recordButton());
+    const csrf = (await screen.findByText("요청을 확인하지 못했습니다")).closest("[role=alert]") as HTMLElement;
+    api.apiWrite.mockResolvedValueOnce(problem(409, "SOMETHING_NEW", { detail: "서버가 보낸 설명입니다." }));
+    await user.click(within(csrf).getByRole("button", { name: "다시 제출" }));
+    const alert = await shown("rejected-alert");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+  });
+
+  test("the lock of another tab: the dialog stays open and sends nothing; when the lock frees the dialog reads the order again before the button turns on, and the new press sends that version", async () => {
+    const user = userEvent.setup();
+    render(tree());
+    await loaded();
+    await readyDialog(user);
+    const lockKey = `sf:lock:${[userId, orgId, "ship", "o-1"].map(encodeURIComponent).join(":")}`;
+    // The other tab's fallback lock (a browser without navigator.locks).
+    localStorage.setItem(lockKey, JSON.stringify({ owner: "other-tab", expiresAt: Date.now() + 60_000 }));
+    await user.click(recordButton());
+    await waitFor(() => expect(recordButton().disabled).toBe(true));
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "주문 전체 출고" })).toBeTruthy();
+    const readsBefore = orderReads();
+    // The other tab let go, and the order moved on meanwhile.
+    let release!: () => void;
+    readQueue.push(() => new Promise<ApiResult>((resolve) => (release = () => resolve(ok(current)))));
+    current = orderBody({ version: 9 });
+    localStorage.removeItem(lockKey);
+    await waitFor(() => expect(orderReads()).toBe(readsBefore + 1), { timeout: 4000 });
+    // The read is in the air: the button is still off, and it shows the reading state.
+    expect(recordButton().disabled).toBe(true);
+    expect(within(screen.getByRole("dialog")).getByRole("status").textContent).toContain("최신 주문을 확인하는 중입니다");
+    await act(async () => release());
+    await waitFor(() => expect(recordButton().disabled).toBe(false));
+    api.apiWrite.mockImplementation(async () => {
+      current = shippedBody({ version: 10 });
+      return ok(current);
+    });
+    await user.click(recordButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({ version: 9 });
+  });
 });
 
 describe("a lost answer", () => {
@@ -722,6 +824,29 @@ describe("a lost answer", () => {
     await user.click(shipButton());
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
+  });
+
+  test("the sentence about the reload is only there when the browser kept the request (storage failed: no such promise)", async () => {
+    const user = userEvent.setup();
+    const original = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (String(key).startsWith("sf:pending:")) throw new Error("quota");
+      return original.call(this, key, value);
+    });
+    render(tree());
+    await loaded();
+    api.apiWrite.mockResolvedValue(problem(500, "INTERNAL_ERROR", { requestId: "req_7f3a9c21-0b4e" }));
+    await readyDialog(user);
+    await user.click(recordButton());
+    const pending = await shown("pending-order-alert");
+    expect(pending.textContent).toContain("서버 응답이 끊겨 출고가 기록됐는지 모릅니다.");
+    expect(pending.textContent).toContain("[결과 확인]으로 한 번 확인할 수 있습니다.");
+    expect(pending.textContent).not.toContain("새로고침해도 이 알림은 남습니다");
+    spy.mockRestore();
+    // The request is held in the page's memory only; settle it so the next test starts clean (the store outlives a test).
+    current = shippedBody();
+    await user.click(within(pending).getByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(slot("ship-success-alert")).not.toBeNull());
   });
 
   test("[결과 확인] reads the order first: SHIPPED is the success, nothing is sent again", async () => {

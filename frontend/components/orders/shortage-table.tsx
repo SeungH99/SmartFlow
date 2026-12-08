@@ -69,16 +69,25 @@ export function ShortageAlert({
   );
 }
 
-// The table of the shortage alert: SKU, requested, sellable now, short by (U+2212). With `onGoToSku` the SKU is a link to the line it is on
-// (the editor of a draft); without it the SKU is plain text (the ship dialog has no editor).
-export function ShortageTable({ shortages, onGoToSku }: { shortages: readonly Shortage[]; onGoToSku?: (sku: string) => void }) {
+// 재고 부족 알림의 표: SKU, 요청, 지금 판매 가능, 부족(U+2212). `onGoToSku`가 있으면 SKU가 그 품목 행으로 가는 링크다(초안의 편집기).
+// 없으면 SKU는 글자다(출고 대화상자에는 편집기가 없다). `showAvailable`이 false면 판매 가능 열을 그리지 않는다: 출고에서 서버가 준
+// 수는 판매 가능이라고 이름 붙일 수 없다.
+export function ShortageTable({
+  shortages,
+  onGoToSku,
+  showAvailable = true,
+}: {
+  shortages: readonly Shortage[];
+  onGoToSku?: (sku: string) => void;
+  showAvailable?: boolean;
+}) {
   return (
     <Table label="부족한 품목" className="mt-3 border-0 bg-transparent">
       <TableHeader>
         <TableRow className="hover:bg-transparent">
           <TableHead className="bg-transparent">SKU</TableHead>
           <TableHead className="num bg-transparent">요청</TableHead>
-          <TableHead className="num bg-transparent">판매 가능</TableHead>
+          {showAvailable && <TableHead className="num bg-transparent">판매 가능</TableHead>}
           <TableHead className="num bg-transparent">부족</TableHead>
         </TableRow>
       </TableHeader>
@@ -104,9 +113,11 @@ export function ShortageTable({ shortages, onGoToSku }: { shortages: readonly Sh
             <TableCell className="num">
               <Quantity value={shortage.requestedQuantity} tone="muted" />
             </TableCell>
-            <TableCell className="num">
-              <Quantity value={shortage.available} tone="strong" />
-            </TableCell>
+            {showAvailable && (
+              <TableCell className="num">
+                <Quantity value={shortage.available} tone="strong" />
+              </TableCell>
+            )}
             <TableCell className="num">
               <Quantity value={shortage.available - shortage.requestedQuantity} delta tone="default" className="text-danger-text" />
             </TableCell>
@@ -117,8 +128,9 @@ export function ShortageTable({ shortages, onGoToSku }: { shortages: readonly Sh
   );
 }
 
-// 409 INSUFFICIENT_STOCK on [전체 출고 기록]: the same table in a danger alert (the brief: 「일관된 UI」). The current backend takes the
-// shipped quantity from the reservation, so it does not answer this; the page is ready for it. The order stays confirmed.
+// [전체 출고 기록]의 409 INSUFFICIENT_STOCK: danger 알림에 같은 표를 그린다(요구: 「일관된 UI」). 지금 백엔드는 출고 수량을 예약에서
+// 가져오므로 이 응답을 내지 않는다. 페이지가 이 응답을 받을 준비만 해 둔다. 주문은 확정으로 남는다. 서버가 준 수를 「판매 가능」이라
+// 부르지 않으므로 요청과 부족만 그린다.
 export function ShipShortageAlert({ shortages, requestId, code, status, alertRef }: {
   shortages: readonly Shortage[];
   requestId?: string;
@@ -135,7 +147,7 @@ export function ShipShortageAlert({ shortages, requestId, code, status, alertRef
       meta={<RequestMeta requestId={requestId} code={code} status={status} />}
     >
       <p>주문은 확정 상태로 남아 있습니다.</p>
-      {shortages.length > 0 && <ShortageTable shortages={shortages} />}
+      {shortages.length > 0 && <ShortageTable shortages={shortages} showAvailable={false} />}
     </InlineAlert>
   );
 }
