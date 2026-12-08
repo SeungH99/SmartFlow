@@ -1,0 +1,362 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
+import { PageHead } from "@/components/app-shell/page-head";
+import { useShell } from "@/components/app-shell/shell-context";
+import { BusyRegion } from "@/components/data/busy-region";
+import { FilterBar } from "@/components/data/filter-bar";
+import { ListEmpty, ListError, ListLoading, ListNoResults } from "@/components/data/list-states";
+import { Pagination } from "@/components/data/pagination";
+import { KoreaTime } from "@/components/data/time";
+import { Icon } from "@/components/icon";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
+import { apiFetch, type Problem } from "@/lib/api";
+import { parseOrderPage, type OrderSummary, type Page } from "@/lib/erp";
+import { formatCount, lastPage } from "@/lib/format";
+import { readFailureCause, type ReadFailureKind } from "@/lib/inventory";
+import {
+  initialListState,
+  isInitialList,
+  orderListSchema,
+  replaceListUrl,
+  toApiQuery,
+  withFilterChange,
+  type ListState,
+} from "@/lib/list-query";
+import {
+  canCreateOrder,
+  orderNewHref,
+  ordersListPath,
+  ordersTotalPath,
+  saveOrderReturn,
+  statusFilterLabel,
+  takeOrderReturn,
+} from "@/lib/orders";
+import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { OrdersTable } from "./orders-table";
+
+// ERP-S05 주문 목록 (화면정의서 ERP-S05, SB-ERP-S05-*). The batch ship column and bar are ERP-S05 of T6 and are not here;
+// OrdersTable has a slot for the selection column.
+//
+// The page (server) reads the first list with the person's cookie and hands it over as `initial` (D20). If that read failed the
+// screen starts in the list error state with the organization and the filter kept, and reads again only when the person
+// presses [다시 시도] (or changes the list). The address is the source of truth for the list (G12): status, q, page.
+// Reading rules (G16): a request the person starts (filter, search, page, retry) puts aria-busy on the list for its whole
+// time and shows the skeleton after 300ms.
+// Search is sent by Enter or by [검색] (Decisions 138, as in ERP-S03), not after a pause as the sheet says (open question).
+
+export type OrdersInitialRead = {
+  // When the server read it (epoch ms).
+  at: number;
+  page: Page<OrderSummary> | null;
+  failure: { kind: ReadFailureKind; problem?: Problem } | null;
+};
+
+type Props = {
+  initialState: ListState;
+  initial: OrdersInitialRead;
+};
+
+const statusOptions = [
+  { value: "ALL", label: "전체" },
+  { value: "DRAFT", label: "초안" },
+  { value: "CONFIRMED", label: "확정" },
+  { value: "SHIPPED", label: "출고 완료" },
+] as const;
+
+// The skeleton has the columns of the table on screen: five from 768px, three below (SB S05 390).
+const wideColumns = [
+  { header: "주문 번호", width: 112 },
+  { header: "상태", width: 64 },
+  { header: "품목", width: 200 },
+  { header: "총 수량", width: 40, align: "right" as const },
+  { header: "최종 변경", width: 88 },
+];
+const narrowColumns = [
+  { header: "주문 · 품목", width: 112, subWidth: 144 },
+  { header: "상태 · 최종 변경", width: 64, subWidth: 80 },
+  { header: <span className="sr-only">상세</span>, width: 16 },
+];
+
+const narrowQuery = "(max-width: 767.98px)";
+
+function subscribeNarrow(notify: () => void) {
+  if (typeof window.matchMedia !== "function") return () => {};
+  const media = window.matchMedia(narrowQuery);
+  media.addEventListener("change", notify);
+  return () => media.removeEventListener("change", notify);
+}
+
+// Read when the skeleton is drawn (after a request the person started), never during the server render.
+function useNarrow(): boolean {
+  return useSyncExternalStore(
+    subscribeNarrow,
+    () => typeof window.matchMedia === "function" && window.matchMedia(narrowQuery).matches,
+    () => false,
+  );
+}
+
+// What the list is narrowed by, for the error text (「현재 필터(확정)」) and the no-results text (「상태: 출고 완료」).
+function filterName(list: ListState): string {
+  const parts = [statusFilterLabel(list.filters.status) ?? "전체"];
+  if (list.search) parts.push(`주문 검색: ${list.search}`);
+  return parts.join(" · ");
+}
+
+function describeFilter(list: ListState): string {
+  const parts: string[] = [];
+  if (list.search) parts.push(`주문 검색: ${list.search}`);
+  const label = statusFilterLabel(list.filters.status);
+  if (label) parts.push(`상태: ${label}`);
+  return parts.join(" · ");
+}
+
+// 초기화 뒤 포커스는 필터 그룹의 눌린 버튼이다(Decisions 51). The [필터 초기화] button is gone by then, so the focus is put there.
+function focusPressedSegment() {
+  document.querySelector<HTMLElement>("[data-slot='toggle-group-item'][data-state='on']")?.focus();
+}
+
+export function OrdersScreen({ initialState, initial }: Props) {
+  const { organization, userId } = useShell();
+  const orgId = organization.id;
+  const role = organization.role;
+  const schema = useMemo(() => orderListSchema(role), [role]);
+  const scope = useQueryScope();
+  const toast = useToast();
+  const listColumns = useNarrow() ? narrowColumns : wideColumns;
+
+  // ---- the list ------------------------------------------------------------------------------------------------
+  const [list, setList] = useState<ListState>(initialState);
+  const apiQuery = toApiQuery(schema, list);
+  const serverQuery = useRef(toApiQuery(schema, initialState));
+  // The server's read failed: stay in the error state until the person retries or changes the list.
+  const [held, setHeld] = useState(initial.failure !== null);
+  const holding = held && apiQuery === serverQuery.current;
+  const [armed, setArmed] = useState(false);
+  // False until the person changes the list or retries: the rows the server sent are not read again on mount.
+  const touched = useRef(false);
+
+  const query = useQuery({
+    queryKey: queryKey(scope, "orders", apiQuery),
+    queryFn: async ({ signal }) => unwrapRead(await apiFetch(ordersListPath(orgId, role, list), { signal }), parseOrderPage),
+    enabled: !holding,
+    initialData: apiQuery === serverQuery.current && initial.page ? initial.page : undefined,
+    initialDataUpdatedAt: initial.at,
+    // The rows the server already sent are not read again on mount (a second request nobody asked for). Once the person
+    // works with the list, a cached list they open again is read again.
+    refetchOnMount: () => touched.current,
+    placeholderData: keepPreviousData,
+  });
+  const data = query.data;
+  const busy = armed && query.isFetching;
+
+  useEffect(() => {
+    if (armed && !query.isFetching) setArmed(false);
+  }, [armed, query.isFetching]);
+
+  const failure = useMemo<ReadError | null>(() => {
+    if (holding && initial.failure) return new ReadError(initial.failure.kind, initial.failure.problem);
+    if (query.isError && !data && query.error instanceof ReadError) return query.error;
+    if (query.isError && !data) return new ReadError("unavailable");
+    return null;
+  }, [holding, initial.failure, query.isError, query.error, data]);
+  const failedAt = holding ? initial.at : query.errorUpdatedAt;
+
+  // The unfiltered count, for 「N건 중 0건」 in the filter-found-nothing state only.
+  const atFirstFilter = isInitialList(schema, list);
+  const noRows = data !== undefined && data.count === 0;
+  const total = useQuery({
+    queryKey: queryKey(scope, "orders-total"),
+    queryFn: async ({ signal }) => unwrapRead(await apiFetch(ordersTotalPath(orgId), { signal }), parseOrderPage),
+    enabled: !atFirstFilter && noRows,
+  });
+
+  // A page past the last one (rows left meanwhile, a typed address) shows the last page.
+  useEffect(() => {
+    if (!data || data.count === 0) return;
+    const last = lastPage(data.count, schema.pageSize);
+    if (list.page > last) commit({ ...list, page: last }, { user: false });
+  }, [data, list.page]);
+
+  // ---- changing the list ---------------------------------------------------------------------------------------
+  const [resetNotice, setResetNotice] = useState(false);
+
+  function commit(next: ListState, options: { user: boolean } = { user: true }) {
+    setList(next);
+    replaceListUrl(window, schema, next);
+    if (options.user) {
+      touched.current = true;
+      setArmed(true);
+    }
+  }
+
+  const [retryFocus, setRetryFocus] = useState(false);
+
+  function retry() {
+    touched.current = true;
+    setHeld(false);
+    setArmed(true);
+    setRetryFocus(true);
+    void query.refetch();
+  }
+
+  // A retry that worked moves the focus to the title of the list (Decisions 52).
+  useEffect(() => {
+    if (retryFocus && query.isSuccess && !query.isFetching) {
+      document.getElementById("page-title")?.focus();
+      setRetryFocus(false);
+    }
+  }, [retryFocus, query.isSuccess, query.isFetching]);
+
+  function resetFilters() {
+    commit(initialListState(schema));
+    setResetNotice(true);
+    requestAnimationFrame(focusPressedSegment);
+  }
+
+  // 「필터 초기화」 tells the count it ended up with (SB-09-5 number 4) once the list is read.
+  useEffect(() => {
+    if (resetNotice && data && !busy && !query.isFetching) {
+      toast(`필터를 초기화했습니다. ${formatCount(data.count)}건`);
+      setResetNotice(false);
+      // The first press of the frame may have come before the list state was applied; the focus is not left on the page body.
+      if (document.activeElement === document.body) focusPressedSegment();
+    }
+  }, [resetNotice, data, busy, query.isFetching, toast]);
+
+  // ---- the way back from a detail ------------------------------------------------------------------------------
+  // The row link wrote the order number when the person opened it. The filter, the search and the page came back with the
+  // address, so the row is there when it is still on that page, and its link takes the focus. A note is for one arrival.
+  // This effect runs after the page title's (children first), so the link wins over the title.
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (arrived.current) return;
+    arrived.current = true;
+    let orderNo: string | null = null;
+    try {
+      orderNo = takeOrderReturn(window.sessionStorage, { userId, orgId, now: Date.now() });
+    } catch {
+      return;
+    }
+    if (orderNo) document.querySelector<HTMLElement>(`[data-order-link="${CSS.escape(orderNo)}"]`)?.focus();
+  }, []);
+
+  function rememberOrder(order: OrderSummary) {
+    try {
+      saveOrderReturn(window.sessionStorage, { userId, orgId, orderNo: order.orderNo, savedAt: Date.now() });
+    } catch {
+      // The way back then opens with the title focused, as on any other arrival.
+    }
+  }
+
+  // ---- drawing -------------------------------------------------------------------------------------------------
+  const statusLabel = statusFilterLabel(list.filters.status);
+  const status = busy ? (
+    "주문 목록을 불러오는 중입니다"
+  ) : data && !failure ? (
+    // The sheets: 「0건」 when the list is at its first filter and empty (also for WAREHOUSE on 확정), 「출고 완료 0건」 for a filter that found nothing.
+    <ListStatus label={data.count === 0 && atFirstFilter ? undefined : statusLabel} count={data.count} at={query.dataUpdatedAt} />
+  ) : undefined;
+
+  return (
+    <div className="flex min-w-0 flex-col gap-6 max-md:gap-4">
+      <PageHead
+        title="주문"
+        actions={
+          canCreateOrder(role) ? (
+            <Button asChild variant="primary">
+              <a href={orderNewHref(orgId)}>
+                <Icon icon={Plus} className="max-md:hidden" />
+                주문 초안 작성
+              </a>
+            </Button>
+          ) : undefined
+        }
+      />
+
+      <FilterBar
+        search={{
+          label: "주문 검색",
+          placeholder: "주문 번호 또는 SKU",
+          value: list.search,
+          onSubmit: (search) => commit(withFilterChange(list, { search })),
+        }}
+        segment={{
+          label: "주문 상태",
+          options: statusOptions,
+          value: list.filters.status ?? "ALL",
+          onChange: (next) => commit(withFilterChange(list, { filters: { status: next } })),
+        }}
+        status={status}
+      />
+
+      <div data-slot="order-list" className="min-w-0">
+        {failure ? (
+          <ListError
+            title="주문 목록을 불러오지 못했습니다"
+            description={`${readFailureCause(failure.kind)} 조직과 현재 필터(${filterName(list)})는 그대로입니다.`}
+            error={failure}
+            occurredAt={failedAt || undefined}
+            onRetry={retry}
+            retrying={query.isFetching}
+          />
+        ) : data && data.count === 0 ? (
+          atFirstFilter ? (
+            <ListEmpty
+              title="아직 주문이 없습니다"
+              description={
+                canCreateOrder(role)
+                  ? "첫 주문은 [주문 초안 작성]으로 만듭니다. 만든 주문은 여기에 표시됩니다."
+                  : "영업 담당이 주문을 확정하면 출고할 주문이 여기에 표시됩니다."
+              }
+            />
+          ) : (
+            <ListNoResults
+              title="조건에 맞는 주문이 없습니다"
+              summary={total.data ? `${describeFilter(list)} · ${formatCount(total.data.count)}건 중 0건` : describeFilter(list)}
+              onReset={resetFilters}
+            />
+          )
+        ) : (
+          // The pager is inside the region: the skeleton replaces table and pager together (the sheet draws a footer skeleton).
+          <BusyRegion
+            busy={busy || (!data && query.isFetching)}
+            fallback={<ListLoading tableLabel="주문 목록" columns={listColumns} label={false} />}
+          >
+            {data ? (
+              <>
+                <OrdersTable rows={data.results} orgId={orgId} onOpenOrder={rememberOrder} />
+                <Pagination
+                  page={list.page}
+                  count={data.count}
+                  pageSize={schema.pageSize}
+                  unit="건"
+                  onPageChange={(page) => commit({ ...list, page })}
+                />
+              </>
+            ) : (
+              <ListLoading tableLabel="주문 목록" columns={listColumns} label={false} />
+            )}
+          </BusyRegion>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// 「확정 3건 · 12-03 14:31 기준」, 「128건 · ...」. With no rows the line is the count alone (「0건」, 「출고 완료 0건」).
+function ListStatus({ label, count, at }: { label: string | undefined; count: number; at: number }) {
+  const lead = `${label ? `${label} ` : ""}${formatCount(count)}건`;
+  // One inline box: the status line is a flex container, which would trim the spaces around loose text.
+  if (count === 0) return <span>{lead}</span>;
+  return (
+    <span>
+      {`${lead} · `}
+      <KoreaTime value={at} style="list" />
+      {" 기준"}
+    </span>
+  );
+}

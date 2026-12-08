@@ -1,0 +1,459 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+const api = vi.hoisted(() => ({ apiFetch: vi.fn(), apiWrite: vi.fn() }));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
+
+import { ShellContext } from "@/components/app-shell/shell-context";
+import { ToastProvider } from "@/components/ui/toast";
+import type { ApiResult } from "@/lib/api";
+import type { Role } from "@/lib/auth";
+import type { OrderStatus, OrderSummary, Page } from "@/lib/erp";
+import { orderListSchema, parseListQuery } from "@/lib/list-query";
+import { orderReturnKey, saveOrderReturn } from "@/lib/orders";
+import { QueryProvider } from "@/lib/query";
+import { OrdersTable } from "./orders-table";
+import { OrdersScreen, type OrdersInitialRead } from "./orders-screen";
+
+const orgId = "org-1";
+const userId = "user-1";
+
+// ---- fixtures ---------------------------------------------------------------------------------------------------
+function order(n: number, status: OrderStatus, lineCount: number, firstProductName: string | null, totalQuantity: number): OrderSummary {
+  return {
+    id: `o-${n}`,
+    orderNo: `SO-2026-00${1280 + n}`,
+    status,
+    updatedAt: "2026-12-03T05:31:00Z",
+    lineCount,
+    firstProductName,
+    totalQuantity,
+  };
+}
+
+const rows = [
+  order(6, "DRAFT", 4, "극세사 수건 40×80 그레이", 582),
+  order(5, "SHIPPED", 1, "라탄 수납 바구니 중형", 24),
+  order(1, "CONFIRMED", 2, "무광 접시 26cm 화이트", 1234),
+];
+const pageOf = (results: OrderSummary[], count = results.length): Page<OrderSummary> => ({ count, next: null, previous: null, results });
+const rawOrder = (row: OrderSummary) => ({
+  id: row.id,
+  order_no: row.orderNo,
+  status: row.status,
+  updated_at: row.updatedAt,
+  line_count: row.lineCount,
+  first_product_name: row.firstProductName,
+  total_quantity: row.totalQuantity,
+});
+const rawPage = (page: Page<OrderSummary>) => ({ ...page, results: page.results.map(rawOrder) });
+
+const ok = (data: unknown): ApiResult => ({ kind: "success", status: 200, data }) as ApiResult;
+const problem = (status: number, code: string): ApiResult => ({ kind: "problem", problem: { status, code, requestId: "req-1" } }) as ApiResult;
+const lost: ApiResult = { kind: "unavailable" };
+
+const at = Date.UTC(2026, 11, 3, 5, 31, 0);
+const initialOk = (page = pageOf(rows)): OrdersInitialRead => ({ at, page, failure: null });
+const initialFailed: OrdersInitialRead = { at, page: null, failure: { kind: "unavailable" } };
+
+// ---- harness ----------------------------------------------------------------------------------------------------
+let routes: { orders?: (path: string) => ApiResult | Promise<ApiResult> } = {};
+
+function listPaths() {
+  return api.apiFetch.mock.calls.map(([path]) => String(path)).filter((path) => path.includes("/orders/"));
+}
+
+function screenFor({ role = "ADMIN", initial = initialOk(), search = "" }: { role?: Role; initial?: OrdersInitialRead; search?: string } = {}) {
+  window.history.replaceState(null, "", `/o/${orgId}/orders${search}`);
+  const initialState = parseListQuery(orderListSchema(role), Object.fromEntries(new URLSearchParams(search)));
+  const shell = { organization: { id: orgId, name: "한빛리빙(가상)", role }, canSwitch: false, userId, displayName: "박도윤" };
+  const tree: ReactNode = (
+    <ShellContext.Provider value={shell}>
+      <QueryProvider userId={userId} orgId={orgId}>
+        <ToastProvider>
+          <OrdersScreen initialState={initialState} initial={initial} />
+        </ToastProvider>
+      </QueryProvider>
+    </ShellContext.Provider>
+  );
+  return render(tree);
+}
+
+beforeEach(() => {
+  routes = {};
+  localStorage.clear();
+  sessionStorage.clear();
+  api.apiFetch.mockReset();
+  api.apiWrite.mockReset();
+  api.apiFetch.mockImplementation(async (path: string) => {
+    if (path.includes("/orders/")) return routes.orders ? routes.orders(path) : ok(rawPage(pageOf(rows)));
+    return problem(404, "NOT_FOUND");
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const rowOf = (orderNo: string) => document.querySelector<HTMLElement>(`tr[data-order-no="${orderNo}"]`)!;
+const linkOf = (orderNo: string) => document.querySelector<HTMLAnchorElement>(`[data-order-link="${orderNo}"]`)!;
+const status = () => screen.getAllByRole("status").find((node) => node.getAttribute("aria-live") === "polite" && node.className.includes("ml-auto"))!;
+const region = () => document.querySelector<HTMLElement>("[data-slot='busy-region']")!;
+
+// ---- list -------------------------------------------------------------------------------------------------------
+describe("list", () => {
+  test("the rows the server sent are the first data: nothing is read on mount", async () => {
+    screenFor();
+    expect(screen.getByRole("link", { name: "SO-2026-001286" })).toBeTruthy();
+    await act(async () => {});
+    expect(listPaths()).toEqual([]);
+  });
+
+  test("a row: order number link to the detail, status badge, item summary, total quantity, last change in Korea time", () => {
+    screenFor();
+    const row = rowOf("SO-2026-001286");
+    const link = within(row).getByRole("link", { name: "SO-2026-001286" });
+    expect(link.getAttribute("href")).toBe("/o/org-1/orders/o-6");
+    expect(within(row).getByText("초안")).toBeTruthy();
+    // The summary, the quantity and the time are drawn twice (wide and 390px columns); CSS shows one.
+    expect(within(row).getAllByText("극세사 수건 40×80 그레이 외 3")).toHaveLength(2);
+    expect(within(row).getByText("582").className).toContain("num");
+    expect(within(row).getAllByText("12-03 14:31")).toHaveLength(2);
+    expect(within(row).getByText("· 582개")).toBeTruthy();
+    // The wide cell keeps the whole text for a long name.
+    expect(within(row).getAllByTitle("극세사 수건 40×80 그레이 외 3").length).toBeGreaterThan(0);
+  });
+
+  test("item summary: one line is the name alone, more lines add 「외 n」 for the others", () => {
+    screenFor();
+    expect(within(rowOf("SO-2026-001285")).getAllByText("라탄 수납 바구니 중형")).toHaveLength(2);
+    expect(within(rowOf("SO-2026-001285")).queryByText(/외 /)).toBeNull();
+    expect(within(rowOf("SO-2026-001281")).getAllByText("무광 접시 26cm 화이트 외 1")).toHaveLength(2);
+  });
+
+  test("a total quantity is written with thousands separators", () => {
+    screenFor();
+    expect(within(rowOf("SO-2026-001281")).getByText("1,234")).toBeTruthy();
+  });
+
+  test("the status line says the count and the time of the list", () => {
+    screenFor({ initial: initialOk(pageOf(rows, 128)) });
+    expect(status().textContent).toBe("128건 · 12-03 14:31 기준");
+  });
+
+  test("the status line leads with the status of the filter", () => {
+    screenFor({ initial: initialOk(pageOf([rows[2]], 3)), search: "?status=CONFIRMED" });
+    expect(status().textContent).toBe("확정 3건 · 12-03 14:31 기준");
+  });
+
+  test("the pager counts orders and keeps the filter in the address", async () => {
+    routes.orders = () => ok(rawPage(pageOf(rows, 128)));
+    screenFor({ initial: initialOk(pageOf(rows, 128)), search: "?status=DRAFT" });
+    expect(screen.getByText("1–50 / 128건")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /다음/ }));
+    expect(window.location.search).toContain("page=2");
+    expect(window.location.search).toContain("status=DRAFT");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("status=DRAFT");
+    expect(listPaths()[0]).toContain("page=2");
+  });
+
+  test("a column for a selection can be put in front by the screen, and a row has none by default", () => {
+    const view = render(<OrdersTable rows={rows} orgId={orgId} />);
+    expect(document.querySelectorAll("thead th")).toHaveLength(6);
+    expect(document.querySelectorAll("tbody tr:first-child td")).toHaveLength(6);
+    view.unmount();
+    render(
+      <OrdersTable
+        rows={rows}
+        orgId={orgId}
+        selectionHead={<span>선택 머리</span>}
+        selectionCell={(row) => <span>선택 {row.orderNo}</span>}
+      />,
+    );
+    expect(document.querySelectorAll("thead th")).toHaveLength(7);
+    expect(screen.getByText("선택 SO-2026-001286")).toBeTruthy();
+  });
+});
+
+describe("filters write the address and the request", () => {
+  test("the status changes the URL and reads the list with it", async () => {
+    screenFor();
+    await userEvent.click(screen.getByRole("radio", { name: "확정" }));
+    expect(window.location.search).toBe("?status=CONFIRMED");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("status=CONFIRMED");
+    expect(listPaths()[0]).toContain("page=1");
+  });
+
+  test("전체 is no status in the request and none in the address for ADMIN", async () => {
+    screenFor({ search: "?status=SHIPPED" });
+    await userEvent.click(screen.getByRole("radio", { name: "전체" }));
+    expect(window.location.search).toBe("");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).not.toContain("status=");
+  });
+
+  test("search is sent by Enter, and by the 검색 button, never per keystroke", async () => {
+    screenFor();
+    const input = screen.getByRole("textbox", { name: /주문 검색/ });
+    expect(input.getAttribute("placeholder")).toBe("주문 번호 또는 SKU");
+    await userEvent.type(input, "SO-2026-0012");
+    await act(async () => {});
+    expect(listPaths()).toEqual([]);
+    expect(window.location.search).toBe("");
+    await userEvent.type(input, "{Enter}");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(window.location.search).toBe("?q=SO-2026-0012");
+    expect(listPaths()[0]).toContain("q=SO-2026-0012");
+
+    await userEvent.clear(input);
+    await userEvent.type(input, "TWL-40");
+    await userEvent.click(screen.getByRole("button", { name: "검색" }));
+    await waitFor(() => expect(listPaths()).toHaveLength(2));
+    expect(window.location.search).toBe("?q=TWL-40");
+  });
+
+  test("a new filter or search goes back to page 1", async () => {
+    screenFor({ initial: initialOk(pageOf(rows, 120)), search: "?page=2" });
+    await userEvent.click(screen.getByRole("radio", { name: "초안" }));
+    expect(window.location.search).toBe("?status=DRAFT");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("page=1");
+  });
+});
+
+// ---- roles -------------------------------------------------------------------------------------------------------
+describe("the role's first filter (G13)", () => {
+  test("WAREHOUSE with no status in the address is on 확정 and reads it", async () => {
+    screenFor({ role: "WAREHOUSE", initial: initialOk(pageOf([rows[2]], 3)) });
+    expect(screen.getByRole("radio", { name: "확정" }).getAttribute("data-state")).toBe("on");
+    // 전체 is a value of its own for WAREHOUSE: it is written as status=ALL and reads every status.
+    await userEvent.click(screen.getByRole("radio", { name: "전체" }));
+    expect(window.location.search).toBe("?status=ALL");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).not.toContain("status=");
+  });
+
+  test("WAREHOUSE with status=ALL in the address is on 전체", () => {
+    screenFor({ role: "WAREHOUSE", search: "?status=ALL" });
+    expect(screen.getByRole("radio", { name: "전체" }).getAttribute("data-state")).toBe("on");
+  });
+
+  test("ADMIN and SALES start on 전체", () => {
+    for (const role of ["ADMIN", "SALES"] as const) {
+      const view = screenFor({ role });
+      expect(screen.getByRole("radio", { name: "전체" }).getAttribute("data-state")).toBe("on");
+      view.unmount();
+    }
+  });
+
+  test.each([
+    ["ADMIN", true],
+    ["SALES", true],
+    ["WAREHOUSE", false],
+  ] as const)("%s: [주문 초안 작성] is shown: %s", (role, shown) => {
+    screenFor({ role });
+    const link = screen.queryByRole("link", { name: "주문 초안 작성" });
+    expect(link !== null).toBe(shown);
+    if (link) expect(link.getAttribute("href")).toBe("/o/org-1/orders/new");
+  });
+});
+
+// ---- the 300ms rule ----------------------------------------------------------------------------------------------
+describe("the 300ms rule (G16)", () => {
+  test("a request the person starts is busy at once and shows the skeleton only after 300ms", async () => {
+    let finish: (result: ApiResult) => void = () => {};
+    routes.orders = () => new Promise<ApiResult>((resolve) => (finish = resolve));
+    screenFor();
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    fireEvent.click(screen.getByRole("radio", { name: "확정" }));
+    await act(async () => {});
+    expect(region().getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("link", { name: "SO-2026-001286" })).toBeTruthy();
+    expect(status().textContent).toBe("주문 목록을 불러오는 중입니다");
+    await act(async () => void vi.advanceTimersByTime(299));
+    expect(screen.queryByRole("link", { name: "SO-2026-001286" })).not.toBeNull();
+    await act(async () => void vi.advanceTimersByTime(1));
+    expect(screen.queryByRole("link", { name: "SO-2026-001286" })).toBeNull();
+    expect(region().getAttribute("aria-busy")).toBe("true");
+    await act(async () => {
+      finish(ok(rawPage(pageOf([rows[2]]))));
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(region().hasAttribute("aria-busy")).toBe(false);
+    expect(screen.getByRole("link", { name: "SO-2026-001281" })).toBeTruthy();
+  });
+});
+
+describe("the skeleton has the columns of the table on screen", () => {
+  afterEach(() => void delete (window as { matchMedia?: unknown }).matchMedia);
+
+  async function loadingHead(narrow: boolean) {
+    window.matchMedia = ((query: string) => ({
+      matches: narrow && query.includes("max-width"),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia;
+    routes.orders = () => new Promise<ApiResult>(() => {});
+    screenFor();
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    fireEvent.click(screen.getByRole("radio", { name: "확정" }));
+    await act(async () => void vi.advanceTimersByTime(300));
+    return [...document.querySelectorAll("[data-slot='list-loading'] thead th")].map((th) => th.textContent);
+  }
+
+  test("from 768px: five columns", async () => {
+    expect(await loadingHead(false)).toEqual(["주문 번호", "상태", "품목", "총 수량", "최종 변경"]);
+  });
+
+  test("below 768px: three columns, as the 390px sheet", async () => {
+    expect(await loadingHead(true)).toEqual(["주문 · 품목", "상태 · 최종 변경", "상세"]);
+  });
+});
+
+// ---- empty, no results and error ---------------------------------------------------------------------------------
+describe("empty, no results and error", () => {
+  test("first empty for ADMIN and SALES: the sentence points at the page head button, no second button", () => {
+    screenFor({ role: "SALES", initial: initialOk(pageOf([])) });
+    expect(screen.getByText("아직 주문이 없습니다")).toBeTruthy();
+    expect(screen.getByText("첫 주문은 [주문 초안 작성]으로 만듭니다. 만든 주문은 여기에 표시됩니다.")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "주문 초안 작성" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "필터 초기화" })).toBeNull();
+    expect(status().textContent).toBe("0건");
+  });
+
+  test("first empty for WAREHOUSE: only the notice, no button at all", () => {
+    screenFor({ role: "WAREHOUSE", initial: initialOk(pageOf([])) });
+    expect(screen.getByText("아직 주문이 없습니다")).toBeTruthy();
+    expect(screen.getByText("영업 담당이 주문을 확정하면 출고할 주문이 여기에 표시됩니다.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "주문 초안 작성" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "필터 초기화" })).toBeNull();
+    // As the sheet: 「0건」, not 「확정 0건」.
+    expect(status().textContent).toBe("0건");
+  });
+
+  test("no results: 「N건 중 0건」 is the unfiltered total, and the reset goes to the role's first filter with a toast", async () => {
+    routes.orders = (path) => {
+      if (path.includes("page_size=1")) return ok(rawPage(pageOf([rows[0]], 9)));
+      if (path.includes("status=SHIPPED")) return ok(rawPage(pageOf([])));
+      return ok(rawPage(pageOf(rows, 128)));
+    };
+    screenFor({ initial: initialOk(pageOf([])), search: "?status=SHIPPED" });
+    expect(screen.getByText("조건에 맞는 주문이 없습니다")).toBeTruthy();
+    expect(await screen.findByText("상태: 출고 완료 · 9건 중 0건")).toBeTruthy();
+    expect(status().textContent).toBe("출고 완료 0건");
+    expect(screen.queryByText("아직 주문이 없습니다")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "필터 초기화" }));
+    expect(window.location.search).toBe("");
+    expect(await screen.findByText("필터를 초기화했습니다. 128건")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "SO-2026-001286" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("radio", { name: "전체" })));
+  });
+
+  test("WAREHOUSE on 확정 with nothing is the first-empty text and has no reset; another filter has the reset", () => {
+    const view = screenFor({ role: "WAREHOUSE", initial: initialOk(pageOf([])) });
+    expect(screen.queryByRole("button", { name: "필터 초기화" })).toBeNull();
+    view.unmount();
+    screenFor({ role: "WAREHOUSE", initial: initialOk(pageOf([])), search: "?status=SHIPPED" });
+    expect(screen.getByRole("button", { name: "필터 초기화" })).toBeTruthy();
+  });
+
+  test("a search with no match names the search in the summary", async () => {
+    routes.orders = (path) => (path.includes("page_size=1") ? ok(rawPage(pageOf([rows[0]], 128))) : ok(rawPage(pageOf([]))));
+    screenFor({ initial: initialOk(pageOf([])), search: "?q=ZZZ" });
+    expect(await screen.findByText("주문 검색: ZZZ · 128건 중 0건")).toBeTruthy();
+  });
+
+  test("the total is not read while nothing is filtered or the list has rows", async () => {
+    screenFor();
+    await act(async () => {});
+    expect(listPaths().filter((path) => path.includes("page_size=1"))).toEqual([]);
+  });
+
+  test("the server read failed: error state with the filter named, a retry, and nothing read by itself", async () => {
+    screenFor({ role: "WAREHOUSE", initial: initialFailed });
+    expect(screen.getByText("주문 목록을 불러오지 못했습니다")).toBeTruthy();
+    expect(screen.getByText("서버가 응답하지 않았습니다. 조직과 현재 필터(확정)는 그대로입니다.")).toBeTruthy();
+    expect(screen.getByText("한빛리빙(가상)")).toBeTruthy();
+    await act(async () => {});
+    expect(listPaths()).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: /다시 시도/ }));
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("status=CONFIRMED");
+    expect(await screen.findByRole("link", { name: "SO-2026-001286" })).toBeTruthy();
+    expect(screen.queryByText("주문 목록을 불러오지 못했습니다")).toBeNull();
+    await waitFor(() => expect(document.activeElement?.id).toBe("page-title"));
+  });
+
+  test("a failed read after a filter change is the error state too, with the request id of a problem", async () => {
+    routes.orders = () => problem(500, "INTERNAL_ERROR");
+    screenFor();
+    await userEvent.click(screen.getByRole("radio", { name: "초안" }));
+    expect(await screen.findByText("주문 목록을 불러오지 못했습니다")).toBeTruthy();
+    expect(screen.getByText(/조직과 현재 필터\(초안\)는 그대로입니다/)).toBeTruthy();
+    expect(screen.getByText("req-1")).toBeTruthy();
+  });
+
+  test("a connection that is lost is the error state", async () => {
+    routes.orders = () => lost;
+    screenFor();
+    await userEvent.click(screen.getByRole("radio", { name: "확정" }));
+    expect(await screen.findByText("주문 목록을 불러오지 못했습니다")).toBeTruthy();
+  });
+});
+
+// ---- the way back ------------------------------------------------------------------------------------------------
+const stopNavigation = (event: Event) => event.preventDefault();
+
+describe("the way back from a detail", () => {
+  // jsdom cannot open another document; the click is a press for the handler only.
+  beforeEach(() => {
+    document.addEventListener("click", stopNavigation);
+    return () => document.removeEventListener("click", stopNavigation);
+  });
+
+  test("a plain press of the order number writes the note, a press with a modifier does not", () => {
+    screenFor();
+    fireEvent.click(linkOf("SO-2026-001285"), { ctrlKey: true });
+    expect(sessionStorage.getItem(orderReturnKey)).toBeNull();
+    fireEvent.click(linkOf("SO-2026-001285"), { metaKey: true });
+    fireEvent.click(linkOf("SO-2026-001285"), { button: 1 });
+    expect(sessionStorage.getItem(orderReturnKey)).toBeNull();
+    // jsdom does not navigate on a link click; the handler is what writes the note.
+    fireEvent.click(linkOf("SO-2026-001285"));
+    expect(JSON.parse(sessionStorage.getItem(orderReturnKey)!)).toMatchObject({ userId, orgId, orderNo: "SO-2026-001285" });
+  });
+
+  test("coming back with the filter in the address gives the focus to the link of that row, once", () => {
+    saveOrderReturn(sessionStorage, { userId, orgId, orderNo: "SO-2026-001285", savedAt: Date.now() });
+    const view = screenFor({ search: "?status=SHIPPED" });
+    expect(document.activeElement).toBe(linkOf("SO-2026-001285"));
+    expect(sessionStorage.getItem(orderReturnKey)).toBeNull();
+    // The filter of the address is the list's filter.
+    expect(screen.getByRole("radio", { name: "출고 완료" }).getAttribute("data-state")).toBe("on");
+    view.unmount();
+    screenFor();
+    expect(document.activeElement).not.toBe(linkOf("SO-2026-001285"));
+    expect(document.activeElement?.id).toBe("page-title");
+  });
+
+  test("a row that is not on the page gives no focus and the note is gone", () => {
+    saveOrderReturn(sessionStorage, { userId, orgId, orderNo: "SO-2026-009999", savedAt: Date.now() });
+    screenFor();
+    expect(document.activeElement?.tagName).not.toBe("A");
+    expect(sessionStorage.getItem(orderReturnKey)).toBeNull();
+  });
+
+  test("a note of another user or organization does not move the focus", () => {
+    saveOrderReturn(sessionStorage, { userId: "user-2", orgId, orderNo: "SO-2026-001285", savedAt: Date.now() });
+    screenFor();
+    expect(document.activeElement).not.toBe(linkOf("SO-2026-001285"));
+    expect(sessionStorage.getItem(orderReturnKey)).toBeNull();
+  });
+});

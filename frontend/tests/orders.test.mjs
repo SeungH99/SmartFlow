@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import {
+  canCreateOrder,
+  itemSummary,
+  orderDetailHref,
+  orderNewHref,
+  orderReturnKey,
+  orderReturnTtlMs,
+  ordersListPath,
+  ordersTotalPath,
+  saveOrderReturn,
+  statusFilterLabel,
+  takeOrderReturn,
+} from "../lib/orders.ts";
+import { initialListState, orderListSchema, parseListQuery, withFilterChange } from "../lib/list-query.ts";
+
+const orgId = "org-1";
+
+function memory() {
+  const map = new Map();
+  return {
+    map,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => void map.set(key, String(value)),
+    removeItem: (key) => void map.delete(key),
+  };
+}
+
+test("list request path: status ALL is not sent, a status and the search are", () => {
+  const admin = initialListState(orderListSchema("ADMIN"));
+  assert.equal(ordersListPath(orgId, "ADMIN", admin), "/api/v1/organizations/org-1/orders/?page=1");
+  const drafts = withFilterChange(admin, { filters: { status: "DRAFT" } });
+  assert.equal(ordersListPath(orgId, "ADMIN", drafts), "/api/v1/organizations/org-1/orders/?status=DRAFT&page=1");
+  const searched = withFilterChange(drafts, { search: "SO-2026-0012" });
+  assert.match(ordersListPath(orgId, "SALES", searched), /[?&]q=SO-2026-0012(&|$)/);
+});
+
+test("WAREHOUSE: an address without status reads CONFIRMED, status=ALL reads every status", () => {
+  const schema = orderListSchema("WAREHOUSE");
+  const bare = parseListQuery(schema, "");
+  assert.equal(bare.filters.status, "CONFIRMED");
+  assert.match(ordersListPath(orgId, "WAREHOUSE", bare), /[?&]status=CONFIRMED(&|$)/);
+  const all = parseListQuery(schema, "status=ALL");
+  assert.equal(all.filters.status, "ALL");
+  assert.doesNotMatch(ordersListPath(orgId, "WAREHOUSE", all), /status=/);
+  // A name that is not a status is the role's first filter.
+  assert.equal(parseListQuery(schema, "status=SHIPPING").filters.status, "CONFIRMED");
+});
+
+test("ADMIN and SALES: an address without status is every status", () => {
+  for (const role of ["ADMIN", "SALES"]) {
+    const state = parseListQuery(orderListSchema(role), "");
+    assert.equal(state.filters.status, "ALL");
+    assert.doesNotMatch(ordersListPath(orgId, role, state), /status=/);
+  }
+});
+
+test("total path: one row on one page, no filter", () => {
+  assert.equal(ordersTotalPath(orgId), "/api/v1/organizations/org-1/orders/?page=1&page_size=1");
+});
+
+test("links go to the detail and to the new draft page", () => {
+  assert.equal(orderDetailHref("org 1", "o/1"), "/o/org%201/orders/o%2F1");
+  assert.equal(orderNewHref(orgId), "/o/org-1/orders/new");
+});
+
+test("only ADMIN and SALES write a draft", () => {
+  assert.equal(canCreateOrder("ADMIN"), true);
+  assert.equal(canCreateOrder("SALES"), true);
+  assert.equal(canCreateOrder("WAREHOUSE"), false);
+});
+
+test("item summary: the first name and the other lines", () => {
+  assert.equal(itemSummary("라탄 수납 바구니 중형", 1), "라탄 수납 바구니 중형");
+  assert.equal(itemSummary("극세사 수건 40×80 그레이", 4), "극세사 수건 40×80 그레이 외 3");
+  assert.equal(itemSummary("무광 접시", 2), "무광 접시 외 1");
+  assert.equal(itemSummary(null, 0), "");
+  assert.equal(itemSummary("", 3), "");
+});
+
+test("status filter label: the three statuses have one, ALL and unknown values have none", () => {
+  assert.equal(statusFilterLabel("DRAFT"), "초안");
+  assert.equal(statusFilterLabel("CONFIRMED"), "확정");
+  assert.equal(statusFilterLabel("SHIPPED"), "출고 완료");
+  assert.equal(statusFilterLabel("ALL"), undefined);
+  assert.equal(statusFilterLabel(undefined), undefined);
+});
+
+const note = { userId: "u-1", orgId, orderNo: "SO-2026-001281", savedAt: 1_000_000 };
+const who = { userId: "u-1", orgId, now: 1_000_000 + 1000 };
+
+test("return note: written by the row link, taken once, gone after", () => {
+  const storage = memory();
+  assert.equal(saveOrderReturn(storage, note), true);
+  assert.ok(storage.map.has(orderReturnKey));
+  assert.equal(takeOrderReturn(storage, who), "SO-2026-001281");
+  assert.equal(storage.map.has(orderReturnKey), false);
+  assert.equal(takeOrderReturn(storage, who), null);
+});
+
+test("return note: another user, another organization or an old note is not used, and is removed", () => {
+  for (const other of [{ ...who, userId: "u-2" }, { ...who, orgId: "org-2" }, { ...who, now: note.savedAt + orderReturnTtlMs + 1 }]) {
+    const storage = memory();
+    saveOrderReturn(storage, note);
+    assert.equal(takeOrderReturn(storage, other), null);
+    assert.equal(storage.map.has(orderReturnKey), false);
+  }
+});
+
+test("return note: a note from the future, a damaged note and a storage that throws give null", () => {
+  const future = memory();
+  saveOrderReturn(future, { ...note, savedAt: who.now + 10 * 60_000 });
+  assert.equal(takeOrderReturn(future, who), null);
+
+  for (const raw of ["not json", "[]", "{}", JSON.stringify({ ...note, orderNo: "" }), JSON.stringify({ ...note, savedAt: "x" })]) {
+    const storage = memory();
+    storage.setItem(orderReturnKey, raw);
+    assert.equal(takeOrderReturn(storage, who), null, raw);
+    assert.equal(storage.map.has(orderReturnKey), false);
+  }
+
+  const broken = {
+    getItem() { throw new Error("blocked"); },
+    setItem() { throw new Error("blocked"); },
+    removeItem() { throw new Error("blocked"); },
+  };
+  assert.equal(takeOrderReturn(broken, who), null);
+  assert.equal(saveOrderReturn(broken, note), false);
+});
+
+test("lib/orders.ts stays erasable: relative .ts imports only (CRLF-safe read)", () => {
+  const source = readFileSync(new URL("../lib/orders.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  for (const line of source.split("\n").filter((l) => l.startsWith("import "))) {
+    assert.match(line, /from "\.\/[\w-]+\.ts";$/, line);
+  }
+  assert.doesNotMatch(source, /\benum\s|\bnamespace\s/);
+});
