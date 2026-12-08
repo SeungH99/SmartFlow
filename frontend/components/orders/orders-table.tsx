@@ -20,8 +20,8 @@ import { itemSummary, orderDetailHref } from "@/lib/orders";
 // one of them (display: none leaves the other out of the reading order too).
 // Until the detail page exists (availableRoutes.orderDetail) the number is plain text: visible and selectable, no link, no chevron.
 // The link is the only target of a row. Below 768px its press area is the whole row (open-items 56). The chevron is decoration.
-// A selection column (ERP-S05 batch ship) can be put in front by the screen: `selectionHead` and `selectionCell` give the
-// head and the cell, and a row gets a cell only when the screen gives one. Nothing is drawn without them.
+// 일괄 출고의 선택 열(T6)은 화면이 앞에 둔다: `selectionHead`와 `selectionCell`이 머리와 칸을 주고, 칸은 화면이 줄 때만 그린다.
+// 둘이 없으면 아무것도 그리지 않는다. 고른 행(`selectedIds`)은 aria-selected이고 bg-surface-3이다(TableRow). 열은 768px 미만에서 숨긴다.
 
 type OrdersTableProps = {
   rows: readonly OrderSummary[];
@@ -30,9 +30,10 @@ type OrdersTableProps = {
   onOpenOrder?: (order: OrderSummary) => void;
   selectionHead?: ReactNode;
   selectionCell?: (order: OrderSummary) => ReactNode;
+  selectedIds?: ReadonlySet<string>;
 };
 
-export function OrdersTable({ rows, orgId, onOpenOrder, selectionHead, selectionCell }: OrdersTableProps) {
+export function OrdersTable({ rows, orgId, onOpenOrder, selectionHead, selectionCell, selectedIds }: OrdersTableProps) {
   const selectable = selectionHead !== undefined && selectionCell !== undefined;
   return (
     <Table label="주문 목록" className={tableAboveFooter}>
@@ -63,6 +64,7 @@ export function OrdersTable({ rows, orgId, onOpenOrder, selectionHead, selection
             orgId={orgId}
             onOpenOrder={onOpenOrder}
             selection={selectable ? selectionCell(order) : undefined}
+            selected={selectedIds?.has(order.id) ?? false}
           />
         ))}
       </TableBody>
@@ -81,13 +83,15 @@ type OrderRowProps = {
   onOpenOrder?: (order: OrderSummary) => void;
   // The selection cell (first column). Without a value the row has no such cell.
   selection?: ReactNode;
+  // 일괄 출고로 고른 행.
+  selected?: boolean;
 };
 
-export function OrderRow({ order, orgId, onOpenOrder, selection }: OrderRowProps) {
+export function OrderRow({ order, orgId, onOpenOrder, selection, selected = false }: OrderRowProps) {
   const summary = itemSummary(order.firstProductName, order.lineCount);
   const linked = availableRoutes.orderDetail;
   return (
-    <TableRow data-order-no={order.orderNo} className="group/row max-md:relative">
+    <TableRow data-order-no={order.orderNo} aria-selected={selected || undefined} className="group/row max-md:relative">
       {selection !== undefined && <TableCell className="w-11 px-1 max-md:hidden">{selection}</TableCell>}
       <TableCell className="md:w-50 max-md:w-full max-md:max-w-0 max-md:overflow-hidden max-md:py-2">
         {linked ? (

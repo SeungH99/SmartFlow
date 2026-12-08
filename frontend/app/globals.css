@@ -582,6 +582,76 @@
   outline-offset: calc(var(--focus-width) * -1);
 }
 
+/* 체크박스(DS의 .sf-check input): 16px 상자, 선택하면 text-strong 면에 bg-canvas 표시를 그린다. 강조색을 쓰지 않는다.
+   일부 선택(indeterminate)은 같은 면에 가로 선이다. 면이 색 역할이 달라 유틸리티로 못 쓰므로 여기에서 토큰을 읽는다.
+   Windows 고대비에서는 상자의 면이 사라지므로 시스템 색(Highlight, HighlightText)으로 선택을 구분한다. */
+@utility checkbox-box {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+  background: var(--bg-surface-1);
+  border: var(--border-1) solid var(--border-control);
+  border-radius: calc(var(--radius-xs) - 2px);
+
+  &:hover:not(:disabled) {
+    border-color: var(--border-control-hover);
+  }
+
+  &:checked,
+  &:indeterminate {
+    background: var(--text-strong);
+    border-color: var(--text-strong);
+  }
+
+  &:checked::after {
+    content: "";
+    width: 9px;
+    height: 5px;
+    margin-top: -2px;
+    border-left: 2px solid var(--bg-canvas);
+    border-bottom: 2px solid var(--bg-canvas);
+    transform: rotate(-45deg);
+  }
+
+  &:indeterminate::after {
+    content: "";
+    width: 8px;
+    height: 2px;
+    background: var(--bg-canvas);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    background: var(--bg-canvas);
+    border-color: var(--border-hairline);
+  }
+
+  @media (forced-colors: active) {
+    forced-color-adjust: none;
+    background: Canvas;
+    border-color: ButtonText;
+
+    &:checked,
+    &:indeterminate {
+      background: Highlight;
+      border-color: Highlight;
+    }
+
+    &:checked::after {
+      border-color: HighlightText;
+    }
+
+    &:indeterminate::after {
+      background: HighlightText;
+    }
+  }
+}
+
 /* 768px 미만의 하단 고정 바(SB-ERP-S04-390 5번): 화면 아래에 붙이고 위 경계는 border-panel, 안쪽 아래 여백에 안전 영역을 더한다.
    768px 이상에서는 평소 흐름의 버튼 줄이라 이 유틸리티는 아무것도 하지 않는다. 바가 있는 화면은 data-bottom-bar를 단다:
    아래의 규칙이 본문 아래 여백(96px + 안전 영역)과 토스트의 기준(--bottom-bar-height)을 정한다. */

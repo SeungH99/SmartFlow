@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  batchShipBody,
+  batchShipLimit,
+  batchShipLimitMessage,
   canCreateOrder,
   confirmedOrdersHref,
   draftDoneHref,
@@ -22,6 +25,7 @@ import {
   ordersTotalPath,
   saveDraftFlash,
   saveOrderReturn,
+  selectionTotals,
   statusFilterLabel,
   takeDraftFlash,
   takeOrderReturn,
@@ -241,4 +245,32 @@ test("the way back from the detail keeps the filter of the list the order was op
   assert.equal(peekOrderReturn(storage, { ...who, userId: "u-2" }), null);
   assert.equal(peekOrderReturn(storage, { ...who, now: 1_000_000 + orderReturnTtlMs + 1 }), null);
   assert.equal(orderBackHref("/o/org-1/orders", null), "/o/org-1/orders");
+});
+
+test("일괄 출고: 한도는 20건이고 안내 문장은 DESIGN의 것이다", () => {
+  assert.equal(batchShipLimit, 20);
+  assert.equal(batchShipLimitMessage, "한 번에 20건까지 출고할 수 있습니다");
+});
+
+test("선택 바의 합계: 품목은 주문별 품목 수의 합, 총 수량은 주문별 총 수량의 합이다(시안: 3건 · 품목 8개 · 총 663개)", () => {
+  const rows = [
+    { lineCount: 2, totalQuantity: 96 },
+    { lineCount: 3, totalQuantity: 533 },
+    { lineCount: 3, totalQuantity: 34 },
+  ];
+  assert.deepEqual(selectionTotals(rows), { count: 3, lines: 8, quantity: 663 });
+  assert.deepEqual(selectionTotals(rows.slice(0, 1).concat(rows[2])), { count: 2, lines: 5, quantity: 130 });
+  assert.deepEqual(selectionTotals([]), { count: 0, lines: 0, quantity: 0 });
+});
+
+test("일괄 출고의 본문은 id 순이고 id와 version만 담으며 받은 배열을 바꾸지 않는다", () => {
+  const input = [
+    { id: "b", version: 5, extra: "x" },
+    { id: "a", version: 2 },
+    { id: "c", version: 1 },
+  ];
+  assert.deepEqual(batchShipBody(input), { orders: [{ id: "a", version: 2 }, { id: "b", version: 5 }, { id: "c", version: 1 }] });
+  assert.deepEqual(input.map((order) => order.id), ["b", "a", "c"]);
+  // 같은 주문과 버전은 고른 순서와 상관없이 같은 본문이라, 서버가 바쁨(503)이었던 요청이 같은 키로 다시 나간다.
+  assert.deepEqual(batchShipBody([...input].reverse()), batchShipBody(input));
 });
