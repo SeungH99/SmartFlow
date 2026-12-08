@@ -22,6 +22,8 @@ from sales.serializers import (
 
 # R26: 같은 경로의 읽기는 모든 역할, 쓰기는 ADMIN과 SALES만 한다.
 ORDER_WRITE_ROLES = (Role.ADMIN, Role.SALES)
+# 출고는 창고 업무다(SALES 제외).
+SHIP_ROLES = (Role.ADMIN, Role.WAREHOUSE)
 MAX_VERSION = 2147483647
 
 
@@ -254,6 +256,34 @@ class OrderConfirm(OrganizationScopedMixin, APIView):
             key=key,
             membership=self.membership,
             operation="orders.confirm",
+            target_key=str(order_id),
+            canonical={"version": version},
+            work=work,
+        )
+
+
+class OrderShip(OrganizationScopedMixin, APIView):
+    """POST orders/{id}/ship/: CONFIRMED 주문 전체를 출고한다. 본문은 version만 받는다(전송 수량 필드는 없다)."""
+
+    allowed_roles = SHIP_ROLES
+
+    def post(self, request, org_id, order_id):
+        # R16 순서: 헤더(400) -> 본문 형식(400) -> 경로 주문이 현재 조직에 있는지(404) -> run_idempotent.
+        key = read_idempotency_key(request)
+        version = read_version_body(request.data)
+        order_id = read_order_id(order_id)
+        if not SalesOrder.objects.filter(org_id=self.organization_id, id=order_id).exists():
+            raise NotFound()
+
+        def work():
+            services.ship_order(self.organization_id, self.membership, order_id, version)
+            return 200, order_detail_body(self.organization_id, order_id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="orders.ship",
             target_key=str(order_id),
             canonical={"version": version},
             work=work,

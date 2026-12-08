@@ -1,7 +1,9 @@
 """주문 쓰기 서비스. 주문과 품목 행만 기록하고 잔고와 원장은 건드리지 않는다.
 
 create_order와 update_order는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
-confirm_order도 같다. 출고(T3 Task 5)도 이 모듈에 더한다. 재고 변경은 inventory.services의 함수로만 한다.
+confirm_order와 ship_order도 같다. 확정과 출고는 같은 모양의 함수 셋(lock_order, ensure_order_state, *_locked_order)으로
+나뉘어 있고, T6의 일괄 출고는 주문을 id 오름차순으로 lock_order한 뒤 ship_locked_order를 쓴다.
+재고 변경은 inventory.services의 함수로만 한다.
 """
 
 import datetime
@@ -96,12 +98,9 @@ def update_order(organization_id, order_id, version, lines):
     같은 상품의 품목은 id를 유지하고 수량과 position만 바꾸고, 빠진 상품의 품목은 지우고 새 상품은 새 품목으로
     만든다. 성공하면 내용이 같아도 version을 1 올린다. 재고와 잔고는 건드리지 않는다.
     """
-    order = SalesOrder.objects.select_for_update().filter(org_id=organization_id, id=order_id).first()
-    if order is None:
-        raise NotFound()
+    order = lock_order(organization_id, order_id)
     # R27: 상태와 버전(409, 저장됨)을 연결 상품 확인(404, 저장 안 됨)보다 먼저 판정한다.
-    if order.status != OrderStatus.DRAFT or order.version != version:
-        raise order_state_conflict(order, OrderStatus.DRAFT, version)
+    ensure_order_state(order, OrderStatus.DRAFT, version)
 
     ensure_products_in_organization(organization_id, [product_id for product_id, _ in lines])
     now = timezone.now()
@@ -128,18 +127,30 @@ def update_order(organization_id, order_id, version, lines):
     return order
 
 
-def confirm_order(organization_id, membership, order_id, version):
-    """DRAFT 주문을 확정한다: 모든 품목을 예약하고 CONFIRMED로 바꾼다. 부족하면 아무것도 바뀌지 않는 409다.
+def lock_order(organization_id, order_id):
+    """주문 행을 FOR UPDATE로 잠근다(조직 조건 포함). 현재 조직에 없으면(다른 조직 포함) 404다.
 
-    잠금 순서(R19): 주문 행 FOR UPDATE(조직 조건 포함) -> inventory의 잔고 행들(product_id 오름차순 한 쿼리).
-    상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(R17), 재고가 모자라면 INSUFFICIENT_STOCK(R18)이고 둘 다
-    저장되어 재생된다. 전이 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각과 같다(R21).
+    잠금 순서(R19): 키 행 -> 이 주문 행 -> inventory의 잔고 행들. T6의 일괄 출고는 주문 id 오름차순으로 부른다.
     """
     order = SalesOrder.objects.select_for_update().filter(org_id=organization_id, id=order_id).first()
     if order is None:
         raise NotFound()
-    if order.status != OrderStatus.DRAFT or order.version != version:
-        raise order_state_conflict(order, OrderStatus.DRAFT, version)
+    return order
+
+
+def ensure_order_state(order, expected_status, version):
+    """잠근 주문이 기대 상태이고 제출한 version과 같은지 확인한다. 아니면 저장되는 409 ORDER_STATE_CONFLICT(R17)다."""
+    if order.status != expected_status or order.version != version:
+        raise order_state_conflict(order, expected_status, version)
+
+
+def confirm_locked_order(organization_id, membership, order, version):
+    """이미 잠근 DRAFT 주문을 확정한다: 모든 품목을 예약하고 CONFIRMED로 바꾼다. 부족하면 아무것도 바뀌지 않는 409다.
+
+    상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(R17), 재고가 모자라면 INSUFFICIENT_STOCK(R18)이고 둘 다
+    저장되어 재생된다. 전이 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각과 같다(R21).
+    """
+    ensure_order_state(order, OrderStatus.DRAFT, version)
 
     lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
     reserved = inventory_services.reserve_order_lines(organization_id, membership, lines)
@@ -150,3 +161,36 @@ def confirm_order(organization_id, membership, order_id, version):
     order.updated_at = reserved.now
     order.save(update_fields=["status", "version", "confirmed_at", "updated_at"])
     return order
+
+
+def confirm_order(organization_id, membership, order_id, version):
+    """주문 행을 잠그고 확정한다. 잠금 순서(R19): 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
+    order = lock_order(organization_id, order_id)
+    return confirm_locked_order(organization_id, membership, order, version)
+
+
+def ship_locked_order(organization_id, membership, order, version):
+    """이미 잠근 CONFIRMED 주문을 출고한다: 모든 품목을 SHIP 원장과 잔고에 반영하고 SHIPPED로 바꾼다.
+
+    상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(R17, 기대 상태 CONFIRMED)다. 예약이 사라졌거나 잔고가 없는 것은
+    데이터 계약 위반이므로 재고 함수가 500 STORAGE_INTEGRITY_ERROR를 낸다. 출고 시각, 갱신 시각, 원장과 잔고의 시각은
+    재고 함수가 잠금을 모두 얻은 뒤 읽은 같은 값이다(R21). 출고자는 요청한 멤버십의 사용자다.
+    """
+    ensure_order_state(order, OrderStatus.CONFIRMED, version)
+
+    lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
+    shipped = inventory_services.ship_order_lines(organization_id, membership, lines)
+
+    order.status = OrderStatus.SHIPPED
+    order.version += 1
+    order.shipped_at = shipped.now
+    order.shipped_by_user_id = membership.user_id
+    order.updated_at = shipped.now
+    order.save(update_fields=["status", "version", "shipped_at", "shipped_by_user", "updated_at"])
+    return order
+
+
+def ship_order(organization_id, membership, order_id, version):
+    """주문 행을 잠그고 출고한다. 잠금 순서(R19): 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
+    order = lock_order(organization_id, order_id)
+    return ship_locked_order(organization_id, membership, order, version)
