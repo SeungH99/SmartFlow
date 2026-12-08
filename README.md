@@ -41,6 +41,8 @@
 | A5 | 재고 잔고 목록과 건수에 다른 조직 행이 섞이지 않는다 | 다른 조직 행 0건 | 다른 조직 행 0건 | `docker compose exec -T backend pytest tests/test_read_api.py::test_balances_do_not_mix_organizations` | [test_read_api.py](backend/tests/test_read_api.py) |
 | A5 | 다른 조직의 product_id, receipt_id 필터는 정보 없는 404다 | 404 NOT_FOUND x4 | 404 NOT_FOUND x4 | `docker compose exec -T backend pytest tests/test_read_api.py::test_movements_unknown_or_foreign_ids_are_not_found_without_details` | [test_read_api.py](backend/tests/test_read_api.py) |
 | A5 | 원장 목록과 건수에 다른 조직 행이 섞이지 않는다 | 다른 조직 행 0건 | 다른 조직 행 0건 | `docker compose exec -T backend pytest tests/test_read_api.py::test_movements_do_not_mix_organizations` | [test_read_api.py](backend/tests/test_read_api.py) |
+| A8 | 주문 수정에서 빈 품목, 21개, 중복 SKU, 수량 0·소수·상한 초과는 400이고 DRAFT 주문, 품목, 잔고, 키는 그대로다 | 400 INVALID_INPUT x6, 변화 0, 같은 버전 1로 경계 수량 1과 1,000,000 수정은 200 v2 | 400 INVALID_INPUT x6, 변화 0, 같은 버전 1로 경계 수량 1과 1,000,000 수정은 200 v2 | `docker compose exec -T backend pytest tests/test_boundary_inputs.py::test_invalid_update_lines_are_400_and_leave_the_draft_balances_and_keys_untouched` | [test_boundary_inputs.py](backend/tests/test_boundary_inputs.py) |
+| A8 | 같은 updated_at 주문 5건이 쪽 경계에 걸쳐도 쪽을 이어 붙인 순서가 전체 순서와 같고 빠지거나 겹치는 행이 없다 | 3+3+1행, 전체 순서와 같음(updated_at 내림차순, 같으면 id 내림차순), 중복 0, 범위 밖 쪽은 200 빈 목록 count 7 | 3+3+1행, 전체 순서와 같음(updated_at 내림차순, 같으면 id 내림차순), 중복 0, 범위 밖 쪽은 200 빈 목록 count 7 | `docker compose exec -T backend pytest tests/test_boundary_inputs.py::test_pages_keep_the_order_when_updated_at_ties_straddle_the_page_boundary` | [test_boundary_inputs.py](backend/tests/test_boundary_inputs.py) |
 | A10 | 확정 주문 3건을 한 요청으로 출고하면 세 주문이 모두 SHIPPED이고 품목별 잔고가 합계만큼 줄고 SHIP 이력이 품목마다 남는다 | 200, 3건 SHIPPED v3, SHIP 7행, 잔고 TWL 5/0 MUG 5/0 PLW 5/0 | 200, 3건 SHIPPED v3, SHIP 7행, 잔고 TWL 5/0 MUG 5/0 PLW 5/0 | `docker compose exec -T backend pytest tests/test_order_ship_batch.py::test_three_orders_ship_together_with_summed_stock_and_one_timestamp` | [test_order_ship_batch.py](backend/tests/test_order_ship_batch.py) |
 | A10 | 한 건이 이미 출고됐거나 버전이 다르면 409 ORDER_STATE_CONFLICT와 conflicts 2건이고 세 주문과 잔고와 이력은 변하지 않는다 | 409 ORDER_STATE_CONFLICT, conflicts 2건, 주문 잔고 이력 변화 0 | 409 ORDER_STATE_CONFLICT, conflicts 2건, 주문 잔고 이력 변화 0 | `docker compose exec -T backend pytest tests/test_order_ship_batch.py::test_one_shipped_and_one_stale_order_make_the_whole_batch_409_and_change_nothing` | [test_order_ship_batch.py](backend/tests/test_order_ship_batch.py) |
 | A10 | 같은 키 재시도는 같은 200 본문이고 SHIP 행은 늘지 않는다 | 200 200, 같은 본문, SHIP 7행 유지 | 200 200, 같은 본문, SHIP 7행 유지 | `docker compose exec -T backend pytest tests/test_order_ship_batch.py::test_same_key_and_body_replays_the_same_200_without_new_ship_rows` | [test_order_ship_batch.py](backend/tests/test_order_ship_batch.py) |
@@ -156,6 +158,21 @@ npm run test:e2e
 - 테스트는 서로 순서에 기대지 않습니다. 각자 실재고와 예약이 0인 상품 하나를 받아 쓰고 끝나면 0으로 돌려놓습니다. 중간에 실패해도 뒷정리가 남은 예약과 재고를 비웁니다. 그래도 "0인 상품이 없다"는 오류가 나면 `docker compose down --volumes` 뒤 다시 올리고 시드합니다.
 - 실패하면 `frontend/playwright-report/`(HTML 리포트)와 `frontend/test-results/`(트레이스, 스크린샷)가 남습니다. `npx playwright show-report`와 `npx playwright show-trace <trace.zip>`으로 엽니다. CI의 `브라우저 E2E` 작업은 같은 명령을 돌리고 실패하면 두 폴더를 `playwright-report` 아티팩트로 올립니다.
 - 새 스펙은 `tests/e2e/fixtures.ts`의 `test`를 가져다 씁니다: `pageAs(역할)`은 역할 계정으로 로그인한 새 브라우저 페이지, `apiAs(역할)`은 같은 계정의 API 클라이언트(`helpers/api.ts`로 입고, 주문 초안, 확정, 출고를 화면 없이 만듭니다), `idleProducts(n)`은 빈 상품입니다.
+
+### 온보딩 확인 (A7)
+
+빈 상태에서 처음 띄우는 사람이 막힘 없이 쓸 수 있는지를 스크립트 하나로 확인합니다(테스트 계획 A7). Git Bash와 Linux의 bash에서 같은 명령으로 돌고, CI의 `온보딩(A7)` 작업도 같은 스크립트를 실행합니다.
+
+```sh
+bash scripts/a7-onboarding.sh
+```
+
+- 개발 중인 기본 스택과 데이터는 건드리지 않습니다. 스크립트는 별도 Compose 프로젝트 `smartflow-a7`(컨테이너, 네트워크, 볼륨이 모두 따로입니다)과 포트 3100을 쓰고, `docker compose down -v`도 그 프로젝트에만 적용합니다. 기본 스택 이름 `smartflow-erp`를 `A7_PROJECT`로 주면 실행을 거부합니다. 기본 스택이 포트 3000에서 돌고 있어도 함께 실행할 수 있습니다.
+- 단계: 정리(`down -v`), 이미지 빌드, 1 DB 준비, 2 마이그레이션, 3 API, 4 UI(프런트엔드와 게이트웨이), 5 `seed_demo`, 6 인증 조회(로그인 전 403, 로그인 뒤 200과 `TWL-4080-GY` 1건), 7 거래(입고 5, 주문 초안 2, 확정 → 실재고 5, 예약 2, 판매 가능 3, 이력 2행), 8 `seed_demo` 재실행. 재실행 뒤에는 잔고, 이력, 주문 목록, 주문 상세 응답 본문이 재실행 전과 글자 그대로 같아야 하고 새로 만든 상품과 잔고는 0이어야 통과합니다.
+- 단계가 실패하면 `A7 실패: 단계 '<이름>'에서 멈췄습니다.`와 함께 `docker compose ps -a`와 서비스 로그 끝부분을 출력하고 0이 아닌 값으로 끝납니다. 예를 들어 포트 3100을 다른 프로세스가 쓰고 있으면 `4. UI(frontend, gateway)`에서 멈춥니다(`A7_PORT`로 바꿉니다).
+- 환경 변수: `A7_PROJECT`(프로젝트 이름), `A7_PORT`(게이트웨이 포트), `A7_KEEP=1`(끝난 뒤 스택을 지우지 않음. 다음 실행이 처음에 다시 비웁니다), `A7_WAIT`(단계별 대기 한도, 초). `.env`가 없으면 `.env.example`을 읽습니다.
+- 스크립트가 만든 이미지 `smartflow-a7-backend:local`과 `smartflow-a7-frontend`는 남습니다. 지우려면 `docker image rm smartflow-a7-backend:local smartflow-a7-frontend`를 실행합니다.
+- 처음 실행 시간(2026-12-09, Windows 11 Docker Desktop, 도커 이미지 계층 캐시가 있는 상태, 빈 DB): DB 준비 7s, 마이그레이션 3s, API 9s, UI 13s, 시드 3s로 **빈 프로젝트에서 사용 가능까지 약 35초**입니다(인증 조회, 거래, 재실행 확인까지 합쳐 약 48초). 이 프로젝트 이름의 이미지를 처음 빌드한 첫 실행에서는 빌드가 약 91초 걸렸고(프런트엔드 이미지 포함), 이어서 다시 실행하면 3초입니다. 기계, 디스크, 네트워크에 따라 달라지는 값이고 CI는 이미지를 처음부터 내려받습니다.
 
 시작에 실패하면 `docker compose ps -a`와 해당 서비스 로그에서 중단 지점을 확인합니다. Nginx 액세스 로그에는 HTTP 메서드, 응답 상태, 처리 시간과 Django가 반환한 요청 ID를 기록합니다. 진단 내용을 공유할 때는 `.env`, 요청 본문, 비밀번호, 쿠키 및 CSRF 토큰을 제외합니다.
 
