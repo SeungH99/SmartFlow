@@ -9,7 +9,8 @@ export type Organization = {
 };
 
 export type SessionResult =
-  | { status: "active"; organizations: Organization[] }
+  // userId is the server's stable user identifier (user_id). It scopes the stored write requests.
+  | { status: "active"; userId: string; organizations: Organization[] }
   | { status: "signed-out" }
   // requestId는 서버가 오류 본문에 담아 준 값이다. 연결 실패처럼 서버가 답하지 못한 경우에는 없다.
   | { status: "unavailable"; requestId?: string };
@@ -63,9 +64,11 @@ export async function readSession({ origin, cookie }: AuthOptions = {}): Promise
   });
   if (result.kind === "success") {
     const { status, data } = result;
-    if (status === 200 && isRecord(data) && Array.isArray(data.organizations) && data.organizations.every(isOrganization)) {
+    // A session without a usable user_id cannot scope stored writes, so it counts as unavailable.
+    if (status === 200 && isRecord(data) && typeof data.user_id === "string" && data.user_id !== "" &&
+        Array.isArray(data.organizations) && data.organizations.every(isOrganization)) {
       const organizations = data.organizations.map(({ id, name, role }) => ({ id, name, role }));
-      return { status: "active", organizations };
+      return { status: "active", userId: data.user_id, organizations };
     }
   } else if (authProblem(result) === "signed-out") {
     return { status: "signed-out" };

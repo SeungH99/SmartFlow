@@ -24,6 +24,22 @@ export type ProblemCode = (typeof problemCodes)[number];
 
 export type FieldError = { field: string; message: string };
 
+// One row of the INSUFFICIENT_STOCK shortage list (API spec section 6): the quantity asked for
+// and the quantity that was sellable when the server decided.
+export type Shortage = { sku: string; requestedQuantity: number; available: number };
+
+// The machine-readable part of ORDER_STATE_CONFLICT (expected_status, current_status,
+// provided_version and current_version in the response body).
+export type StateConflict = {
+  expectedStatus: string;
+  currentStatus: string;
+  providedVersion: number;
+  currentVersion: number;
+};
+
+// ship-batch reports one StateConflict per order that did not match, in `conflicts`.
+export type BatchConflict = StateConflict & { id: string };
+
 // The server writes title, detail and recovery for people to read. The frontend shows them as
 // they are and branches only on code and the HTTP status.
 type ProblemText = {
@@ -34,9 +50,17 @@ type ProblemText = {
   requestId?: string;
 };
 
+// Extension fields are present only when the body carried them in the documented shape. A
+// field with a wrong shape is dropped as a whole and the problem itself is kept.
 export type Problem =
   | (ProblemText & { code: "INVALID_INPUT"; errors: FieldError[] })
-  | (ProblemText & { code: Exclude<ProblemCode, "INVALID_INPUT"> });
+  | (ProblemText & { code: "INSUFFICIENT_STOCK"; shortages?: Shortage[] })
+  | (ProblemText & {
+      code: "ORDER_STATE_CONFLICT";
+      stateConflict?: StateConflict;
+      conflicts?: BatchConflict[];
+    })
+  | (ProblemText & { code: Exclude<ProblemCode, "INVALID_INPUT" | "INSUFFICIENT_STOCK" | "ORDER_STATE_CONFLICT"> });
 
 export type ApiResult =
   | { kind: "success"; status: number; data: unknown }
@@ -45,6 +69,9 @@ export type ApiResult =
   // From apiWrite it also means the write may or may not have been applied: retry with the
   // same idempotency key.
   | { kind: "unavailable" }
+  // Only from apiWrite: the POST was never sent, because the CSRF token could not be obtained or
+  // the headers or body could not be built. The write cannot have been applied.
+  | { kind: "not-sent" }
   // The caller cancelled through its own signal before anything was written, for example a
   // stale search. apiWrite never returns it once the POST has been sent.
   | { kind: "aborted" };
@@ -59,7 +86,8 @@ type RequestOptions = {
 };
 
 export type FetchOptions = RequestOptions & { method?: string; body?: string };
-export type WriteOptions = RequestOptions & { body?: unknown; idempotencyKey?: string };
+// method is POST unless the caller asks for PATCH (a draft save).
+export type WriteOptions = RequestOptions & { method?: "POST" | "PATCH"; body?: unknown; idempotencyKey?: string };
 
 // Applies to each request on its own: apiWrite makes two requests, so it can take up to twice this.
 const timeLimitMs = 8000;
@@ -77,6 +105,46 @@ function isFieldError(value: unknown): value is FieldError {
   return isRecord(value) && typeof value.field === "string" && typeof value.message === "string";
 }
 
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function parseShortages(value: unknown): Shortage[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows: Shortage[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || typeof row.sku !== "string" || !isCount(row.requested_quantity) || !isCount(row.available)) {
+      return undefined;
+    }
+    rows.push({ sku: row.sku, requestedQuantity: row.requested_quantity, available: row.available });
+  }
+  return rows;
+}
+
+function parseStateConflict(value: unknown): StateConflict | undefined {
+  if (!isRecord(value) || typeof value.expected_status !== "string" || typeof value.current_status !== "string" ||
+      !isCount(value.provided_version) || !isCount(value.current_version)) {
+    return undefined;
+  }
+  return {
+    expectedStatus: value.expected_status,
+    currentStatus: value.current_status,
+    providedVersion: value.provided_version,
+    currentVersion: value.current_version,
+  };
+}
+
+function parseBatchConflicts(value: unknown): BatchConflict[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows: BatchConflict[] = [];
+  for (const row of value) {
+    const conflict = parseStateConflict(row);
+    if (!conflict || !isRecord(row) || typeof row.id !== "string") return undefined;
+    rows.push({ id: row.id, ...conflict });
+  }
+  return rows;
+}
+
 export function parseProblem(status: number, body: unknown): Problem | null {
   if (!isRecord(body) || !isProblemCode(body.code)) return null;
 
@@ -89,6 +157,20 @@ export function parseProblem(status: number, body: unknown): Problem | null {
   if (body.code === "INVALID_INPUT") {
     const errors = Array.isArray(body.errors) ? body.errors.filter(isFieldError) : [];
     return { code: body.code, ...text, errors: errors.map(({ field, message }) => ({ field, message })) };
+  }
+  if (body.code === "INSUFFICIENT_STOCK") {
+    const shortages = parseShortages(body.shortages);
+    return shortages ? { code: body.code, ...text, shortages } : { code: body.code, ...text };
+  }
+  if (body.code === "ORDER_STATE_CONFLICT") {
+    const stateConflict = parseStateConflict(body);
+    const conflicts = parseBatchConflicts(body.conflicts);
+    return {
+      code: body.code,
+      ...text,
+      ...(stateConflict ? { stateConflict } : {}),
+      ...(conflicts ? { conflicts } : {}),
+    };
   }
   return { code: body.code, ...text };
 }
@@ -140,16 +222,17 @@ export async function apiFetch(path: string, options: FetchOptions = {}): Promis
   }
 }
 
-// Fetches a fresh CSRF token, then POSTs. The same idempotencyKey must be reused when the
-// same intent is sent again (a retry after a lost response), so the caller owns the key.
+// Fetches a fresh CSRF token, then sends the write (POST unless options.method says PATCH). The
+// same idempotencyKey must be reused when the same intent is sent again (a retry after a lost
+// response), so the caller owns the key. "not-sent" means nothing reached the write endpoint.
 export async function apiWrite(path: string, options: WriteOptions = {}): Promise<ApiResult> {
-  const { origin, headers, signal, body, idempotencyKey } = options;
+  const { origin, headers, signal, method = "POST", body, idempotencyKey } = options;
 
   const csrf = await apiFetch(csrfPath, { origin, signal });
   if (csrf.kind === "aborted") return csrf;
   if (csrf.kind !== "success" || !isRecord(csrf.data) ||
       typeof csrf.data.csrf_token !== "string" || !csrf.data.csrf_token) {
-    return { kind: "unavailable" };
+    return { kind: "not-sent" };
   }
 
   let writeHeaders: Headers;
@@ -162,11 +245,11 @@ export async function apiWrite(path: string, options: WriteOptions = {}): Promis
     json = body === undefined ? undefined : JSON.stringify(body);
   } catch {
     // An invalid header or a body JSON cannot encode (BigInt, a cycle). Nothing was sent.
-    return { kind: "unavailable" };
+    return { kind: "not-sent" };
   }
 
   if (signal?.aborted) return { kind: "aborted" };
-  const result = await apiFetch(path, { origin, signal, method: "POST", headers: writeHeaders, body: json });
+  const result = await apiFetch(path, { origin, signal, method, headers: writeHeaders, body: json });
   // The POST may have reached the server before the caller cancelled it.
   return result.kind === "aborted" ? { kind: "unavailable" } : result;
 }
