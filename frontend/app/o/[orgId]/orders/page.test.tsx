@@ -50,6 +50,12 @@ describe("주문 페이지의 창고 담당 필터", () => {
     expect(read.serverRead).not.toHaveBeenCalled();
   });
 
+  test("상태가 없는 주소를 보내도 q와 page는 따라간다", async () => {
+    await expect(open("WAREHOUSE", { q: "SO-2026", page: "3" })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED&q=SO-2026&page=3");
+    next.redirect.mockClear();
+    await expect(open("WAREHOUSE", { q: ["a", "b"] })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED&q=a");
+  });
+
   test.each(["ALL", "DRAFT", "SHIPPED", "CONFIRMED"])("주소에 status=%s가 있으면 새로고침해도 그대로 둔다(G12)", async (status) => {
     await expect(open("WAREHOUSE", { status })).resolves.toBeTruthy();
     expect(next.redirect).not.toHaveBeenCalled();

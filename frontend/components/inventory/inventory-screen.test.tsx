@@ -106,6 +106,9 @@ function screenFor({
 }
 
 beforeEach(() => {
+  // The order detail page (S07) and the receipt page (S04) exist in these tests; the tests for the gate turn them off.
+  availableRoutes.orderDetail = true;
+  availableRoutes.receipts = true;
   routes = {};
   localStorage.clear();
   sessionStorage.clear();
@@ -120,6 +123,7 @@ beforeEach(() => {
 
 afterEach(() => {
   availableRoutes.receipts = false;
+  availableRoutes.orderDetail = false;
   vi.useRealTimers();
 });
 
@@ -283,6 +287,17 @@ describe("empty, no results and error", () => {
     expect(screen.queryByText("재고 목록을 불러오지 못했습니다")).toBeNull();
   });
 
+  test("after a failed server read, changing the filter and back reads the list again and drops the old error", async () => {
+    screenFor({ initial: initialFailed });
+    await userEvent.click(screen.getByRole("radio", { name: "판매 가능" }));
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    await userEvent.click(screen.getByRole("radio", { name: "전체" }));
+    await waitFor(() => expect(listPaths()).toHaveLength(2));
+    expect(listPaths()[1]).not.toContain("stock_state");
+    expect(await screen.findByText("수건 1호")).toBeTruthy();
+    expect(screen.queryByText("재고 목록을 불러오지 못했습니다")).toBeNull();
+  });
+
   test("a failed read after a filter change is the error state too", async () => {
     routes.balances = () => lost;
     screenFor();
@@ -305,6 +320,7 @@ describe("[입고 등록] by role", () => {
   });
 
   test("until the receipt page exists no role gets the button (it would open the in-shell 404)", () => {
+    availableRoutes.receipts = false;
     screenFor({ role: "ADMIN" });
     expect(screen.queryByRole("link", { name: /입고 등록/ })).toBeNull();
   });
@@ -375,6 +391,15 @@ describe("history panel", () => {
     expect(link.getAttribute("href")).toBe("/o/org-1/orders/o-7");
     expect(within(panel()).getByText("RC-m2")).toBeTruthy();
     expect(within(panel()).queryByRole("link", { name: /RC-m2/ })).toBeNull();
+  });
+
+  test("until the order detail page exists an order movement shows the number as text, not a link", async () => {
+    availableRoutes.orderDetail = false;
+    routes.movements = () => ok({ count: 1, next: null, previous: null, results: [orderMovement("m1")] });
+    screenFor();
+    await userEvent.click(historyButton("TWL-4001"));
+    expect(await within(panel()).findByText("SO-0007")).toBeTruthy();
+    expect(within(panel()).queryByRole("link")).toBeNull();
   });
 
   test("no history yet: the empty line, no error", async () => {
@@ -548,6 +573,33 @@ describe("unconfirmed receipt", () => {
 // ---- hand-off from ERP-S04 ----------------------------------------------------------------------------------------
 describe("hand-off from the receipt screen (G11)", () => {
   const flash = { userId, orgId, productId: "p-1", sku: "TWL-4001", quantity: 120, available: 1320, savedAt: Date.now() };
+
+  test("[입고 더 등록] is left out until the receipt page exists; the alert stays", async () => {
+    availableRoutes.receipts = false;
+    saveReceiptFlash(sessionStorage, flash);
+    screenFor({ search: "?sku=TWL-4001&product=p-1", product: "p-1", initial: initialOk(pageOf([rows[0]])) });
+    const alert = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>("[data-slot=receipt-saved-alert]");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("입고 120개를 저장했습니다");
+    expect(within(alert).queryByRole("link", { name: "입고 더 등록" })).toBeNull();
+  });
+
+  test("a sessionStorage that throws when it is read does not break the arrival: no note, the row is selected", async () => {
+    const spy = vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+    try {
+      screenFor({ search: "?sku=TWL-4001&product=p-1", product: "p-1", initial: initialOk(pageOf([rows[0]])) });
+      await act(async () => {});
+      expect(rowOf("TWL-4001").getAttribute("aria-selected")).toBe("true");
+      expect(document.querySelector("[data-slot=receipt-saved-alert]")).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   test("?product= selects the row, opens its panel, marks the row; the success alert gets the focus and the note is used once", async () => {
     saveReceiptFlash(sessionStorage, flash);

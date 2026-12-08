@@ -65,6 +65,9 @@ function SearchField({ label, placeholder, help, value, onSubmit, mode = "submit
   const [seen, setSeen] = useState(value);
   // The text last sent (or committed by the address), so a pause already answered by Enter does not send again.
   const sent = useRef(value);
+  // An IME is composing (Korean, Japanese, Chinese): the letters are not final, so no pause is counted until compositionend.
+  const [composing, setComposing] = useState(false);
+  const composingNow = useRef(false);
   if (seen !== value) {
     setSeen(value);
     sent.current = value;
@@ -76,7 +79,7 @@ function SearchField({ label, placeholder, help, value, onSubmit, mode = "submit
   const latest = useRef(onSubmit);
   latest.current = onSubmit;
   useEffect(() => {
-    if (mode !== "debounce" || draft.trim() === value || draft.trim() === sent.current) return;
+    if (mode !== "debounce" || composing || draft.trim() === value || draft.trim() === sent.current) return;
     const timer = setTimeout(() => {
       // Enter may have sent this text while the pause was running.
       if (draft.trim() === sent.current) return;
@@ -84,7 +87,7 @@ function SearchField({ label, placeholder, help, value, onSubmit, mode = "submit
       latest.current(draft.trim());
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [mode, draft, value, delayMs]);
+  }, [mode, composing, draft, value, delayMs]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -99,6 +102,7 @@ function SearchField({ label, placeholder, help, value, onSubmit, mode = "submit
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (mode === "debounce" && composingNow.current) return;
     if (mode === "debounce" && (draft.trim() === value || draft.trim() === sent.current)) return;
     sent.current = draft.trim();
     onSubmit(draft.trim());
@@ -126,6 +130,14 @@ function SearchField({ label, placeholder, help, value, onSubmit, mode = "submit
             placeholder={placeholder}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
+            onCompositionStart={() => {
+              composingNow.current = true;
+              setComposing(true);
+            }}
+            onCompositionEnd={() => {
+              composingNow.current = false;
+              setComposing(false);
+            }}
             className="pl-8"
           />
         </div>

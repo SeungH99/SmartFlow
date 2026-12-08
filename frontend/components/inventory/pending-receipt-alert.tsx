@@ -49,7 +49,8 @@ export function PendingReceiptAlert({
           <span className="font-mono text-mono">{sku}</span>{" "}
         </>
       )}
-      {`입고 ${quantity === null ? "" : `${formatCount(quantity)}개`}`}
+      {/* 「입고가」 or 「입고 120개가」: no stray space when the quantity is unknown, 가 after a vowel either way. */}
+      {quantity === null ? "입고" : `입고 ${formatCount(quantity)}개`}
     </>
   );
   return (

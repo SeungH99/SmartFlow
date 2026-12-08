@@ -207,6 +207,8 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     replaceListUrl(window, inventoryListSchema, next);
     if (options.user) {
       touched.current = true;
+      // A list the person chose is read, even if it is the one the server failed on (change a filter and back).
+      setHeld(false);
       setArmed(true);
       setNotice(null);
       // The panel belongs to a row of the list on screen; a different list closes it where the person is working.
@@ -256,7 +258,13 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     arrived.current = true;
     // The mode now, not the hook's value: while the page hydrates the hook still says "wide".
     const modeAtArrival = currentPanelMode();
-    const taken = takeReceiptFlash(window.sessionStorage, { userId, orgId, productId, now: Date.now() });
+    // Reading window.sessionStorage can throw (blocked storage, SecurityError): then there is no note and the page opens as usual.
+    let taken: ReceiptFlash | null = null;
+    try {
+      taken = takeReceiptFlash(window.sessionStorage, { userId, orgId, productId, now: Date.now() });
+    } catch {
+      taken = null;
+    }
     if (taken) setFlash(taken);
     if (!productId) return;
     const row = data?.results.find((candidate) => candidate.product.id === productId);

@@ -191,6 +191,8 @@ export function OrdersScreen({ initialState, initial }: Props) {
     replaceListUrl(window, schema, next);
     if (options.user) {
       touched.current = true;
+      // A list the person chose is read, even if it is the one the server failed on (change a filter and back).
+      setHeld(false);
       setArmed(true);
     }
   }

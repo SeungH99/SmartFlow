@@ -193,3 +193,25 @@ test("debounce mode: no 검색 button, 249ms nothing, 250ms one call with the tr
   await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
   expect(onSubmit).toHaveBeenCalledTimes(2);
 });
+
+test("debounce mode: no pause is counted while an IME is composing; it starts at compositionend", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  const onSubmit = vi.fn();
+  render(<FilterBar search={{ label: "주문 검색", value: "", onSubmit, mode: "debounce" }} />);
+  const input = screen.getByRole("textbox");
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: "ㅅ" } });
+  await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+  fireEvent.change(input, { target: { value: "수건" } });
+  await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+  expect(onSubmit).not.toHaveBeenCalled();
+  // Enter while composing only confirms the letters.
+  fireEvent.submit(input.closest("form")!);
+  expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(input);
+  await act(async () => void (await vi.advanceTimersByTimeAsync(249)));
+  expect(onSubmit).not.toHaveBeenCalled();
+  await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit).toHaveBeenCalledWith("수건");
+});

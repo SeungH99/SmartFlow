@@ -83,6 +83,8 @@ function screenFor({ role = "ADMIN", initial = initialOk(), search = "" }: { rol
 }
 
 beforeEach(() => {
+  // The order detail page (S07) exists in these tests; the tests for the gate turn it off.
+  availableRoutes.orderDetail = true;
   routes = {};
   localStorage.clear();
   sessionStorage.clear();
@@ -96,6 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   availableRoutes.ordersNew = false;
+  availableRoutes.orderDetail = false;
   vi.useRealTimers();
 });
 
@@ -213,6 +216,37 @@ describe("filters write the address and the request", () => {
   });
 });
 
+describe("the order number until the detail page exists (availableRoutes.orderDetail)", () => {
+  test("off: the number is text that can be read and selected, not a link, and no chevron", () => {
+    availableRoutes.orderDetail = false;
+    screenFor();
+    expect(screen.getByText("SO-2026-001286")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /SO-2026/ })).toBeNull();
+    expect(document.querySelector("[data-order-link]")).toBeNull();
+    expect(document.querySelector("tbody tr td:last-child svg")).toBeNull();
+  });
+
+  test("on: the number is the link to the order", () => {
+    screenFor();
+    expect(screen.getByRole("link", { name: "SO-2026-001286" }).getAttribute("href")).toBe("/o/org-1/orders/o-6");
+    expect(document.querySelector("[data-order-link]")).not.toBeNull();
+  });
+});
+
+describe("a list the server failed on", () => {
+  test("changing the filter and changing it back reads the list again, and does not show the old error", async () => {
+    screenFor({ initial: initialFailed });
+    expect(screen.getByText("주문 목록을 불러오지 못했습니다")).toBeTruthy();
+    await userEvent.click(screen.getByRole("radio", { name: "초안" }));
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    await userEvent.click(screen.getByRole("radio", { name: "전체" }));
+    await waitFor(() => expect(listPaths()).toHaveLength(2));
+    expect(listPaths()[1]).not.toContain("status=");
+    expect(await screen.findByText("SO-2026-001286")).toBeTruthy();
+    expect(screen.queryByText("주문 목록을 불러오지 못했습니다")).toBeNull();
+  });
+});
+
 // ---- roles -------------------------------------------------------------------------------------------------------
 describe("the role's first filter (G13)", () => {
   test("WAREHOUSE with no status in the address is on 확정 and reads it", async () => {
@@ -223,6 +257,16 @@ describe("the role's first filter (G13)", () => {
     expect(window.location.search).toBe("?status=ALL");
     await waitFor(() => expect(listPaths()).toHaveLength(1));
     expect(listPaths()[0]).not.toContain("status=");
+  });
+
+  test("WAREHOUSE keeps status=CONFIRMED in the address, so q and page survive a reload (the bare address is redirected)", async () => {
+    routes.orders = () => ok(rawPage(pageOf(rows, 128)));
+    screenFor({ role: "WAREHOUSE", initial: initialOk(pageOf(rows, 128)), search: "?status=CONFIRMED&q=SO" });
+    await userEvent.click(screen.getByRole("button", { name: /다음/ }));
+    expect(window.location.search).toBe("?status=CONFIRMED&q=SO&page=2");
+    await userEvent.click(screen.getByRole("radio", { name: "초안" }));
+    await userEvent.click(screen.getByRole("radio", { name: "확정" }));
+    expect(window.location.search).toBe("?status=CONFIRMED&q=SO");
   });
 
   test("WAREHOUSE with status=ALL in the address is on 전체", () => {

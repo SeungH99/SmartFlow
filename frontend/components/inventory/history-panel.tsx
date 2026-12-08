@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { RotateCw, X } from "lucide-react";
+import { availableRoutes } from "@/components/app-shell/nav-model";
 import { SupportInfo } from "@/components/access-state";
 import { KoreaTime } from "@/components/data/time";
 import { PendingValue } from "@/components/data/pending-value";
@@ -376,10 +377,13 @@ function HistoryHead({ narrow }: { narrow: boolean }) {
   );
 }
 
-// The reference: an order is a link to its detail (S07), a receipt shows its number and is not a link (the sheet). A
+// The reference: an order is a link to its detail (S07; plain text until that page exists, availableRoutes.orderDetail), a receipt shows its number and is not a link (the sheet). A
 // receipt number the server did not give is left out, nothing is made up.
 function Reference({ movement, orgId }: { movement: StockMovement; orgId: string }) {
   const { source } = movement;
+  if (source.type === "SALES_ORDER" && !availableRoutes.orderDetail) {
+    return <span className="font-mono text-mono-sm whitespace-nowrap text-default">{source.orderNo}</span>;
+  }
   if (source.type === "SALES_ORDER") {
     return (
       <a

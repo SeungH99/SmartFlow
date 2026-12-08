@@ -140,13 +140,14 @@ function SellableHelp() {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon"
           aria-label="판매 가능 뜻"
-          className="relative -my-1 -mr-2 ml-0 inline-flex size-6 cursor-pointer items-center justify-center rounded-btn text-subtle after:absolute after:-inset-2 hover:bg-surface-3 hover:text-strong aria-expanded:bg-surface-3 aria-expanded:text-strong focus-visible:focus-ring"
+          className="relative -my-1 -mr-2 ml-0 size-6 min-h-6 w-6 text-subtle after:absolute after:-inset-2 hover:text-strong aria-expanded:bg-surface-3 aria-expanded:text-strong max-md:min-h-6 max-md:w-6 pointer-coarse:min-h-6 pointer-coarse:w-6"
         >
           <Icon icon={Info} />
-        </button>
+        </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-64 p-3 text-body font-normal whitespace-normal text-default">
         {sellableHelp}
