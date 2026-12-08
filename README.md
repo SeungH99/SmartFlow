@@ -137,6 +137,26 @@ npm run typecheck
 npm run build
 ```
 
+### 브라우저 E2E (Playwright)
+
+화면 흐름은 Chromium으로 실제 브라우저를 띄워 검사합니다. 실행 중인 Compose 스택에 붙으므로 스택을 먼저 올리고 가상 계정을 시드합니다(위 "로컬 실행"과 "가상 계정 만들기").
+
+```sh
+docker compose up --build --detach --wait --wait-timeout 180
+docker compose exec -T backend python manage.py seed_demo
+cd frontend
+npm ci
+npx playwright install chromium   # 처음 한 번. Linux CI는 --with-deps를 붙입니다.
+npm run test:e2e
+```
+
+- 테스트는 `frontend/tests/e2e/`에 있고 설정은 `frontend/playwright.config.ts`입니다. 첫 흐름은 `a1-order-flow.spec.ts`로, 입고 1건 → 주문 초안 → 확정 → 창고 계정 출고를 화면으로 진행하며 실재고/예약/판매 가능이 1/0/1 → 1/1/0 → 0/0/0이 되는지와 주문 이력, 재고 이력을 확인합니다(테스트 계획 A1).
+- 나머지 스펙: `a10-batch-ship.spec.ts`(일괄 출고: 키보드만으로 선택부터 기록까지, 409, 390px와 영업 계정의 선택 UI 없음, 20건 한도, 테스트 계획 A10), `a6-screen-states.spec.ts`(390px와 1440px의 SKU 콤보박스 키보드 선택, 수량 오류, 검색 0건, 이력만 실패, 포커스 진입과 복원, 재고 부족 후 수정과 새 키 확정, 응답 유실 후 같은 키·본문 확인, A6), `a5-session-org.spec.ts`(로그아웃, 세션 만료, CSRF 실패 구분, 조직 전환과 늦은 응답, A5). 응답 유실과 이력 실패는 `page.route`로 만듭니다.
+- 주소는 `E2E_BASE_URL`(기본 `http://127.0.0.1:3000`), 계정 비밀번호는 `E2E_DEMO_PASSWORD`, 없으면 `DEMO_PASSWORD`, 없으면 저장소 루트 `.env`의 `DEMO_PASSWORD`를 읽습니다.
+- 테스트는 서로 순서에 기대지 않습니다. 각자 실재고와 예약이 0인 상품 하나를 받아 쓰고 끝나면 0으로 돌려놓습니다. 중간에 실패해도 뒷정리가 남은 예약과 재고를 비웁니다. 그래도 "0인 상품이 없다"는 오류가 나면 `docker compose down --volumes` 뒤 다시 올리고 시드합니다.
+- 실패하면 `frontend/playwright-report/`(HTML 리포트)와 `frontend/test-results/`(트레이스, 스크린샷)가 남습니다. `npx playwright show-report`와 `npx playwright show-trace <trace.zip>`으로 엽니다. CI의 `브라우저 E2E` 작업은 같은 명령을 돌리고 실패하면 두 폴더를 `playwright-report` 아티팩트로 올립니다.
+- 새 스펙은 `tests/e2e/fixtures.ts`의 `test`를 가져다 씁니다: `pageAs(역할)`은 역할 계정으로 로그인한 새 브라우저 페이지, `apiAs(역할)`은 같은 계정의 API 클라이언트(`helpers/api.ts`로 입고, 주문 초안, 확정, 출고를 화면 없이 만듭니다), `idleProducts(n)`은 빈 상품입니다.
+
 시작에 실패하면 `docker compose ps -a`와 해당 서비스 로그에서 중단 지점을 확인합니다. Nginx 액세스 로그에는 HTTP 메서드, 응답 상태, 처리 시간과 Django가 반환한 요청 ID를 기록합니다. 진단 내용을 공유할 때는 `.env`, 요청 본문, 비밀번호, 쿠키 및 CSRF 토큰을 제외합니다.
 
 현재 로컬 작업공간의 설계 문서를 참고할 수 있습니다. [시스템 아키텍처](<Docs/시스템 아키텍처.md>) · [API 명세서](<Docs/API 명세서.md>)

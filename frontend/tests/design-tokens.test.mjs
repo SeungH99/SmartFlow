@@ -643,7 +643,8 @@ function sourceFiles(directory) {
   const files = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      if (["node_modules", ".next", "tests"].includes(entry.name)) continue;
+      // playwright-report와 test-results는 E2E가 만드는 산출물이다(.gitignore 대상이라 Tailwind도 읽지 않는다).
+      if (["node_modules", ".next", "tests", "playwright-report", "test-results"].includes(entry.name)) continue;
       files.push(...sourceFiles(new URL(`${entry.name}/`, directory)));
     } else if (!entry.name.includes(".test.") && /\.(?:[cm]?[jt]sx?|mdx?|html)$/.test(entry.name)) {
       files.push(new URL(entry.name, directory));

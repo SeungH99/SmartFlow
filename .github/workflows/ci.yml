@@ -111,3 +111,58 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+
+  # 브라우저 E2E(Playwright, Chromium). 개발 구성 Compose 스택을 따로 띄우고 가상 계정을 시드한 뒤
+  # 게이트웨이(http://127.0.0.1:3000)에 붙는다. 운영 구성 검사는 backend 작업이 맡는다.
+  e2e:
+    name: 브라우저 E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      # .env.example에는 로컬 가상 데이터용 예제 값만 있다. 테스트가 같은 DEMO_PASSWORD를 읽는다.
+      - name: 예제 값으로 .env 생성
+        run: cp .env.example .env
+
+      - name: 스택 빌드와 기동
+        run: docker compose up --build --detach --wait --wait-timeout 180
+
+      - name: 가상 계정 시드
+        run: docker compose exec -T backend python manage.py seed_demo
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 프런트엔드 의존성 설치
+        working-directory: frontend
+        run: npm ci
+
+      # Chromium만 설치한다. --with-deps가 브라우저 실행에 필요한 시스템 라이브러리까지 apt로 깐다.
+      - name: Playwright Chromium 설치
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: E2E 실행
+        working-directory: frontend
+        run: npm run test:e2e
+
+      # 실패하면 HTML 리포트와 트레이스, 스크린샷을 내려받아 볼 수 있게 올린다.
+      - name: 실패 시 Playwright 리포트 업로드
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
+
+      - name: 실패 시 서비스 상태와 로그
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail 200
