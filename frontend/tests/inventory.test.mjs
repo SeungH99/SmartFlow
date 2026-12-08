@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import {
+  mergeMovements,
+  movementTypeLabels,
+  nextHistoryPage,
+  readFailureCause,
+  receiptFlashKey,
+  receiptFlashTtlMs,
+  saveReceiptFlash,
+  stockBalancesPath,
+  stockMovementsPath,
+  stockTotalPath,
+  takeReceiptFlash,
+} from "../lib/inventory.ts";
+import { initialListState, inventoryListSchema, withFilterChange } from "../lib/list-query.ts";
+
+const orgId = "org-1";
+
+function memory() {
+  const map = new Map();
+  return {
+    map,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => void map.set(key, String(value)),
+    removeItem: (key) => void map.delete(key),
+  };
+}
+
+const flash = { userId: "u-1", orgId, productId: "p-1", sku: "TWL-4080", quantity: 120, available: 1360, savedAt: 1_000_000 };
+const who = { userId: "u-1", orgId, productId: "p-1", now: 1_000_000 + 1000 };
+
+test("list request path: the address state becomes the API query, the same way for the page and the browser", () => {
+  const initial = initialListState(inventoryListSchema);
+  assert.equal(stockBalancesPath(orgId, initial), "/api/v1/organizations/org-1/stock-balances/?page=1");
+  const filtered = withFilterChange(withFilterChange(initial, { search: "TWL" }), { filters: { stock_state: "OUT_OF_STOCK" } });
+  const path = stockBalancesPath(orgId, filtered);
+  assert.match(path, /[?&]sku=TWL(&|$)/);
+  assert.match(path, /[?&]stock_state=OUT_OF_STOCK(&|$)/);
+});
+
+test("total path asks for one row on page 1 with no filter", () => {
+  assert.equal(stockTotalPath(orgId), "/api/v1/organizations/org-1/stock-balances/?page=1&page_size=1");
+});
+
+test("history path: product_id, page and 20 rows, org id encoded", () => {
+  assert.equal(
+    stockMovementsPath("org/1", "p-1", 2),
+    "/api/v1/organizations/org%2F1/stock-movements/?product_id=p-1&page=2&page_size=20",
+  );
+});
+
+test("movement type words", () => {
+  assert.deepEqual(movementTypeLabels, { RECEIPT: "입고", RESERVE: "확정 예약", SHIP: "출고" });
+});
+
+test("nextHistoryPage: more only while loaded rows are fewer than the count", () => {
+  assert.equal(nextHistoryPage(1, 45), 2);
+  assert.equal(nextHistoryPage(2, 45), 3);
+  assert.equal(nextHistoryPage(3, 45), undefined);
+  assert.equal(nextHistoryPage(1, 20), undefined);
+  assert.equal(nextHistoryPage(1, 0), undefined);
+});
+
+test("mergeMovements keeps the first of each id and the order", () => {
+  const row = (id) => ({ id });
+  const merged = mergeMovements([[row("a"), row("b")], [row("b"), row("c")], [row("a"), row("d")]]);
+  assert.deepEqual(merged.map((r) => r.id), ["a", "b", "c", "d"]);
+});
+
+test("read failure words", () => {
+  assert.equal(readFailureCause("unavailable"), "서버가 응답하지 않았습니다.");
+  assert.equal(readFailureCause("aborted"), "서버가 응답하지 않았습니다.");
+  assert.equal(readFailureCause("shape"), "서버 응답을 읽지 못했습니다.");
+  assert.equal(readFailureCause("problem"), "서버가 요청을 처리하지 못했습니다.");
+});
+
+test("receipt flash is used once: the second take finds nothing", () => {
+  const storage = memory();
+  assert.equal(saveReceiptFlash(storage, flash), true);
+  assert.deepEqual(takeReceiptFlash(storage, who), flash);
+  assert.equal(storage.map.has(receiptFlashKey), false);
+  assert.equal(takeReceiptFlash(storage, who), null);
+});
+
+test("receipt flash is dropped for another user or organization, and still removed", () => {
+  for (const other of [{ ...who, userId: "u-2" }, { ...who, orgId: "org-2" }]) {
+    const storage = memory();
+    saveReceiptFlash(storage, flash);
+    assert.equal(takeReceiptFlash(storage, other), null);
+    assert.equal(storage.map.has(receiptFlashKey), false);
+  }
+});
+
+test("receipt flash waits for its own arrival: another address leaves it, an expired one removes it", () => {
+  const storage = memory();
+  saveReceiptFlash(storage, flash);
+  assert.equal(takeReceiptFlash(storage, { ...who, productId: null }), null);
+  assert.equal(takeReceiptFlash(storage, { ...who, productId: "p-2" }), null);
+  assert.equal(storage.map.has(receiptFlashKey), true);
+  assert.equal(takeReceiptFlash(storage, { ...who, productId: null, now: flash.savedAt + receiptFlashTtlMs + 1 }), null);
+  assert.equal(storage.map.has(receiptFlashKey), false);
+});
+
+test("receipt flash that is expired or from the future gives nothing", () => {
+  for (const now of [flash.savedAt + receiptFlashTtlMs + 1, flash.savedAt - 120_000]) {
+    const storage = memory();
+    saveReceiptFlash(storage, flash);
+    assert.equal(takeReceiptFlash(storage, { ...who, now }), null);
+    assert.equal(storage.map.has(receiptFlashKey), false);
+  }
+});
+
+test("a damaged note is removed and gives nothing", () => {
+  for (const raw of ["not json", "[]", JSON.stringify({ ...flash, quantity: -1 }), JSON.stringify({ ...flash, sku: "" })]) {
+    const storage = memory();
+    storage.setItem(receiptFlashKey, raw);
+    assert.equal(takeReceiptFlash(storage, who), null);
+    assert.equal(storage.map.has(receiptFlashKey), false);
+  }
+});
+
+test("a storage that throws gives nothing instead of an error", () => {
+  const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); }, removeItem: () => { throw new Error("blocked"); } };
+  assert.equal(saveReceiptFlash(broken, flash), false);
+  assert.equal(takeReceiptFlash(broken, who), null);
+});
+
+test("lib/inventory.ts stays erasable: relative .ts imports only (CRLF-safe read)", () => {
+  const source = readFileSync(new URL("../lib/inventory.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  for (const line of source.split("\n").filter((l) => l.startsWith("import "))) {
+    assert.match(line, /from "\.\/[\w-]+\.ts";$/, line);
+  }
+  assert.doesNotMatch(source, /\benum\s|\bnamespace\s/);
+});

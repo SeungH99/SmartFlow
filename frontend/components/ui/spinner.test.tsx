@@ -19,6 +19,12 @@ test("회전은 motion-safe에서만 켜고 reduced-motion에서는 돌지 않�
   expect(names()).toEqual(expect.arrayContaining(["motion-reduce:border-dashed", "motion-reduce:border-r-current"]));
 });
 
+test("thin: the 1.5px stroke of the small spinner replaces the 2px one", () => {
+  render(<Spinner thin />);
+  expect(names()).toContain("spinner-stroke-thin");
+  expect(names()).not.toContain("border-2");
+});
+
 test("className으로 크기를 바꿀 수 있다", () => {
   render(<Spinner className="size-2.5" />);
   expect(names()).toContain("size-2.5");

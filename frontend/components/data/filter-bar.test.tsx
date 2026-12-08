@@ -50,6 +50,15 @@ test("typing does not search; Enter submits the trimmed text once", async () => 
   expect(onSubmit).toHaveBeenCalledWith("twl-40");
 });
 
+test("the 검색 button submits the trimmed text the same way as Enter (Decisions 138)", async () => {
+  const { onSubmit } = setup();
+  await userEvent.type(screen.getByRole("textbox"), "  TWL ");
+  expect(onSubmit).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "검색" }));
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit).toHaveBeenCalledWith("TWL");
+});
+
 test("clearing the text and pressing Enter submits an empty search", async () => {
   const onSubmit = vi.fn();
   render(<FilterBar search={{ label: "SKU 검색", value: "twl", onSubmit }} />);
@@ -92,7 +101,10 @@ test("choosing another segment calls onChange; pressing the pressed one does not
 
 test("the segment is one Tab stop and arrows move between the choices", async () => {
   const { onChange } = setup();
+  // The search field, the 검색 button, then the segment.
   await userEvent.tab();
+  await userEvent.tab();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "검색" }));
   await userEvent.tab();
   const items = screen.getAllByRole("radio");
   expect(document.activeElement).toBe(items[0]);
@@ -135,7 +147,9 @@ test("the / key is left alone with a modifier or inside another field", async ()
 test("widths follow the breakpoints (280, 240, full) and the fields stack below 768px", () => {
   const { container } = setup();
   const form = container.querySelector("form")!;
-  expect(form.className.split(/\s+/)).toEqual(expect.arrayContaining(["max-md:w-full", "md:w-60", "xl:w-70"]));
+  expect(form.className.split(/\s+/)).toContain("max-md:w-full");
+  // The 280/240 widths belong to the field (label and input), so the 검색 button sits beside it.
+  expect(form.firstElementChild!.className.split(/\s+/)).toEqual(expect.arrayContaining(["max-md:flex-1", "md:w-60", "xl:w-70"]));
   expect(screen.getByRole("status").className).toContain("max-md:w-full");
 });
 

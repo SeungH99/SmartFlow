@@ -3,12 +3,14 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Search } from "lucide-react";
 import { Icon } from "@/components/icon";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 // DESIGN FilterBar (SB S03 and S05): a search field, a status segment, and on the right a status line.
-//   search   body font input with a magnifier, labelled above. The text is sent when the person submits (Enter), not on
-//            every key (Rulings G15), so the screen's onSubmit writes the address and the list is read again.
+//   search   body font input with a magnifier, labelled above. The text is sent when the person submits, by Enter or by the
+//            [검색] button beside the input, never on every key (Rulings G15, DESIGN Decisions 138), so the screen's
+//            onSubmit writes the address and the list is read again.
 //            `help` is the one-line hint ("SKU 앞부분", G15). It sits inside the label as small text, the way DESIGN Field
 //            writes a unit or a requirement, so the row of fields keeps one height and the hint is read with the label.
 //   segment  Radix ToggleGroup type="single": one Tab stop, arrows move, the pressed one is an ink pill. Pressing the
@@ -75,33 +77,33 @@ function SearchField({ label, placeholder, help, value, onSubmit }: SearchProps)
   }
 
   return (
-    <form
-      role="search"
-      onSubmit={submit}
-      className="flex min-w-0 flex-col gap-2 max-md:w-full md:w-60 xl:w-70"
-    >
-      <label htmlFor={id} className="text-label text-muted">
-        {label}
-        {help && <span className="ml-1 font-normal text-subtle">{help}</span>}
-      </label>
-      <div className="relative flex items-center">
-        <span aria-hidden="true" className="pointer-events-none absolute left-3 inline-flex text-subtle">
-          <Icon icon={Search} />
-        </span>
-        <Input
-          ref={input}
-          id={id}
-          type="text"
-          inputMode="search"
-          enterKeyHint="search"
-          autoComplete="off"
-          aria-keyshortcuts="/"
-          placeholder={placeholder}
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          className="pl-8"
-        />
+    <form role="search" onSubmit={submit} className="flex min-w-0 items-end gap-2 max-md:w-full">
+      <div className="flex min-w-0 flex-col gap-2 max-md:flex-1 md:w-60 xl:w-70">
+        <label htmlFor={id} className="text-label text-muted">
+          {label}
+          {help && <span className="ml-1 font-normal text-subtle">{help}</span>}
+        </label>
+        <div className="relative flex items-center">
+          <span aria-hidden="true" className="pointer-events-none absolute left-3 inline-flex text-subtle">
+            <Icon icon={Search} />
+          </span>
+          <Input
+            ref={input}
+            id={id}
+            type="text"
+            inputMode="search"
+            enterKeyHint="search"
+            autoComplete="off"
+            aria-keyshortcuts="/"
+            placeholder={placeholder}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            className="pl-8"
+          />
+        </div>
       </div>
+      {/* The submit button of the form. A secondary button: the page's one accent button is the page head's. */}
+      <Button type="submit">검색</Button>
     </form>
   );
 }

@@ -1,0 +1,615 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+const api = vi.hoisted(() => ({ apiFetch: vi.fn(), apiWrite: vi.fn() }));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
+
+import { availableRoutes } from "@/components/app-shell/nav-model";
+import { ShellContext } from "@/components/app-shell/shell-context";
+import { ToastProvider } from "@/components/ui/toast";
+import type { ApiResult } from "@/lib/api";
+import type { Role } from "@/lib/auth";
+import type { Page, StockBalance } from "@/lib/erp";
+import { saveReceiptFlash } from "@/lib/inventory";
+import { initialListState, inventoryListSchema, parseListQuery } from "@/lib/list-query";
+import { QueryProvider } from "@/lib/query";
+import { browserWriteStore } from "@/lib/write-store";
+import { InventoryScreen, type InitialRead } from "./inventory-screen";
+
+const orgId = "org-1";
+const userId = "user-1";
+
+// ---- fixtures ---------------------------------------------------------------------------------------------------
+function balance(n: number, onHand: number, reserved: number): StockBalance {
+  return {
+    product: { id: `p-${n}`, sku: `TWL-${4000 + n}`, name: `수건 ${n}호` },
+    onHand,
+    reserved,
+    available: onHand - reserved,
+    updatedAt: "2026-12-08T05:00:00Z",
+  };
+}
+
+const rows = [balance(1, 1240, 40), balance(2, 300, 300), balance(3, 80, 10)];
+const pageOf = (results: StockBalance[], count = results.length): Page<StockBalance> => ({ count, next: null, previous: null, results });
+const rawBalance = (row: StockBalance) => ({
+  product: row.product,
+  on_hand: row.onHand,
+  reserved: row.reserved,
+  available: row.available,
+  updated_at: row.updatedAt,
+});
+const rawPage = (page: Page<StockBalance>) => ({ ...page, results: page.results.map(rawBalance) });
+
+const ok = (data: unknown): ApiResult => ({ kind: "success", status: 200, data }) as ApiResult;
+const problem = (status: number, code: string): ApiResult => ({ kind: "problem", problem: { status, code, requestId: "req-1" } }) as ApiResult;
+const lost: ApiResult = { kind: "unavailable" };
+
+function movement(id: string, delta = 120) {
+  return {
+    id,
+    product: rows[0].product,
+    type: "RECEIPT",
+    on_hand_delta: delta,
+    reserved_delta: 0,
+    actor: { user_id: "u-9", display_name: "김창고" },
+    occurred_at: "2026-12-08T04:00:00Z",
+    source: { type: "RECEIPT", receipt_id: `r-${id}`, receipt_no: `RC-${id}` },
+  };
+}
+function orderMovement(id: string) {
+  return {
+    ...movement(id, 0),
+    type: "RESERVE",
+    on_hand_delta: 0,
+    reserved_delta: 5,
+    source: { type: "SALES_ORDER", order_id: "o-7", order_line_id: "l-1", order_no: "SO-0007" },
+  };
+}
+const movementPage = (ids: string[], count: number) => ({ count, next: null, previous: null, results: ids.map((id) => movement(id)) });
+
+const initialOk = (page = pageOf(rows)): InitialRead => ({ at: Date.UTC(2026, 11, 8, 5, 0, 0), page, failure: null });
+const initialFailed: InitialRead = { at: Date.UTC(2026, 11, 8, 5, 0, 0), page: null, failure: { kind: "unavailable" } };
+
+// ---- harness ----------------------------------------------------------------------------------------------------
+type Routes = { balances?: (path: string) => ApiResult | Promise<ApiResult>; movements?: (path: string) => ApiResult | Promise<ApiResult> };
+let routes: Routes = {};
+
+function listPaths() {
+  return api.apiFetch.mock.calls.map(([path]) => String(path)).filter((path) => path.includes("stock-balances/"));
+}
+function historyPaths() {
+  return api.apiFetch.mock.calls.map(([path]) => String(path)).filter((path) => path.includes("stock-movements/"));
+}
+
+function screenFor({
+  role = "ADMIN",
+  initial = initialOk(),
+  search = "",
+  product = null,
+}: { role?: Role; initial?: InitialRead; search?: string; product?: string | null } = {}) {
+  window.history.replaceState(null, "", `/o/${orgId}/inventory${search}`);
+  const initialState = parseListQuery(inventoryListSchema, Object.fromEntries(new URLSearchParams(search)));
+  const shell = { organization: { id: orgId, name: "한빛리빙(가상)", role }, canSwitch: false, userId, displayName: "박도윤" };
+  const tree: ReactNode = (
+    <ShellContext.Provider value={shell}>
+      <QueryProvider userId={userId} orgId={orgId}>
+        <ToastProvider>
+          <InventoryScreen initialState={initialState} initial={initial} productId={product} />
+        </ToastProvider>
+      </QueryProvider>
+    </ShellContext.Provider>
+  );
+  return render(tree);
+}
+
+beforeEach(() => {
+  routes = {};
+  localStorage.clear();
+  sessionStorage.clear();
+  api.apiFetch.mockReset();
+  api.apiWrite.mockReset();
+  api.apiFetch.mockImplementation(async (path: string) => {
+    if (path.includes("stock-movements/")) return routes.movements ? routes.movements(path) : ok(movementPage([], 0));
+    if (path.includes("stock-balances/")) return routes.balances ? routes.balances(path) : ok(rawPage(pageOf(rows)));
+    return problem(404, "NOT_FOUND");
+  });
+});
+
+afterEach(() => {
+  availableRoutes.receipts = false;
+  vi.useRealTimers();
+});
+
+const historyButton = (sku: string) => screen.getByRole("button", { name: `${sku} 변경 이력` });
+const rowOf = (sku: string) => historyButton(sku).closest("tr")!;
+const status = () => screen.getAllByRole("status").find((node) => node.getAttribute("aria-live") === "polite" && node.className.includes("ml-auto"))!;
+
+// ---- list -------------------------------------------------------------------------------------------------------
+describe("list", () => {
+  test("the rows the server sent are the first data: nothing is read on mount", async () => {
+    screenFor();
+    expect(screen.getByText("수건 1호")).toBeTruthy();
+    await act(async () => {});
+    expect(listPaths()).toEqual([]);
+    expect(historyPaths()).toEqual([]);
+  });
+
+  test("판매 가능 is the server's number and the most prominent in its row", () => {
+    screenFor();
+    const [first] = within(rowOf("TWL-4001")).getAllByText(/^\d/).filter((node) => node.className.includes("text-strong"));
+    expect(first.textContent).toBe("1,200");
+    const muted = within(rowOf("TWL-4001")).getByText("1,240");
+    expect(muted.className).not.toContain("text-strong");
+    // 1,240 - 40 is worked out by the server; the screen shows the field it was given.
+    expect(within(rowOf("TWL-4001")).getByText("40")).toBeTruthy();
+  });
+
+  test("a row with nothing to sell says 판매 불가 and shows 0", () => {
+    screenFor();
+    const row = rowOf("TWL-4002");
+    expect(within(row).getByText("판매 불가")).toBeTruthy();
+    expect(within(row).getByText("0")).toBeTruthy();
+  });
+
+  test("the help button opens the plain meaning of 판매 가능", async () => {
+    screenFor();
+    await userEvent.click(screen.getByRole("button", { name: "판매 가능 뜻" }));
+    expect(await screen.findByText("실재고에서 확정 주문이 예약한 수량을 뺀 값입니다. 새 주문에 쓸 수 있는 수량입니다.")).toBeTruthy();
+  });
+});
+
+describe("filters write the address and the request", () => {
+  test("the stock state changes the URL and reads the list with it", async () => {
+    screenFor();
+    await userEvent.click(screen.getByRole("radio", { name: "판매 불가" }));
+    expect(window.location.search).toBe("?stock_state=OUT_OF_STOCK");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("stock_state=OUT_OF_STOCK");
+    expect(listPaths()[0]).toContain("page=1");
+  });
+
+  test("search is sent by Enter, and by the 검색 button, never per keystroke", async () => {
+    screenFor();
+    const input = screen.getByRole("textbox", { name: /SKU 검색/ });
+    await userEvent.type(input, "TWL-40");
+    await act(async () => {});
+    expect(listPaths()).toEqual([]);
+    expect(window.location.search).toBe("");
+    await userEvent.type(input, "{Enter}");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(window.location.search).toBe("?sku=TWL-40");
+    expect(listPaths()[0]).toContain("sku=TWL-40");
+
+    await userEvent.clear(input);
+    await userEvent.type(input, "ABC");
+    await userEvent.click(screen.getByRole("button", { name: "검색" }));
+    await waitFor(() => expect(listPaths()).toHaveLength(2));
+    expect(window.location.search).toBe("?sku=ABC");
+  });
+
+  test("a page change keeps the filter and goes to the URL", async () => {
+    routes.balances = () => ok(rawPage(pageOf(rows, 120)));
+    screenFor({ initial: initialOk(pageOf(rows, 120)), search: "?stock_state=AVAILABLE" });
+    await userEvent.click(screen.getByRole("button", { name: /다음/ }));
+    expect(window.location.search).toContain("page=2");
+    expect(window.location.search).toContain("stock_state=AVAILABLE");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+  });
+});
+
+describe("the 300ms rule (G16)", () => {
+  test("a request the person starts is busy at once and shows the skeleton only after 300ms", async () => {
+    let finish: (result: ApiResult) => void = () => {};
+    routes.balances = () => new Promise<ApiResult>((resolve) => (finish = resolve));
+    screenFor();
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    fireEvent.click(screen.getByRole("radio", { name: "판매 불가" }));
+    const region = () => document.querySelector<HTMLElement>("[data-slot='busy-region']")!;
+    await act(async () => {});
+    expect(region().getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByText("수건 1호")).toBeTruthy();
+    expect(status().textContent).toBe("재고를 불러오는 중");
+    await act(async () => void vi.advanceTimersByTime(299));
+    expect(screen.queryByText("수건 1호")).not.toBeNull();
+    await act(async () => void vi.advanceTimersByTime(1));
+    expect(screen.queryByText("수건 1호")).toBeNull();
+    expect(region().getAttribute("aria-busy")).toBe("true");
+    await act(async () => {
+      finish(ok(rawPage(pageOf([rows[1]]))));
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(region().hasAttribute("aria-busy")).toBe(false);
+    expect(screen.getByText("수건 2호")).toBeTruthy();
+  });
+
+  test("a refresh nobody asked for (the list read again behind a receipt) is not busy", async () => {
+    const view = screenFor();
+    api.apiFetch.mockClear();
+    await act(async () => {});
+    expect(document.querySelector("[data-slot='busy-region']")!.hasAttribute("aria-busy")).toBe(false);
+    view.unmount();
+  });
+});
+
+// ---- empty and error ----------------------------------------------------------------------------------------------
+describe("empty, no results and error", () => {
+  test("first empty: no SKU to receive, no reset button", () => {
+    screenFor({ initial: initialOk(pageOf([])) });
+    expect(screen.getByText("입고할 수 있는 SKU가 없습니다")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "필터 초기화" })).toBeNull();
+  });
+
+  test("no results: the unfiltered total is N, shown as 「N건 중 0건」, and the reset restores the list with a toast", async () => {
+    routes.balances = (path) => {
+      if (path.includes("page_size=1")) return ok(rawPage(pageOf([rows[0]], 87)));
+      if (path.includes("sku=ZZZ")) return ok(rawPage(pageOf([])));
+      return ok(rawPage(pageOf(rows, 3)));
+    };
+    screenFor({ initial: initialOk(pageOf([])), search: "?sku=ZZZ" });
+    expect(screen.getByText("조건에 맞는 SKU가 없습니다")).toBeTruthy();
+    expect(await screen.findByText(/87건 중 0건/)).toBeTruthy();
+    expect(screen.getByText(/SKU 앞부분: ZZZ/)).toBeTruthy();
+    expect(screen.queryByText("입고할 수 있는 SKU가 없습니다")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "필터 초기화" }));
+    expect(window.location.search).toBe("");
+    expect(await screen.findByText("필터를 초기화했습니다. 3개 SKU")).toBeTruthy();
+    expect(screen.getByText("수건 1호")).toBeTruthy();
+  });
+
+  test("the total is not read while nothing is filtered or the list has rows", async () => {
+    screenFor();
+    await act(async () => {});
+    expect(listPaths().filter((path) => path.includes("page_size=1"))).toEqual([]);
+  });
+
+  test("the server read failed: the list starts in the error state with the filter and a retry, and reads nothing by itself", async () => {
+    screenFor({ initial: initialFailed, search: "?sku=TWL&stock_state=AVAILABLE" });
+    expect(screen.getByText("재고 목록을 불러오지 못했습니다")).toBeTruthy();
+    expect(screen.getByText(/서버가 응답하지 않았습니다/)).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: /SKU 검색/ })).toHaveProperty("value", "TWL");
+    expect(screen.getByText("한빛리빙(가상)")).toBeTruthy();
+    await act(async () => {});
+    expect(listPaths()).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: /다시 시도/ }));
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("sku=TWL");
+    expect(listPaths()[0]).toContain("stock_state=AVAILABLE");
+    expect(await screen.findByText("수건 1호")).toBeTruthy();
+    expect(screen.queryByText("재고 목록을 불러오지 못했습니다")).toBeNull();
+  });
+
+  test("a failed read after a filter change is the error state too", async () => {
+    routes.balances = () => lost;
+    screenFor();
+    await userEvent.click(screen.getByRole("radio", { name: "판매 가능" }));
+    expect(await screen.findByText("재고 목록을 불러오지 못했습니다")).toBeTruthy();
+  });
+});
+
+describe("[입고 등록] by role", () => {
+  test.each([
+    ["ADMIN", true],
+    ["WAREHOUSE", true],
+    ["SALES", false],
+  ] as const)("%s: button is %s once the receipt page exists", (role, shown) => {
+    availableRoutes.receipts = true;
+    screenFor({ role });
+    const link = screen.queryByRole("link", { name: /입고 등록/ });
+    expect(link !== null).toBe(shown);
+    if (link) expect(link.getAttribute("href")).toBe("/o/org-1/receipts/new");
+  });
+
+  test("until the receipt page exists no role gets the button (it would open the in-shell 404)", () => {
+    screenFor({ role: "ADMIN" });
+    expect(screen.queryByRole("link", { name: /입고 등록/ })).toBeNull();
+  });
+});
+
+// ---- history panel -----------------------------------------------------------------------------------------------
+describe("history panel", () => {
+  const panel = () => document.querySelector<HTMLElement>("[data-slot='history-panel']")!;
+
+  test("opens from the row button, shows the numbers of the row, and moves the focus to its title", async () => {
+    routes.movements = () => ok(movementPage(["m1", "m2"], 2));
+    screenFor();
+    await userEvent.click(historyButton("TWL-4001"));
+    await waitFor(() => expect(historyPaths()).toHaveLength(1));
+    expect(historyPaths()[0]).toContain("product_id=p-1");
+    expect(historyPaths()[0]).toContain("page=1");
+    const title = within(panel()).getByRole("heading", { name: "재고 변경 이력" });
+    expect(document.activeElement).toBe(title);
+    expect(within(panel()).getByText("TWL-4001")).toBeTruthy();
+    expect(within(panel()).getByText("1,200")).toBeTruthy();
+    expect(rowOf("TWL-4001").getAttribute("aria-selected")).toBe("true");
+    expect(await within(panel()).findAllByText(/김창고/)).toHaveLength(2);
+  });
+
+  test("closing hands the focus back to the row's history button and clears the selection", async () => {
+    screenFor();
+    await userEvent.click(historyButton("TWL-4001"));
+    await userEvent.click(within(panel()).getByRole("button", { name: "이력 패널 닫기" }));
+    expect(document.querySelector("[data-slot='history-panel']")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(historyButton("TWL-4001")));
+    expect(rowOf("TWL-4001").getAttribute("aria-selected")).toBeNull();
+  });
+
+  test("pressing the same row's button again closes it, another row's button switches it", async () => {
+    screenFor();
+    await userEvent.click(historyButton("TWL-4001"));
+    await userEvent.click(historyButton("TWL-4003"));
+    expect(within(panel()).getByText("TWL-4003")).toBeTruthy();
+    expect(document.activeElement).toBe(within(panel()).getByRole("heading", { name: "재고 변경 이력" }));
+    await userEvent.click(historyButton("TWL-4003"));
+    expect(document.querySelector("[data-slot='history-panel']")).toBeNull();
+  });
+
+  test("[더 보기] reads the next 20, drops a row that came on two pages, and toasts the count that is new", async () => {
+    const first = Array.from({ length: 20 }, (_, i) => `m${i + 1}`);
+    const second = ["m20", ...Array.from({ length: 4 }, (_, i) => `n${i + 1}`)];
+    routes.movements = (path) => (path.includes("page=2") ? ok(movementPage(second, 25)) : ok(movementPage(first, 25)));
+    screenFor();
+    await userEvent.click(historyButton("TWL-4001"));
+    await within(panel()).findByText("RC-m1");
+    expect(within(panel()).getAllByRole("listitem")).toHaveLength(20);
+
+    await userEvent.click(within(panel()).getByRole("button", { name: /더 보기/ }));
+    await within(panel()).findByText("RC-n4");
+    expect(historyPaths().at(-1)).toContain("page=2");
+    // 24 distinct movements: m20 was on both pages and counts once.
+    expect(within(panel()).getAllByRole("listitem")).toHaveLength(24);
+    expect(await screen.findByText("이력 4건을 더 불러왔습니다")).toBeTruthy();
+    expect(within(panel()).getByText("모든 이력을 표시했습니다")).toBeTruthy();
+    expect(within(panel()).queryByRole("button", { name: /더 보기/ })).toBeNull();
+  });
+
+  test("an order movement links to the order, a receipt shows its number", async () => {
+    routes.movements = () => ok({ count: 2, next: null, previous: null, results: [orderMovement("m1"), movement("m2")] });
+    screenFor();
+    await userEvent.click(historyButton("TWL-4001"));
+    const link = await within(panel()).findByRole("link", { name: /SO-0007/ });
+    expect(link.getAttribute("href")).toBe("/o/org-1/orders/o-7");
+    expect(within(panel()).getByText("RC-m2")).toBeTruthy();
+    expect(within(panel()).queryByRole("link", { name: /RC-m2/ })).toBeNull();
+  });
+
+  test("no history yet: the empty line, no error", async () => {
+    screenFor();
+    await userEvent.click(historyButton("TWL-4001"));
+    expect(await within(panel()).findByText("변경 이력이 없습니다")).toBeTruthy();
+    expect(within(panel()).queryByText("이력을 불러오지 못했습니다")).toBeNull();
+  });
+
+  test("a failed history read is shown inside the panel only: the list and the numbers stay, and retry reads it again", async () => {
+    let fail = true;
+    routes.movements = () => (fail ? lost : ok(movementPage(["m1"], 1)));
+    screenFor();
+    await userEvent.click(historyButton("TWL-4001"));
+    expect(await within(panel()).findByText("이력을 불러오지 못했습니다")).toBeTruthy();
+    expect(within(panel()).getByText(/재고 수량은 표와 위 요약 그대로입니다/)).toBeTruthy();
+    // The list is untouched and its quantities and the panel summary are the same numbers.
+    expect(screen.queryByText("재고 목록을 불러오지 못했습니다")).toBeNull();
+    expect(screen.getByText("수건 2호")).toBeTruthy();
+    expect(within(panel()).getByText("1,200")).toBeTruthy();
+
+    fail = false;
+    await userEvent.click(within(panel()).getByRole("button", { name: /다시 시도/ }));
+    expect(await within(panel()).findByText("RC-m1")).toBeTruthy();
+    expect(within(panel()).queryByText("이력을 불러오지 못했습니다")).toBeNull();
+  });
+
+  test("404: the panel names nothing about the object", async () => {
+    routes.movements = () => problem(404, "NOT_FOUND");
+    screenFor();
+    await userEvent.click(historyButton("TWL-4001"));
+    expect(await within(panel()).findByText("이력을 찾을 수 없습니다")).toBeTruthy();
+    expect(within(panel()).queryByText("TWL-4001")).toBeNull();
+    expect(within(panel()).queryByText("수건 1호")).toBeNull();
+    expect(within(panel()).queryByText("1,200")).toBeNull();
+    expect(within(panel()).queryByText("이력을 불러오지 못했습니다")).toBeNull();
+  });
+
+  test("below 1024px it is a Sheet that takes the focus on its title and gives it back on close", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    try {
+      screenFor();
+      await userEvent.click(historyButton("TWL-4001"));
+      const dialog = await screen.findByRole("dialog");
+      const title = within(dialog).getByRole("heading", { name: "재고 변경 이력" });
+      await waitFor(() => expect(document.activeElement).toBe(title));
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(historyButton("TWL-4001")));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+// ---- unconfirmed receipt ------------------------------------------------------------------------------------------
+describe("unconfirmed receipt", () => {
+  const sentAt = Date.UTC(2026, 11, 8, 4, 59, 30);
+  function plant({ recheckUsed = false } = {}) {
+    browserWriteStore().save(
+      { userId, orgId, action: "receipt", target: "collection" },
+      {
+        key: "11111111-1111-4111-8111-111111111111",
+        method: "POST",
+        path: `/api/v1/organizations/${orgId}/receipts/`,
+        body: { product_id: "p-1", quantity: 120 },
+        sentAt,
+        recheckUsed,
+        requestId: "req-lost-1",
+        leaveMarker: true,
+      },
+    );
+  }
+  const receiptBody = {
+    id: "r-1",
+    receipt_no: "RC-0001",
+    product: rows[0].product,
+    quantity: 120,
+    balance: { on_hand: 1360, reserved: 40, available: 1320 },
+    movement_id: "m-1",
+    created_at: "2026-12-08T05:01:00Z",
+  };
+  const pendingAlert = () => document.querySelector<HTMLElement>("[data-slot='pending-receipt-alert']");
+
+  test("the warning shows the request ID, the time to the second, the sentence and [결과 확인]", async () => {
+    plant();
+    screenFor();
+    const alert = await waitFor(() => {
+      const node = pendingAlert();
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(within(alert).getByText("입고 결과를 아직 확인하지 못했습니다")).toBeTruthy();
+    expect(within(alert).getByText("req-lost-1")).toBeTruthy();
+    expect(alert.textContent).toMatch(/\d{2}:\d{2}:\d{2}/);
+    expect(alert.textContent).toContain("처음 요청이 반영되지 않았으면 [결과 확인]을 누를 때 반영됩니다.");
+    expect(within(alert).getByRole("button", { name: "결과 확인" })).toBeTruthy();
+  });
+
+  test("the row shows the last confirmed 판매 가능 and 실재고 as pending values, and 예약 as it is", async () => {
+    plant();
+    screenFor();
+    await waitFor(() => expect(pendingAlert()).not.toBeNull());
+    const row = rowOf("TWL-4001");
+    expect(row.getAttribute("data-row-state")).toBe("unconfirmed");
+    const pendingValues = row.querySelectorAll("[data-slot='pending-value']");
+    expect(pendingValues).toHaveLength(2);
+    expect([...pendingValues].map((node) => node.querySelector("[data-slot='pending-value-number']")!.textContent)).toEqual(["1,200", "1,240"]);
+    // Other rows are untouched.
+    expect(rowOf("TWL-4003").querySelectorAll("[data-slot='pending-value']")).toHaveLength(0);
+  });
+
+  test("no expected quantity is ever shown: 1,200 + 120 = 1,320 and 1,240 + 120 = 1,360 appear nowhere in the table or the panel", async () => {
+    plant();
+    screenFor();
+    await waitFor(() => expect(pendingAlert()).not.toBeNull());
+    const table = document.querySelector("table")!;
+    expect(table.textContent).not.toContain("1,320");
+    expect(table.textContent).not.toContain("1,360");
+    await userEvent.click(historyButton("TWL-4001"));
+    const text = document.querySelector("[data-slot='history-panel']")!.textContent!;
+    expect(text).not.toContain("1,320");
+    expect(text).not.toContain("1,360");
+    expect(text).toContain("1,200");
+  });
+
+  test("[결과 확인] with the server's answer replaces the values with the confirmed ones, marks the row and says so", async () => {
+    plant();
+    api.apiWrite.mockResolvedValue({ kind: "success", status: 200, data: receiptBody });
+    routes.balances = () => ok(rawPage(pageOf([balance(1, 1360, 40), rows[1], rows[2]])));
+    screenFor();
+    await userEvent.click(await screen.findByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(pendingAlert()).toBeNull());
+    const row = rowOf("TWL-4001");
+    expect(row.querySelectorAll("[data-slot='pending-value']")).toHaveLength(0);
+    expect(row.getAttribute("data-row-state")).toBeNull();
+    expect(within(row).getByText("1,320")).toBeTruthy();
+    expect(within(row).getByText("1,360")).toBeTruthy();
+    expect(row.className).toContain("row-mark");
+    expect(await screen.findByText("수량을 다시 읽었습니다")).toBeTruthy();
+    // The success alert of the hand-off says what the server confirmed.
+    expect(document.querySelector("[data-slot='receipt-saved-alert']")!.textContent).toContain("판매 가능 1,320개");
+    expect(api.apiWrite).toHaveBeenCalledTimes(1);
+  });
+
+  test("still unconfirmed after the one check: the pending values stay and the button is gone", async () => {
+    plant();
+    api.apiWrite.mockResolvedValue(lost);
+    screenFor();
+    await userEvent.click(await screen.findByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "결과 확인" })).toBeNull());
+    expect(pendingAlert()).not.toBeNull();
+    expect(rowOf("TWL-4001").querySelectorAll("[data-slot='pending-value']")).toHaveLength(2);
+    expect(pendingAlert()!.textContent).not.toContain("[결과 확인]을 누를 때");
+    expect(screen.queryByText("수량을 다시 읽었습니다")).toBeNull();
+  });
+
+  test("a check used before a reload has no button from the start", async () => {
+    plant({ recheckUsed: true });
+    screenFor();
+    await waitFor(() => expect(pendingAlert()).not.toBeNull());
+    expect(screen.queryByRole("button", { name: "결과 확인" })).toBeNull();
+  });
+});
+
+// ---- hand-off from ERP-S04 ----------------------------------------------------------------------------------------
+describe("hand-off from the receipt screen (G11)", () => {
+  const flash = { userId, orgId, productId: "p-1", sku: "TWL-4001", quantity: 120, available: 1320, savedAt: Date.now() };
+
+  test("?product= selects the row, opens its panel, marks the row; the success alert gets the focus and the note is used once", async () => {
+    saveReceiptFlash(sessionStorage, flash);
+    window.history.replaceState(null, "", `/o/${orgId}/inventory?sku=TWL-4001&product=p-1`);
+    screenFor({ search: "?sku=TWL-4001&product=p-1", product: "p-1", initial: initialOk(pageOf([rows[0]])) });
+    const alert = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>("[data-slot='receipt-saved-alert']");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("TWL-4001");
+    expect(alert.textContent).toContain("입고 120개를 저장했습니다. 판매 가능 1,320개");
+    expect(within(alert).getByRole("link", { name: "입고 더 등록" }).getAttribute("href")).toBe("/o/org-1/receipts/new");
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+    expect(rowOf("TWL-4001").getAttribute("aria-selected")).toBe("true");
+    expect(rowOf("TWL-4001").className).toContain("row-mark");
+    expect(document.querySelector("[data-slot='history-panel']")).not.toBeNull();
+    // The note is gone: another arrival does not show the alert again.
+    expect(sessionStorage.getItem("smartflow:receipt-flash")).toBeNull();
+  });
+
+  test("below 1024px the panel waits for the history button, so the Sheet does not cover the alert the focus went to", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    try {
+      saveReceiptFlash(sessionStorage, flash);
+      screenFor({ search: "?sku=TWL-4001&product=p-1", product: "p-1", initial: initialOk(pageOf([rows[0]])) });
+      const alert = await waitFor(() => {
+        const node = document.querySelector<HTMLElement>("[data-slot='receipt-saved-alert']");
+        expect(node).not.toBeNull();
+        return node!;
+      });
+      await waitFor(() => expect(document.activeElement).toBe(alert));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(rowOf("TWL-4001").getAttribute("aria-selected")).toBe("true");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("without a note the panel opens and no alert is drawn", async () => {
+    screenFor({ search: "?product=p-3", product: "p-3" });
+    expect(rowOf("TWL-4003").getAttribute("aria-selected")).toBe("true");
+    expect(document.querySelector("[data-slot='history-panel']")).not.toBeNull();
+    expect(document.querySelector("[data-slot='receipt-saved-alert']")).toBeNull();
+    expect(rowOf("TWL-4003").className).not.toContain("row-mark");
+  });
+
+  test("a note for another user is dropped and not shown", async () => {
+    saveReceiptFlash(sessionStorage, { ...flash, userId: "someone-else" });
+    screenFor({ search: "?product=p-1", product: "p-1" });
+    await act(async () => {});
+    expect(document.querySelector("[data-slot='receipt-saved-alert']")).toBeNull();
+    expect(sessionStorage.getItem("smartflow:receipt-flash")).toBeNull();
+  });
+
+  test("closing the panel removes ?product= from the address and keeps the other filters", async () => {
+    screenFor({ search: "?sku=TWL&product=p-1", product: "p-1", initial: initialOk(pageOf([rows[0]])) });
+    await userEvent.click(within(document.querySelector<HTMLElement>("[data-slot='history-panel']")!).getByRole("button", { name: "이력 패널 닫기" }));
+    expect(window.location.search).toBe("?sku=TWL");
+  });
+});
+
+test("initialListState is the plain list", () => {
+  expect(initialListState(inventoryListSchema).page).toBe(1);
+});
