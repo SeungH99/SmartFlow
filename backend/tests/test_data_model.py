@@ -1,0 +1,571 @@
+"""T2 데이터 모델 검증: catalog, inventory, idempotency의 DB 제약.
+
+거절 테스트는 모델 검증을 거치지 않는 raw SQL로 PostgreSQL에 직접 쓴다.
+각 실패 문장은 transaction.atomic 안에서 실행해 테스트가 이어지게 하고,
+실패 뒤 행 수가 그대로인지 확인한다(검증 계획 A5 DB 부분, A8).
+"""
+
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from django.core.management import call_command
+from django.db import IntegrityError, connection, transaction
+
+from catalog.models import Product, normalize_sku
+from idempotency.models import IdempotencyRecord
+from inventory.models import Receipt, StockBalance, StockMovement
+from organizations.models import Membership, Organization, Role, User
+
+pytestmark = pytest.mark.django_db
+
+INT_MAX = 2147483647
+
+
+def new_id():
+    return uuid.uuid4()
+
+
+def row_count(table):
+    with connection.cursor() as cursor:
+        cursor.execute(f"SELECT count(*) FROM {table}")
+        return cursor.fetchone()[0]
+
+
+def insert(table, **columns):
+    names = ", ".join(columns)
+    marks = ", ".join(["%s"] * len(columns))
+    with connection.cursor() as cursor:
+        cursor.execute(f"INSERT INTO {table} ({names}) VALUES ({marks})", list(columns.values()))
+
+
+def assert_rejected(table, constraint, **columns):
+    """raw INSERT가 이름 있는 제약으로 거절되고 행이 늘지 않았음을 확인한다."""
+    before = row_count(table)
+    with pytest.raises(IntegrityError) as raised:
+        with transaction.atomic():
+            insert(table, **columns)
+    assert raised.value.__cause__.diag.constraint_name == constraint
+    assert row_count(table) == before
+
+
+@pytest.fixture
+def world():
+    org_a = Organization.objects.create(name="가상 A")
+    org_b = Organization.objects.create(name="가상 B")
+    user_a = User.objects.create(username="user-a")
+    user_b = User.objects.create(username="user-b")
+    Membership.objects.create(org=org_a, user=user_a, role=Role.WAREHOUSE)
+    Membership.objects.create(org=org_b, user=user_b, role=Role.WAREHOUSE)
+    product_a1 = Product.objects.create(org=org_a, sku="AAA-1", name="A 상품 1")
+    product_a2 = Product.objects.create(org=org_a, sku="AAA-2", name="A 상품 2")
+    product_b1 = Product.objects.create(org=org_b, sku="AAA-1", name="B 상품 1")
+    receipt_a1 = Receipt.objects.create(org=org_a, product=product_a1, quantity=5, received_by_user=user_a)
+    return SimpleNamespace(
+        org_a=org_a,
+        org_b=org_b,
+        user_a=user_a,
+        user_b=user_b,
+        product_a1=product_a1,
+        product_a2=product_a2,
+        product_b1=product_b1,
+        receipt_a1=receipt_a1,
+    )
+
+
+def balance_columns(org, product, on_hand=0, reserved=0):
+    return dict(org_id=org.id, product_id=product.id, on_hand=on_hand, reserved=reserved)
+
+
+def receipt_columns(org, product, user, quantity=1):
+    return dict(id=new_id(), org_id=org.id, product_id=product.id, quantity=quantity, received_by_user_id=user.id)
+
+
+def movement_columns(org, product, user, type, on_hand_delta, reserved_delta, receipt_id=None, order_line_id=None):
+    return dict(
+        id=new_id(),
+        org_id=org.id,
+        product_id=product.id,
+        type=type,
+        on_hand_delta=on_hand_delta,
+        reserved_delta=reserved_delta,
+        actor_user_id=user.id,
+        receipt_id=receipt_id,
+        order_line_id=order_line_id,
+    )
+
+
+def idempotency_columns(org, user, **overrides):
+    columns = dict(
+        id=new_id(),
+        org_id=org.id,
+        user_id=user.id,
+        operation="receipt.create",
+        target_key="collection",
+        key=new_id(),
+        request_hash="0" * 64,
+        response_status=None,
+        response_body=None,
+    )
+    columns.update(overrides)
+    return columns
+
+
+# ---------- Product ----------
+
+
+def test_sku_is_normalized_on_save_and_by_helper(world):
+    assert normalize_sku(" twl 4080\tgy\n") == "TWL4080GY"
+    product = Product.objects.create(org=world.org_a, sku="  mug-350 cr ", name="머그")
+    product.refresh_from_db()
+    assert product.sku == "MUG-350CR"
+
+
+def test_duplicate_sku_through_save_is_rejected_after_normalization(world):
+    before = Product.objects.count()
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            Product.objects.create(org=world.org_a, sku=" aaa-1 ", name="대소문자와 공백만 다름")
+    assert Product.objects.count() == before
+
+
+def test_same_sku_is_allowed_in_another_organization(world):
+    assert world.product_a1.sku == world.product_b1.sku
+
+
+@pytest.mark.parametrize("sku", ["aaa-9", "AAA 9", "AAA-9 ", "\tAAA-9", "AAA\n9", ""])
+def test_raw_insert_of_unnormalized_sku_is_rejected(world, sku):
+    assert_rejected(
+        "catalog_product", "product_sku_normalized", id=new_id(), org_id=world.org_a.id, sku=sku, name="x"
+    )
+
+
+def test_raw_duplicate_sku_is_rejected(world):
+    assert_rejected("catalog_product", "product_org_sku_uniq", id=new_id(), org_id=world.org_a.id, sku="AAA-1", name="x")
+
+
+def test_update_to_unnormalized_sku_is_rejected(world):
+    with pytest.raises(IntegrityError) as raised:
+        with transaction.atomic():
+            Product.objects.filter(pk=world.product_a2.pk).update(sku="aaa-2")
+    assert raised.value.__cause__.diag.constraint_name == "product_sku_normalized"
+    world.product_a2.refresh_from_db()
+    assert world.product_a2.sku == "AAA-2"
+
+
+# ---------- StockBalance ----------
+
+
+def test_balance_accepts_valid_rows_and_the_upper_limit(world):
+    insert("inventory_stockbalance", **balance_columns(world.org_a, world.product_a1, INT_MAX, INT_MAX))
+    insert("inventory_stockbalance", **balance_columns(world.org_a, world.product_a2, 5, 2))
+    assert row_count("inventory_stockbalance") == 2
+
+
+def test_balance_rejects_other_organization_product(world):
+    assert_rejected(
+        "inventory_stockbalance", "stock_balance_org_product_fk", **balance_columns(world.org_a, world.product_b1)
+    )
+    assert_rejected(
+        "inventory_stockbalance", "stock_balance_org_product_fk", **balance_columns(world.org_b, world.product_a1)
+    )
+
+
+@pytest.mark.parametrize(
+    ("on_hand", "reserved"),
+    [(1, 2), (0, 1), (5, -1), (-1, -1), (-1, 0), (INT_MAX + 1, 0), (INT_MAX + 1, INT_MAX + 1)],
+    ids=["reserved>on_hand", "reserved>0 on zero", "negative reserved", "negative both", "negative on_hand",
+         "on_hand over limit", "both over limit"],
+)
+def test_balance_rejects_out_of_range_quantities(world, on_hand, reserved):
+    assert_rejected(
+        "inventory_stockbalance",
+        "stock_balance_bounds",
+        **balance_columns(world.org_a, world.product_a1, on_hand, reserved),
+    )
+
+
+def test_balance_update_cannot_break_bounds(world):
+    StockBalance.objects.create(org=world.org_a, product=world.product_a1, on_hand=3, reserved=1)
+    with pytest.raises(IntegrityError) as raised:
+        with transaction.atomic():
+            StockBalance.objects.filter(org=world.org_a, product=world.product_a1).update(reserved=4)
+    assert raised.value.__cause__.diag.constraint_name == "stock_balance_bounds"
+    balance = StockBalance.objects.get(org=world.org_a, product=world.product_a1)
+    assert (balance.on_hand, balance.reserved) == (3, 1)
+
+
+def test_balance_primary_key_allows_one_row_per_product(world):
+    insert("inventory_stockbalance", **balance_columns(world.org_a, world.product_a1))
+    assert_rejected(
+        "inventory_stockbalance", "inventory_stockbalance_pkey", **balance_columns(world.org_a, world.product_a1)
+    )
+
+
+# ---------- Receipt ----------
+
+
+@pytest.mark.parametrize("quantity", [0, -1])
+def test_receipt_rejects_non_positive_quantity(world, quantity):
+    assert_rejected(
+        "inventory_receipt",
+        "receipt_quantity_positive",
+        **receipt_columns(world.org_a, world.product_a1, world.user_a, quantity),
+    )
+
+
+def test_receipt_rejects_other_organization_product(world):
+    assert_rejected(
+        "inventory_receipt",
+        "receipt_org_product_fk",
+        **receipt_columns(world.org_a, world.product_b1, world.user_a),
+    )
+
+
+def test_receipt_rejects_user_without_membership_in_the_organization(world):
+    assert_rejected(
+        "inventory_receipt",
+        "receipt_org_received_by_membership_fk",
+        **receipt_columns(world.org_a, world.product_a1, world.user_b),
+    )
+
+
+def test_receipt_keeps_working_after_membership_is_deactivated(world):
+    Membership.objects.filter(org=world.org_a, user=world.user_a).update(is_active=False)
+    insert("inventory_receipt", **receipt_columns(world.org_a, world.product_a1, world.user_a))
+
+
+# ---------- StockMovement ----------
+
+
+def test_movement_accepts_each_valid_ledger_row(world):
+    line_a, line_b = new_id(), new_id()
+    rows = [
+        movement_columns(world.org_a, world.product_a1, world.user_a, "RECEIPT", 5, 0, receipt_id=world.receipt_a1.id),
+        movement_columns(world.org_a, world.product_a1, world.user_a, "RESERVE", 0, 3, order_line_id=line_a),
+        movement_columns(world.org_a, world.product_a1, world.user_a, "SHIP", -3, -3, order_line_id=line_a),
+        movement_columns(world.org_a, world.product_a1, world.user_a, "RESERVE", 0, 1, order_line_id=line_b),
+    ]
+    for columns in rows:
+        insert("inventory_stockmovement", **columns)
+    assert row_count("inventory_stockmovement") == 4
+
+
+def test_movement_rejects_other_organization_product(world):
+    receipt_id = world.receipt_a1.id
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_org_product_fk",
+        **movement_columns(world.org_a, world.product_b1, world.user_a, "RECEIPT", 5, 0, receipt_id=receipt_id),
+    )
+
+
+def test_movement_rejects_actor_without_membership_in_the_organization(world):
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_org_actor_membership_fk",
+        **movement_columns(
+            world.org_a, world.product_a1, world.user_b, "RECEIPT", 5, 0, receipt_id=world.receipt_a1.id
+        ),
+    )
+
+
+def test_movement_rejects_receipt_of_a_different_sku_in_the_same_organization(world):
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_org_product_receipt_fk",
+        **movement_columns(
+            world.org_a, world.product_a2, world.user_a, "RECEIPT", 5, 0, receipt_id=world.receipt_a1.id
+        ),
+    )
+
+
+def test_movement_rejects_receipt_of_another_organization(world):
+    receipt_b = Receipt.objects.create(
+        org=world.org_b, product=world.product_b1, quantity=2, received_by_user=world.user_b
+    )
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_org_product_receipt_fk",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RECEIPT", 2, 0, receipt_id=receipt_b.id),
+    )
+
+
+def test_movement_rejects_unknown_receipt(world):
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_org_product_receipt_fk",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RECEIPT", 5, 0, receipt_id=new_id()),
+    )
+
+
+INVALID_LEDGER_ROWS = {
+    "unknown type": ("ADJUST", 5, 0, "receipt", None),
+    "RECEIPT without source": ("RECEIPT", 5, 0, None, None),
+    "RECEIPT with order line": ("RECEIPT", 5, 0, None, "line"),
+    "RECEIPT with both sources": ("RECEIPT", 5, 0, "receipt", "line"),
+    "RECEIPT zero": ("RECEIPT", 0, 0, "receipt", None),
+    "RECEIPT negative": ("RECEIPT", -5, 0, "receipt", None),
+    "RECEIPT with reserved delta": ("RECEIPT", 5, 5, "receipt", None),
+    "RESERVE without source": ("RESERVE", 0, 3, None, None),
+    "RESERVE with receipt": ("RESERVE", 0, 3, "receipt", None),
+    "RESERVE with both sources": ("RESERVE", 0, 3, "receipt", "line"),
+    "RESERVE zero": ("RESERVE", 0, 0, None, "line"),
+    "RESERVE negative": ("RESERVE", 0, -3, None, "line"),
+    "RESERVE with on_hand delta": ("RESERVE", 3, 3, None, "line"),
+    "SHIP without source": ("SHIP", -3, -3, None, None),
+    "SHIP with receipt": ("SHIP", -3, -3, "receipt", None),
+    "SHIP positive": ("SHIP", 3, 3, None, "line"),
+    "SHIP zero": ("SHIP", 0, 0, None, "line"),
+    "SHIP deltas differ": ("SHIP", -3, -2, None, "line"),
+    "SHIP on_hand only": ("SHIP", -3, 0, None, "line"),
+    "SHIP reserved only": ("SHIP", 0, -3, None, "line"),
+}
+
+
+@pytest.mark.parametrize("case", list(INVALID_LEDGER_ROWS), ids=list(INVALID_LEDGER_ROWS))
+def test_movement_rejects_invalid_type_source_delta_combinations(world, case):
+    type, on_hand_delta, reserved_delta, receipt, line = INVALID_LEDGER_ROWS[case]
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_type_source_deltas",
+        **movement_columns(
+            world.org_a,
+            world.product_a1,
+            world.user_a,
+            type,
+            on_hand_delta,
+            reserved_delta,
+            receipt_id=world.receipt_a1.id if receipt else None,
+            order_line_id=new_id() if line else None,
+        ),
+    )
+
+
+def test_second_receipt_movement_for_the_same_receipt_is_rejected(world):
+    insert(
+        "inventory_stockmovement",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RECEIPT", 5, 0, receipt_id=world.receipt_a1.id),
+    )
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_receipt_type_uniq",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RECEIPT", 5, 0, receipt_id=world.receipt_a1.id),
+    )
+
+
+def test_second_movement_of_the_same_type_for_one_order_line_is_rejected(world):
+    line = new_id()
+    for type, on_hand_delta, reserved_delta in [("RESERVE", 0, 2), ("SHIP", -2, -2)]:
+        insert(
+            "inventory_stockmovement",
+            **movement_columns(
+                world.org_a, world.product_a1, world.user_a, type, on_hand_delta, reserved_delta, order_line_id=line
+            ),
+        )
+        assert_rejected(
+            "inventory_stockmovement",
+            "stock_movement_order_line_type_uniq",
+            **movement_columns(
+                world.org_a, world.product_a1, world.user_a, type, on_hand_delta, reserved_delta, order_line_id=line
+            ),
+        )
+
+
+# ---------- IdempotencyRecord ----------
+
+
+def test_idempotency_accepts_claimed_and_completed_rows(world):
+    insert("idempotency_idempotencyrecord", **idempotency_columns(world.org_a, world.user_a))
+    for status in (200, 201, 409):
+        insert(
+            "idempotency_idempotencyrecord",
+            **idempotency_columns(
+                world.org_a, world.user_a, response_status=status, response_body='{"ok": true}'
+            ),
+        )
+    assert row_count("idempotency_idempotencyrecord") == 4
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"response_status": 201},
+        {"response_body": '{"ok": true}'},
+        {"response_status": 500, "response_body": '{"ok": true}'},
+        {"response_status": 0, "response_body": '{"ok": true}'},
+        {"response_status": 202, "response_body": '{"ok": true}'},
+    ],
+    ids=["status only", "body only", "status 500", "status 0", "status 202"],
+)
+def test_idempotency_rejects_half_filled_or_invalid_response(world, overrides):
+    assert_rejected(
+        "idempotency_idempotencyrecord",
+        "idempotency_response_together",
+        **idempotency_columns(world.org_a, world.user_a, **overrides),
+    )
+
+
+def test_idempotency_scope_is_unique_per_full_key(world):
+    key = new_id()
+    base = idempotency_columns(world.org_a, world.user_a, key=key)
+    insert("idempotency_idempotencyrecord", **base)
+    for change in ({}, {"request_hash": "f" * 64}):
+        assert_rejected(
+            "idempotency_idempotencyrecord",
+            "idempotency_scope_uniq",
+            **{**base, "id": new_id(), **change},
+        )
+    # 범위의 한 열이라도 다르면 다른 요청이다.
+    Membership.objects.create(org=world.org_a, user=world.user_b, role=Role.SALES)
+    for change in ({"operation": "order.create"}, {"target_key": str(new_id())}, {"user_id": world.user_b.id}):
+        insert("idempotency_idempotencyrecord", **{**base, "id": new_id(), **change})
+    assert row_count("idempotency_idempotencyrecord") == 4
+
+
+def test_idempotency_rejects_user_without_membership_in_the_organization(world):
+    assert_rejected(
+        "idempotency_idempotencyrecord",
+        "idempotency_org_user_membership_fk",
+        **idempotency_columns(world.org_a, world.user_b),
+    )
+
+
+def test_idempotency_null_body_is_stored_as_sql_null(world):
+    record = IdempotencyRecord.objects.create(
+        org=world.org_a, user=world.user_a, operation="x", target_key="collection", key=new_id(), request_hash="0" * 64
+    )
+    record.refresh_from_db()
+    assert record.response_status is None and record.response_body is None
+    assert record.created_at is not None
+
+
+# ---------- 삭제 거절과 스키마 ----------
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("catalog_product", "id"),
+        ("inventory_receipt", "id"),
+        ("organizations_membership", "user_id"),
+    ],
+)
+def test_referenced_history_rows_cannot_be_deleted(world, table, column):
+    world_row = {
+        "catalog_product": world.product_a1.id,
+        "inventory_receipt": world.receipt_a1.id,
+        "organizations_membership": world.user_a.id,
+    }[table]
+    insert(
+        "inventory_stockmovement",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RECEIPT", 5, 0, receipt_id=world.receipt_a1.id),
+    )
+    insert("inventory_stockbalance", **balance_columns(world.org_a, world.product_a1, 5, 0))
+    before = row_count(table)
+    with pytest.raises(IntegrityError):
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute(f"DELETE FROM {table} WHERE {column} = %s", [world_row])
+    assert row_count(table) == before
+
+
+def test_orm_delete_is_protected(world):
+    from django.db.models import ProtectedError
+
+    StockMovement.objects.create(
+        org=world.org_a,
+        product=world.product_a1,
+        type="RECEIPT",
+        on_hand_delta=5,
+        reserved_delta=0,
+        actor_user=world.user_a,
+        receipt=world.receipt_a1,
+    )
+    with pytest.raises(ProtectedError):
+        world.receipt_a1.delete()
+    with pytest.raises(ProtectedError):
+        world.product_a1.delete()
+    assert Receipt.objects.filter(pk=world.receipt_a1.pk).exists()
+    assert Product.objects.filter(pk=world.product_a1.pk).exists()
+
+
+EXPECTED_FOREIGN_KEYS = {
+    "stock_balance_org_product_fk": ("inventory_stockbalance", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
+    "receipt_org_product_fk": ("inventory_receipt", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
+    "receipt_org_received_by_membership_fk": ("inventory_receipt", "FOREIGN KEY (org_id, received_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "stock_movement_org_product_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
+    "stock_movement_org_actor_membership_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, actor_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "stock_movement_org_product_receipt_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, product_id, receipt_id) REFERENCES inventory_receipt(org_id, product_id, id)"),
+    "idempotency_org_user_membership_fk": ("idempotency_idempotencyrecord", "FOREIGN KEY (org_id, user_id) REFERENCES organizations_membership(org_id, user_id)"),
+}
+
+
+def composite_foreign_keys():
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT conname, conrelid::regclass::text, pg_get_constraintdef(oid), confdeltype
+            FROM pg_constraint
+            WHERE contype = 'f' AND array_length(conkey, 1) > 1
+            """
+        )
+        return {name: (table, definition, deltype) for name, table, definition, deltype in cursor.fetchall()}
+
+
+def test_composite_foreign_keys_exist_without_cascading_delete():
+    found = composite_foreign_keys()
+    assert {name: (table, definition) for name, (table, definition, _) in found.items()} == EXPECTED_FOREIGN_KEYS
+    assert {deltype for _, _, deltype in found.values()} == {"a"}  # NO ACTION
+
+
+def test_indexes_match_erd_section_five():
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT indexname, indexdef FROM pg_indexes WHERE tablename IN "
+            "('inventory_stockmovement', 'catalog_product', 'idempotency_idempotencyrecord')"
+        )
+        indexes = dict(cursor.fetchall())
+    assert "(org_id, occurred_at DESC, id DESC)" in indexes["stock_mv_org_time_idx"]
+    assert "(org_id, product_id, occurred_at DESC, id DESC)" in indexes["stock_mv_org_product_time_idx"]
+    receipt_index = indexes["stock_movement_receipt_type_uniq"]
+    assert "UNIQUE" in receipt_index and "(org_id, receipt_id, type)" in receipt_index
+    assert "WHERE (receipt_id IS NOT NULL)" in receipt_index
+    line_index = indexes["stock_movement_order_line_type_uniq"]
+    assert "UNIQUE" in line_index and "(org_id, order_line_id, type)" in line_index
+    assert "WHERE (order_line_id IS NOT NULL)" in line_index
+    assert "(org_id, sku)" in indexes["product_org_sku_uniq"]
+    assert "(org_id, id)" in indexes["product_org_id_uniq"]
+    assert "(org_id, user_id, operation, target_key, key)" in indexes["idempotency_scope_uniq"]
+
+
+# ---------- 마이그레이션 되돌리기와 재적용 ----------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_new_app_migrations_reverse_and_reapply():
+    def tables():
+        with connection.cursor() as cursor:
+            return {
+                name
+                for name in connection.introspection.table_names(cursor)
+                if name.startswith(("catalog_", "inventory_", "idempotency_"))
+            }
+
+    all_tables = {
+        "catalog_product",
+        "inventory_stockbalance",
+        "inventory_receipt",
+        "inventory_stockmovement",
+        "idempotency_idempotencyrecord",
+    }
+    assert tables() == all_tables
+    try:
+        call_command("migrate", "idempotency", "zero", verbosity=0)
+        assert "idempotency_idempotencyrecord" not in tables()
+        # catalog를 되돌리면 이를 참조하는 inventory도 함께 되돌려진다.
+        call_command("migrate", "catalog", "zero", verbosity=0)
+        assert tables() == set()
+    finally:
+        call_command("migrate", verbosity=0)
+    assert tables() == all_tables
+    assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS)

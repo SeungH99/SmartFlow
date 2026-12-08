@@ -25,6 +25,9 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "rest_framework",
     "organizations",
+    "catalog",
+    "inventory",
+    "idempotency",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
