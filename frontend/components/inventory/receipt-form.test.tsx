@@ -506,6 +506,10 @@ describe("results keep what the person typed", () => {
     expect(document.activeElement).toBe(alert);
     expect(alert.textContent).toContain("req-91c0aa57");
     kept();
+    // The classification of a first-send 409 keeps our request stored (75번): the form stays locked with its input until the
+    // person has seen the original result. A reload then offers the one check, and a 409 there frees the form (tested below).
+    expect(skuBox().readOnly).toBe(true);
+    expect(browserWriteStore().load(scope)?.body).toEqual({ product_id: "p-1", quantity: 120 });
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
   });
 

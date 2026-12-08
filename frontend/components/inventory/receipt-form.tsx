@@ -357,7 +357,11 @@ export function ReceiptForm() {
                   ) : (
                     formatCount(picked.onHand)
                   )}
-                  개 · <KoreaTime value={picked.readAt} style="list" /> 기준
+                  <span className={unconfirmed ? "ml-1" : undefined}>개</span>
+                  {" · "}
+                  <span className="whitespace-nowrap">
+                    <KoreaTime value={picked.readAt} style="list" /> 기준
+                  </span>
                 </>
               ) : (
                 "현재 조직의 SKU만 검색됩니다."
