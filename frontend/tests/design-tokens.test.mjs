@@ -411,12 +411,17 @@ test("진입·퇴장 모션은 토큰 시간의 keyframes이고 투명도와 이
   assert.match(shifts("motion-toast"), /--motion-y: var\(--shift-dialog\)/);
   assert.equal([...shifts("motion-popover").matchAll(/var\(--shift-popover\)/g)].length, 4);
   const keyframes = atRules(globals, "keyframes");
-  assert.deepEqual(sorted(keyframes.map(({ name }) => name)), ["motion-enter", "motion-exit", "pulse"]);
+  assert.deepEqual(sorted(keyframes.map(({ name }) => name)), ["motion-enter", "motion-exit", "pulse", "row-mark-fade"]);
   for (const { name, body } of keyframes) {
     const properties = [...body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map(([, property, value]) => [property, value]);
     // pulse는 Tailwind 기본을 덮어쓴 맥박이다. 투명도만 바꾼다.
     if (name === "pulse") {
       assert.deepEqual(properties, [["opacity", "var(--opacity-pulse-min)"]], name);
+      continue;
+    }
+    // row-mark-fade: 방금 바뀐 행의 틴트. 등록한 색 속성 하나만 보간하고 숫자나 위치는 건드리지 않는다.
+    if (name === "row-mark-fade") {
+      assert.deepEqual(properties, [["--row-mark", "var(--success-bg)"], ["--row-mark", "transparent"]], name);
       continue;
     }
     assert.deepEqual(properties.map(([property]) => property), ["opacity", "transform"], name);
@@ -683,6 +688,51 @@ test("앱 셸 유틸리티: 토스트 자리는 하단 막대를 피해 가운�
   assert.match(toast, /--motion-y: var\(--shift-dialog\)/);
   assert.match(toast, /animation: motion-enter var\(--dur-control\)/);
   assert.match(toast, /animation: motion-exit var\(--dur-control\)/);
+});
+
+test("토스트 자리는 본문 열의 가운데다: 내비게이션이나 레일 오른쪽에서 시작하고 폭은 본문과 같다", () => {
+  const css = squash(compiler.build(["toast-viewport"]));
+  // 뷰포트 전체(inset-inline: 0)가 아니라 내비게이션 폭만큼 안쪽에서 시작한다.
+  assert.doesNotMatch(css, /inset-inline: 0/);
+  assert.match(css, /--toast-inset: 0px;/);
+  assert.match(css, /inset-inline-start: var\(--toast-inset\)/);
+  // 본문(main)의 폭: 남는 폭과 content-max 중 작은 쪽. 가운데 정렬은 이 폭 안에서다.
+  assert.match(css, /width: min\(calc\(100% - var\(--toast-inset\)\), var\(--content-max\)\)/);
+  assert.match(css, /justify-content: center/);
+  // 768px 미만: 내비게이션 열이 없다(0px). 768px 이상 레일, 1024px 이상 내비게이션.
+  assert.match(css, /@media \(min-width: 768px\) \{ bottom: var\(--space-6\); --toast-inset: var\(--rail-width\); \}/);
+  assert.match(css, /@media \(min-width: 1024px\) \{ --toast-inset: var\(--nav-width\); \}/);
+  // 1024~1279px에서 이력 패널이 열려 내비게이션이 레일로 접히면 자리도 레일 기준이다(shell-nav와 같은 조건).
+  assert.match(
+    css,
+    /@media \(min-width: 1024px\) and \(max-width: 1279px\) \{ :root:has\(\[data-shell\] \[data-history-open\]\) & \{ --toast-inset: var\(--rail-width\); \} \}/,
+  );
+  // 높이는 그대로다: 하단 막대 위 16px, 768px 이상은 아래에서 24px.
+  assert.match(css, /bottom: calc\(var\(--bottom-bar-height, env\(safe-area-inset-bottom, 0px\)\) \+ var\(--space-4\)\)/);
+  // 레일과 내비게이션의 폭 값이 토큰이다.
+  assert.match(tokens, /--nav-width: 240px/);
+  assert.match(tokens, /--rail-width: 64px/);
+  assert.match(tokens, /--content-max: 1440px/);
+});
+
+test("방금 바뀐 행 표시(row-mark): success-bg 틴트가 fade-row-mark 동안 ease-move로 한 번 빠진다", () => {
+  const css = squash(compiler.build(["row-mark"]));
+  const rule = squash(ruleOf("row-mark"));
+  // 틴트는 배경색이 아니라 배경 이미지 층이라 hover와 선택의 면이 그대로 남는다.
+  assert.match(css, /background-image: linear-gradient\(var\(--row-mark\), var\(--row-mark\)\)/);
+  assert.doesNotMatch(rule, /background-color/);
+  assert.match(css, /animation: row-mark-fade var\(--fade-row-mark\) var\(--ease-move\) both/);
+  assert.doesNotMatch(rule, /infinite/);
+  // 색으로 등록해야 keyframes가 보간한다. 틴트의 색은 success-bg이고 끝은 투명이다.
+  assert.match(css, /@property --row-mark \{ syntax: "<color>"; inherits: false; initial-value: transparent; \}/);
+  assert.match(css, /@keyframes row-mark-fade \{ from \{ --row-mark: var\(--success-bg\); \} to \{ --row-mark: transparent; \} \}/);
+  // 다른 상태가 틴트보다 먼저 보인다: hover, 선택, 미확정·오류 행.
+  assert.match(css, /&:hover, &\[aria-selected="true"\], &\[data-row-state\] \{ background-image: none; \}/);
+  // reduced-motion: 같은 시간 그대로 있다가 한 번에 사라진다.
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ animation-timing-function: steps\(1, end\); \}/);
+  // 시간 토큰은 reduced-motion에서도 1600ms다(dur 넷만 0ms가 된다).
+  assert.match(tokens, /--fade-row-mark: 1600ms/);
+  assert.doesNotMatch(squash(tokens.slice(tokens.indexOf("prefers-reduced-motion"))), /--fade-row-mark/);
 });
 
 // ---------- cn() ----------

@@ -441,10 +441,15 @@
 
 /* 토스트 자리(DESIGN Toast, SB-09-5). 768px 이상은 아래에서 space-6, 768px 미만은 하단 고정 바 위 space-4다.
    하단 고정 바가 있는 화면은 바의 높이(안전 영역 포함)를 --bottom-bar-height에 정한다. 바가 없으면 안전 영역만 더한다.
-   가운데 정렬은 뷰포트 기준이다. 포인터는 토스트 자신만 받는다(자식이 pointer-events를 켠다). */
+   가운데 정렬은 본문 열 기준이다(T4 Task 3, 컨트롤러 결정). 자리는 내비게이션(240px) 또는 레일(64px) 오른쪽에서 시작하고,
+   폭은 본문(main)과 같이 content-max까지다. 768px 미만에는 내비게이션 열이 없어 화면 전체의 가운데다.
+   내비게이션 폭은 shell-nav, shell-rail과 같은 규칙을 따른다: 768~1023px 레일, 1024px 이상 내비게이션,
+   1024~1279px에서 이력 패널이 열려 있으면 레일. 포인터는 토스트 자신만 받는다(자식이 pointer-events를 켠다). */
 @utility toast-viewport {
+  --toast-inset: 0px;
   position: fixed;
-  inset-inline: 0;
+  inset-inline-start: var(--toast-inset);
+  width: min(calc(100% - var(--toast-inset)), var(--content-max));
   bottom: calc(var(--bottom-bar-height, env(safe-area-inset-bottom, 0px)) + var(--space-4));
   z-index: var(--z-toast);
   display: flex;
@@ -454,6 +459,17 @@
 
   @media (min-width: 768px) {
     bottom: var(--space-6);
+    --toast-inset: var(--rail-width);
+  }
+
+  @media (min-width: 1024px) {
+    --toast-inset: var(--nav-width);
+  }
+
+  @media (min-width: 1024px) and (max-width: 1279px) {
+    :root:has([data-shell] [data-history-open]) & {
+      --toast-inset: var(--rail-width);
+    }
   }
 }
 
@@ -467,6 +483,44 @@
 
   &[data-state="closed"] {
     animation: motion-exit var(--dur-control) var(--ease-enter) forwards;
+  }
+}
+
+/* 방금 바뀐 행 표시(DESIGN Motion, Decisions 93, 95, 96). 서버가 성공을 확인한 내 쓰기의 행에 success-bg 틴트를 한 번 깔고
+   fade-row-mark(1600ms) 동안 ease-move로 빼 낸다. 최대 300ms 규칙의 하나뿐인 예외다. 숫자는 애니메이션하지 않는다.
+   틴트는 배경색이 아니라 배경 이미지 층이다. 그래서 hover(bg-surface-2)와 선택(bg-surface-3)의 면은 그대로 두고
+   그 위에 틴트가 얹히며, hover와 선택, 그리고 미확정·오류 행(data-row-state)에서는 층을 빼서 그 면이 먼저 보인다.
+   틴트가 가려진 동안에도 시계는 계속 간다(animation은 그대로 돌고 보이는 층만 빠진다).
+   reduced-motion에서는 틴트가 같은 시간 동안 그대로 있다가 한 번에 사라진다(steps(1, end)).
+   --row-mark는 색으로 등록해야 keyframes가 색을 보간한다. 색은 불투명도 0으로 끝나므로 어두워지지 않는다. */
+@property --row-mark {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
+@keyframes row-mark-fade {
+  from {
+    --row-mark: var(--success-bg);
+  }
+
+  to {
+    --row-mark: transparent;
+  }
+}
+
+@utility row-mark {
+  background-image: linear-gradient(var(--row-mark), var(--row-mark));
+  animation: row-mark-fade var(--fade-row-mark) var(--ease-move) both;
+
+  &:hover,
+  &[aria-selected="true"],
+  &[data-row-state] {
+    background-image: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    animation-timing-function: steps(1, end);
   }
 }
 
