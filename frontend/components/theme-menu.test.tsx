@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -103,5 +103,61 @@ describe("테마 아이콘 버튼", () => {
     await user.click(screen.getByRole("button", { name: "테마: 라이트" }));
     await user.click(screen.getByRole("menuitemradio", { name: "라이트" }));
     expect(action.setTheme).not.toHaveBeenCalled();
+  });
+});
+
+describe("빠르게 두 번 고르기", () => {
+  type Call = { choice: string; succeed: () => void; fail: () => void };
+  let setServed: (choice: ThemeChoice) => void = () => {};
+  let calls: Call[] = [];
+
+  // 서버 액션을 직접 끝내거나 실패시킨다. 성공하면 서버가 새로 그린 값(Provider의 value)이 바뀐다.
+  function Controlled() {
+    const [served, set] = useState<ThemeChoice>("system");
+    setServed = set;
+    return <ThemeProvider value={served}><ThemeButton /></ThemeProvider>;
+  }
+  beforeEach(() => {
+    calls = [];
+    action.setTheme.mockImplementation((choice: string) => new Promise<void>((resolve, reject) => {
+      calls.push({ choice, succeed: () => { setServed(choice as ThemeChoice); resolve(); }, fail: () => reject(new Error("network")) });
+    }));
+  });
+
+  async function pickTwice(user: ReturnType<typeof userEvent.setup>) {
+    render(<Controlled />);
+    await user.click(screen.getByRole("button", { name: "테마: 시스템" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "라이트" }));
+    await user.click(await screen.findByRole("button", { name: "테마: 라이트", hidden: true }));
+    await user.click(screen.getByRole("menuitemradio", { name: "다크" }));
+    expect(calls.map((call) => call.choice)).toEqual(["light", "dark"]);
+    expect(root.getAttribute("data-theme")).toBe("dark");
+  }
+
+  test("라이트는 저장되고 뒤의 다크가 실패하면 <html>과 라벨이 서버에 저장된 라이트로 끝난다", async () => {
+    const user = userEvent.setup();
+    await pickTwice(user);
+    await act(async () => calls[0].succeed());
+    await act(async () => calls[1].fail());
+    await waitFor(() => expect(root.getAttribute("data-theme")).toBe("light"));
+    expect(await screen.findByRole("button", { name: "테마: 라이트", hidden: true })).not.toBeNull();
+  });
+
+  test("앞의 선택이 늦게 실패해도 뒤의 선택을 덮지 않는다", async () => {
+    const user = userEvent.setup();
+    await pickTwice(user);
+    await act(async () => calls[1].succeed());
+    await act(async () => calls[0].fail());
+    expect(root.getAttribute("data-theme")).toBe("dark");
+    expect(await screen.findByRole("button", { name: "테마: 다크", hidden: true })).not.toBeNull();
+  });
+
+  test("둘 다 실패하면 처음 서버 값(시스템)으로 돌아간다", async () => {
+    const user = userEvent.setup();
+    await pickTwice(user);
+    await act(async () => calls[0].fail());
+    await act(async () => calls[1].fail());
+    await waitFor(() => expect(root.hasAttribute("data-theme")).toBe(false));
+    expect(await screen.findByRole("button", { name: "테마: 시스템", hidden: true })).not.toBeNull();
   });
 });

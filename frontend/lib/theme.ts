@@ -4,6 +4,8 @@
 
 export const themeCookieName = "theme";
 export const themeCookieMaxAge = 60 * 60 * 24 * 365;
+// 쿠키 이전의 저장소 키(localStorage). 사용자 메뉴가 한 번 옮기고 지운다.
+export const legacyThemeStorageKey = "smartflow-theme";
 
 // 메뉴의 선택지다(Decisions 64, 112, 132). "system"은 쿠키가 없는 상태다.
 export const themeChoices = [

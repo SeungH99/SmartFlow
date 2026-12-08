@@ -12,6 +12,7 @@ const themeAction = vi.hoisted(() => ({ setTheme: vi.fn(async () => {}) }));
 vi.mock("@/lib/theme-actions", () => themeAction);
 
 import type { Role } from "@/lib/auth";
+import { ThemeProvider } from "@/components/theme-menu";
 import { AuthRequiredContext, queryKey, unwrapRead, useQueryScope } from "@/lib/query";
 import { WorkspaceShell } from "./workspace-shell";
 import { availableRoutes, navigationItems } from "./nav-model";
@@ -256,6 +257,28 @@ describe("사용자 메뉴", () => {
     expect(themeAction.setTheme).toHaveBeenCalledWith("light");
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
     expect(localStorage.length).toBe(0);
+  });
+
+  test("예전 localStorage의 dark는 쿠키가 없을 때 한 번 서버 액션으로 옮기고 키를 지운다", async () => {
+    localStorage.setItem("smartflow-theme", "dark");
+    render(shell());
+    await waitFor(() => expect(themeAction.setTheme).toHaveBeenCalledExactlyOnceWith("dark"));
+    expect(localStorage.getItem("smartflow-theme")).toBeNull();
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  });
+
+  test.each(["system", "light", "blue"])("예전 localStorage의 %s는 옮기지 않고 키만 지운다", async (legacy) => {
+    localStorage.setItem("smartflow-theme", legacy);
+    render(shell());
+    await waitFor(() => expect(localStorage.getItem("smartflow-theme")).toBeNull());
+    expect(themeAction.setTheme).not.toHaveBeenCalled();
+  });
+
+  test("서버가 이미 테마를 알고 있으면(쿠키 있음) 예전 dark를 옮기지 않고 키를 지운다", async () => {
+    localStorage.setItem("smartflow-theme", "dark");
+    render(<ThemeProvider value="light">{shell()}</ThemeProvider>);
+    await waitFor(() => expect(localStorage.getItem("smartflow-theme")).toBeNull());
+    expect(themeAction.setTheme).not.toHaveBeenCalled();
   });
 
   test("로그아웃에 실패하면 알림이 남는다", async () => {

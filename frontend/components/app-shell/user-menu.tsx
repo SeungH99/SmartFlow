@@ -4,7 +4,7 @@ import { ChevronUp, LogOut, User } from "lucide-react";
 import { useLogout } from "@/components/logout-button";
 import { Icon } from "@/components/icon";
 import { InlineAlert } from "@/components/ui/alert";
-import { ThemeMenuItems } from "@/components/theme-menu";
+import { ThemeMenuItems, useLegacyThemeMigration } from "@/components/theme-menu";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useLogoutCleanup } from "@/lib/query";
@@ -20,6 +20,7 @@ type Variant = "nav" | "rail" | "drawer";
 
 export function UserMenu({ variant }: { variant: Variant }) {
   const { displayName } = useShell();
+  useLegacyThemeMigration();
   // 셸 안의 로그아웃은 조회 캐시까지 비운다(보관은 로그아웃이 지우고 세션 만료는 지우지 않는다, Rulings G18).
   const { error, submit } = useLogout(useLogoutCleanup());
   const rail = variant === "rail";
