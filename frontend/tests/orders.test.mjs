@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   canCreateOrder,
+  confirmedOrdersHref,
   draftDoneHref,
   draftFlashKey,
   draftFlashTtlMs,
@@ -166,6 +167,10 @@ test("the draft links and the leave sentence", () => {
   assert.equal(draftDoneHref("org-1", "o-1"), "/o/org-1/orders/o-1");
   assert.equal(draftDoneHref("org-1"), "/o/org-1/orders");
   assert.equal(draftLeaveSummary(3), "이 주문 초안의 수정 내용(품목 3개)");
+});
+
+test("the confirmed-orders link of the ship success alert names the filter itself", () => {
+  assert.equal(confirmedOrdersHref("org 1"), "/o/org%201/orders?status=CONFIRMED");
 });
 
 test("the draft note is taken once, only by its user and organization, and only while fresh", () => {
