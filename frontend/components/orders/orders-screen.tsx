@@ -47,7 +47,8 @@ import { OrdersTable } from "./orders-table";
 // presses [다시 시도] (or changes the list). The address is the source of truth for the list (G12): status, q, page.
 // Reading rules (G16): a request the person starts (filter, search, page, retry) puts aria-busy on the list for its whole
 // time and shows the skeleton after 300ms.
-// Search is sent by Enter or by [검색] (Decisions 138, as in ERP-S03), not after a pause as the sheet says (open question).
+// Search is sent 250ms after typing stops, or at once by Enter, with no [검색] button (the sheet; user decision 2026-12-08). ERP-S03 keeps Enter or [검색].
+// A new search changes the query key, so the request still running for the old text is cancelled (the queryFn passes its signal).
 
 export type OrdersInitialRead = {
   // When the server read it (epoch ms).
@@ -283,6 +284,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
         search={{
           label: "주문 검색",
           placeholder: "주문 번호 또는 SKU",
+          mode: "debounce",
           value: list.search,
           onSubmit: (search) => commit(withFilterChange(list, { search })),
         }}

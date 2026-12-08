@@ -16,19 +16,27 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 //   segment  Radix ToggleGroup type="single": one Tab stop, arrows move, the pressed one is an ink pill. Pressing the
 //            pressed one again does nothing (there is always one value). `value` is one of the option values; a list
 //            whose "전체" is "no filter" maps that option to its own value (for example "ALL") in the screen.
+//           `mode="debounce"` is the other way (ERP-S05, sheet: 「250ms 지연」, user decision 2026-12-08): the text is sent `delayMs`
+//            (250) after typing stops, Enter sends it at once, and there is no [검색] button. The input stays mounted and keeps the
+//            focus while the list reads again, and the text the person typed is never replaced by the committed value.
 //   status   the right side line, role="status" aria-live="polite": "재고를 불러오는 중", "1,284개 SKU · 12-06 14:20 기준".
 //            The loading sentence is announced at once, not after the 300ms rule.
 // The "/" key moves the focus to the search field when no text field has the focus (Decisions 128).
 // Widths: search 280px from 1280px, 240px from 768px, full width below. Below 768px the fields stack.
 export type SegmentOption = { value: string; label: string };
 
+export const searchDebounceMs = 250;
+
 type SearchProps = {
   label: string;
   placeholder?: string;
   help?: ReactNode;
-  // The committed text (from the address). Typing is local until submit.
+  // The committed text (from the address). Typing is local until it is sent.
   value: string;
   onSubmit: (value: string) => void;
+  // "submit" (default): Enter or the [검색] button. "debounce": sent when typing stops, Enter sends at once, no button.
+  mode?: "submit" | "debounce";
+  delayMs?: number;
 };
 
 type SegmentProps = {
@@ -49,16 +57,34 @@ function typingIn(target: EventTarget | null): boolean {
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
-function SearchField({ label, placeholder, help, value, onSubmit }: SearchProps) {
+function SearchField({ label, placeholder, help, value, onSubmit, mode = "submit", delayMs = searchDebounceMs }: SearchProps) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   // The text follows the address when the address changes (back button, reset) and is the person's own while typing.
   const [draft, setDraft] = useState(value);
   const [seen, setSeen] = useState(value);
+  // The text last sent (or committed by the address), so a pause already answered by Enter does not send again.
+  const sent = useRef(value);
   if (seen !== value) {
     setSeen(value);
-    setDraft(value);
+    sent.current = value;
+    // In debounce mode the committed text is the typed text trimmed: keep what the person typed (a space at the end, more letters).
+    if (mode === "submit" || value !== draft.trim()) setDraft(value);
   }
+
+  // The latest handler, so a timer that fires later commits against the list as it is then (a filter pressed meanwhile stays).
+  const latest = useRef(onSubmit);
+  latest.current = onSubmit;
+  useEffect(() => {
+    if (mode !== "debounce" || draft.trim() === value || draft.trim() === sent.current) return;
+    const timer = setTimeout(() => {
+      // Enter may have sent this text while the pause was running.
+      if (draft.trim() === sent.current) return;
+      sent.current = draft.trim();
+      latest.current(draft.trim());
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [mode, draft, value, delayMs]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -73,6 +99,8 @@ function SearchField({ label, placeholder, help, value, onSubmit }: SearchProps)
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (mode === "debounce" && (draft.trim() === value || draft.trim() === sent.current)) return;
+    sent.current = draft.trim();
     onSubmit(draft.trim());
   }
 
@@ -103,7 +131,7 @@ function SearchField({ label, placeholder, help, value, onSubmit }: SearchProps)
         </div>
       </div>
       {/* The submit button of the form. A secondary button: the page's one accent button is the page head's. */}
-      <Button type="submit">검색</Button>
+      {mode === "submit" && <Button type="submit">검색</Button>}
     </form>
   );
 }

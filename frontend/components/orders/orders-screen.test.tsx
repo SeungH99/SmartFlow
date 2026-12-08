@@ -198,24 +198,10 @@ describe("filters write the address and the request", () => {
     expect(listPaths()[0]).not.toContain("status=");
   });
 
-  test("search is sent by Enter, and by the 검색 button, never per keystroke", async () => {
+  test("there is no 검색 button: the search is sent by itself (the sheet)", () => {
     screenFor();
-    const input = screen.getByRole("textbox", { name: /주문 검색/ });
-    expect(input.getAttribute("placeholder")).toBe("주문 번호 또는 SKU");
-    await userEvent.type(input, "SO-2026-0012");
-    await act(async () => {});
-    expect(listPaths()).toEqual([]);
-    expect(window.location.search).toBe("");
-    await userEvent.type(input, "{Enter}");
-    await waitFor(() => expect(listPaths()).toHaveLength(1));
-    expect(window.location.search).toBe("?q=SO-2026-0012");
-    expect(listPaths()[0]).toContain("q=SO-2026-0012");
-
-    await userEvent.clear(input);
-    await userEvent.type(input, "TWL-40");
-    await userEvent.click(screen.getByRole("button", { name: "검색" }));
-    await waitFor(() => expect(listPaths()).toHaveLength(2));
-    expect(window.location.search).toBe("?q=TWL-40");
+    expect(screen.queryByRole("button", { name: "검색" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: /주문 검색/ }).getAttribute("placeholder")).toBe("주문 번호 또는 SKU");
   });
 
   test("a new filter or search goes back to page 1", async () => {
@@ -271,6 +257,111 @@ test("until the draft page exists no role gets the button (it would open the in-
     expect(screen.queryByRole("link", { name: "주문 초안 작성" })).toBeNull();
     view.unmount();
   }
+});
+
+// ---- the search -------------------------------------------------------------------------------------------------
+describe("search is sent 250ms after typing stops", () => {
+  const box = () => screen.getByRole("textbox", { name: /주문 검색/ });
+  const type = (value: string) => fireEvent.change(box(), { target: { value } });
+  const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  test("249ms sends nothing, 250ms sends one request and writes q to the address", async () => {
+    screenFor();
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    type("SO-2026-0012");
+    await wait(249);
+    expect(listPaths()).toEqual([]);
+    expect(window.location.search).toBe("");
+    await wait(1);
+    expect(listPaths()).toHaveLength(1);
+    expect(listPaths()[0]).toContain("q=SO-2026-0012");
+    expect(window.location.search).toBe("?q=SO-2026-0012");
+    await wait(1000);
+    expect(listPaths()).toHaveLength(1);
+  });
+
+  test("typing again starts the 250ms over", async () => {
+    screenFor();
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    type("SO");
+    await wait(200);
+    type("SO-2");
+    await wait(200);
+    expect(listPaths()).toEqual([]);
+    await wait(49);
+    expect(listPaths()).toEqual([]);
+    await wait(1);
+    expect(listPaths()).toHaveLength(1);
+    expect(listPaths()[0]).toContain("q=SO-2");
+  });
+
+  test("Enter sends at once, and the pause that was running sends nothing more", async () => {
+    screenFor();
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    type("TWL-40");
+    await wait(100);
+    fireEvent.submit(box().closest("form")!);
+    await wait(0);
+    expect(listPaths()).toHaveLength(1);
+    expect(window.location.search).toBe("?q=TWL-40");
+    await wait(1000);
+    expect(listPaths()).toHaveLength(1);
+  });
+
+  test("text equal to the committed search sends nothing, and clearing it sends an empty search", async () => {
+    screenFor({ search: "?q=SO" });
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    type("SO ");
+    await wait(1000);
+    expect(listPaths()).toEqual([]);
+    type("");
+    await wait(250);
+    expect(listPaths()).toHaveLength(1);
+    expect(listPaths()[0]).not.toContain("q=");
+    expect(window.location.search).toBe("");
+  });
+
+  test("a new search cancels the request still running for the old one", async () => {
+    routes.orders = () => new Promise<ApiResult>(() => {});
+    screenFor();
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    type("SO-1");
+    await wait(250);
+    expect(listPaths()).toHaveLength(1);
+    const first = api.apiFetch.mock.calls[0][1].signal as AbortSignal;
+    expect(first.aborted).toBe(false);
+    type("SO-12");
+    await wait(250);
+    expect(listPaths()).toHaveLength(2);
+    expect(first.aborted).toBe(true);
+  });
+
+  test("the focus stays in the input while the list is read again, and the typed text is kept", async () => {
+    let finish: (result: ApiResult) => void = () => {};
+    routes.orders = () => new Promise<ApiResult>((resolve) => (finish = resolve));
+    screenFor();
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    box().focus();
+    type("SO-1 ");
+    await wait(250);
+    expect(document.querySelector("[data-slot=busy-region]")!.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(box());
+    await wait(300);
+    expect(document.activeElement).toBe(box());
+    await act(async () => {
+      finish(ok(rawPage(pageOf([rows[2]]))));
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByRole("link", { name: "SO-2026-001281" })).toBeTruthy();
+    expect(document.activeElement).toBe(box());
+    expect((box() as HTMLInputElement).value).toBe("SO-1 ");
+  });
+
+  test("the address wins when it changes (back button): the text follows it", async () => {
+    const view = screenFor({ search: "?q=SO" });
+    expect((box() as HTMLInputElement).value).toBe("SO");
+    view.unmount();
+  });
 });
 
 // ---- the 300ms rule ----------------------------------------------------------------------------------------------

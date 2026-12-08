@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { FilterBar } from "./filter-bar";
 
 const options = [
@@ -158,4 +158,38 @@ test("search and segment are each optional", () => {
   expect(screen.queryByRole("search")).toBeNull();
   expect(screen.queryByRole("radiogroup")).toBeNull();
   expect(screen.getByRole("status").textContent).toBe("다시 읽는 중");
+});
+
+afterEach(() => void vi.useRealTimers());
+
+test("submit mode (default) never sends by itself, however long the pause", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  const { onSubmit } = setup();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "TWL" } });
+  await act(async () => void (await vi.advanceTimersByTimeAsync(5000)));
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "검색" })).toBeTruthy();
+});
+
+test("debounce mode: no 검색 button, 249ms nothing, 250ms one call with the trimmed text, Enter at once", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  const onSubmit = vi.fn();
+  render(<FilterBar search={{ label: "주문 검색", value: "", onSubmit, mode: "debounce" }} />);
+  expect(screen.queryByRole("button", { name: "검색" })).toBeNull();
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: " SO " } });
+  await act(async () => void (await vi.advanceTimersByTimeAsync(249)));
+  expect(onSubmit).not.toHaveBeenCalled();
+  await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit).toHaveBeenCalledWith("SO");
+  // The person is still typing: what was typed is not replaced by the committed text.
+  expect((input as HTMLInputElement).value).toBe(" SO ");
+
+  fireEvent.change(input, { target: { value: "SO-9" } });
+  fireEvent.submit(input.closest("form")!);
+  expect(onSubmit).toHaveBeenCalledTimes(2);
+  expect(onSubmit).toHaveBeenLastCalledWith("SO-9");
+  await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+  expect(onSubmit).toHaveBeenCalledTimes(2);
 });
