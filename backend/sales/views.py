@@ -1,6 +1,7 @@
 from django.db.models import Exists, OuterRef, Q
 from rest_framework.exceptions import NotFound
 from rest_framework.generics import ListAPIView, RetrieveAPIView
+from rest_framework.views import APIView
 
 from catalog.models import normalize_sku
 from config.api_exceptions import InvalidInput
@@ -89,17 +90,44 @@ def read_order_body(data, *, with_version):
 
     version = None
     if with_version:
-        version = data.get("version")
-        if version is None:
-            errors.append({"field": "/version", "message": "버전을 입력하세요."})
-        elif type(version) is not int:
-            errors.append({"field": "/version", "message": "버전은 정수로 입력하세요."})
-        elif not 1 <= version <= MAX_VERSION:
-            errors.append({"field": "/version", "message": f"버전은 1 이상 {MAX_VERSION:,} 이하로 입력하세요."})
+        version = check_version(data, errors)
 
     if errors:
         raise InvalidInput(errors)
     return lines, version
+
+
+def check_version(data, errors):
+    """본문의 version을 JSON 정수 1~MAX_VERSION으로 검사한다. 오류는 errors에 더하고 값을 돌려준다."""
+    version = data.get("version")
+    if version is None:
+        errors.append({"field": "/version", "message": "버전을 입력하세요."})
+    elif type(version) is not int:
+        errors.append({"field": "/version", "message": "버전은 정수로 입력하세요."})
+    elif not 1 <= version <= MAX_VERSION:
+        errors.append({"field": "/version", "message": f"버전은 1 이상 {MAX_VERSION:,} 이하로 입력하세요."})
+    return version
+
+
+def read_version_body(data):
+    """확정과 출고의 본문 {"version": n}의 형식을 검증한다(R15). version만 받고 다른 키는 400이다."""
+    if not isinstance(data, dict):
+        raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
+    errors = [
+        {"field": pointer(key), "message": "허용하지 않는 항목입니다."} for key in data if key != "version"
+    ]
+    version = check_version(data, errors)
+    if errors:
+        raise InvalidInput(errors)
+    return version
+
+
+def read_order_id(raw):
+    """경로의 주문 ID를 UUID로 바꾼다. 형식이 틀리면 404다(R25, 조직 ID와 같은 처리)."""
+    order_id = parse_uuid(raw)
+    if order_id is None:
+        raise NotFound()
+    return order_id
 
 
 def canonical_lines(lines):
@@ -171,11 +199,7 @@ class OrderDetail(OrganizationScopedMixin, RetrieveAPIView):
     serializer_class = OrderDetailSerializer
 
     def get_order_id(self):
-        # R25: UUID가 아니면 404다(조직 ID와 같은 처리).
-        order_id = parse_uuid(self.kwargs["order_id"])
-        if order_id is None:
-            raise NotFound()
-        return order_id
+        return read_order_id(self.kwargs["order_id"])
 
     def get_object(self):
         # 현재 조직에 없으면(다른 조직 포함) 같은 404다.
@@ -204,5 +228,33 @@ class OrderDetail(OrganizationScopedMixin, RetrieveAPIView):
             operation="orders.update",
             target_key=str(order_id),
             canonical={"lines": canonical_lines(lines), "version": version},
+            work=work,
+        )
+
+
+class OrderConfirm(OrganizationScopedMixin, APIView):
+    """POST orders/{id}/confirm/: DRAFT 주문의 모든 품목을 예약하고 CONFIRMED로 바꾼다."""
+
+    allowed_roles = ORDER_WRITE_ROLES
+
+    def post(self, request, org_id, order_id):
+        # R16 순서: 헤더(400) -> 본문 형식(400) -> 경로 주문이 현재 조직에 있는지(404) -> run_idempotent.
+        key = read_idempotency_key(request)
+        version = read_version_body(request.data)
+        order_id = read_order_id(order_id)
+        if not SalesOrder.objects.filter(org_id=self.organization_id, id=order_id).exists():
+            raise NotFound()
+
+        def work():
+            services.confirm_order(self.organization_id, self.membership, order_id, version)
+            return 200, order_detail_body(self.organization_id, order_id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="orders.confirm",
+            target_key=str(order_id),
+            canonical={"version": version},
             work=work,
         )

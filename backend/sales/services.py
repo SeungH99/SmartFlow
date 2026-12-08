@@ -1,7 +1,7 @@
 """주문 쓰기 서비스. 주문과 품목 행만 기록하고 잔고와 원장은 건드리지 않는다.
 
 create_order와 update_order는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
-확정과 출고(T3 Task 4, 5)도 이 모듈에 더한다.
+confirm_order도 같다. 출고(T3 Task 5)도 이 모듈에 더한다. 재고 변경은 inventory.services의 함수로만 한다.
 """
 
 import datetime
@@ -14,6 +14,7 @@ from rest_framework.exceptions import NotFound
 from catalog.models import Product
 from config.api_exceptions import StorageIntegrityError
 from idempotency.service import DeterministicConflict
+from inventory import services as inventory_services
 from organizations.models import Organization
 from sales.models import OrderLine, OrderStatus, SalesOrder
 
@@ -124,4 +125,28 @@ def update_order(organization_id, order_id, version, lines):
     order.version += 1
     order.updated_at = now
     order.save(update_fields=["version", "updated_at"])
+    return order
+
+
+def confirm_order(organization_id, membership, order_id, version):
+    """DRAFT 주문을 확정한다: 모든 품목을 예약하고 CONFIRMED로 바꾼다. 부족하면 아무것도 바뀌지 않는 409다.
+
+    잠금 순서(R19): 주문 행 FOR UPDATE(조직 조건 포함) -> inventory의 잔고 행들(product_id 오름차순 한 쿼리).
+    상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(R17), 재고가 모자라면 INSUFFICIENT_STOCK(R18)이고 둘 다
+    저장되어 재생된다. 전이 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각과 같다(R21).
+    """
+    order = SalesOrder.objects.select_for_update().filter(org_id=organization_id, id=order_id).first()
+    if order is None:
+        raise NotFound()
+    if order.status != OrderStatus.DRAFT or order.version != version:
+        raise order_state_conflict(order, OrderStatus.DRAFT, version)
+
+    lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
+    reserved = inventory_services.reserve_order_lines(organization_id, membership, lines)
+
+    order.status = OrderStatus.CONFIRMED
+    order.version += 1
+    order.confirmed_at = reserved.now
+    order.updated_at = reserved.now
+    order.save(update_fields=["status", "version", "confirmed_at", "updated_at"])
     return order
