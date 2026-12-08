@@ -33,20 +33,6 @@ export function formatDelta(value: number): string {
   return counts.format(0);
 }
 
-// "1-50 / 1,284" style range for a page: first row, last row, total (the dash is U+2013 as in the sheets).
-// A page past the last one (an address typed by hand, or rows deleted meanwhile) is read as the last page, so the
-// text never says "1,501-1,284".
-export function formatRange(page: number, pageSize: number, total: number): string {
-  const current = Math.min(Math.max(1, page), lastPage(total, pageSize));
-  const first = Math.min((current - 1) * pageSize + 1, total);
-  const last = Math.min(current * pageSize, total);
-  return `${counts.format(first)}–${counts.format(last)} / ${counts.format(total)}`;
-}
-
-export function lastPage(total: number, pageSize: number): number {
-  return Math.max(1, Math.ceil(total / pageSize));
-}
-
 // A string must carry its own offset (Z or +09:00). A time without one would be read in the machine's own
 // zone, so the server and the browser could print different times.
 const zoned = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;

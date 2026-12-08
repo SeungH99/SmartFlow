@@ -41,7 +41,7 @@ beforeEach(() => {
   next.redirect.mockClear();
   session.getWorkspaceMembership.mockReset();
   read.serverRead.mockReset();
-  read.serverRead.mockResolvedValue({ kind: "success", status: 200, data: { count: 1, next: null, previous: null, results: [summary] } });
+  read.serverRead.mockResolvedValue({ kind: "success", status: 200, data: { count: 1, next_cursor: null, previous_cursor: null, results: [summary] } });
 });
 
 describe("주문 페이지의 창고 담당 필터", () => {
@@ -50,8 +50,8 @@ describe("주문 페이지의 창고 담당 필터", () => {
     expect(read.serverRead).not.toHaveBeenCalled();
   });
 
-  test("상태가 없는 주소를 보내도 q와 page는 따라간다", async () => {
-    await expect(open("WAREHOUSE", { q: "SO-2026", page: "3" })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED&q=SO-2026&page=3");
+  test("상태가 없는 주소를 보내도 q와 cursor는 따라간다", async () => {
+    await expect(open("WAREHOUSE", { q: "SO-2026", cursor: "Ab-_9Zz" })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED&q=SO-2026&cursor=Ab-_9Zz");
     next.redirect.mockClear();
     await expect(open("WAREHOUSE", { q: ["a", "b"] })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED&q=a");
   });
@@ -86,16 +86,44 @@ describe("주문 페이지의 창고 담당 필터", () => {
 });
 
 describe("주문 페이지의 첫 읽기", () => {
-  test("주소의 status, q, page로 서버가 읽고 결과를 초기값으로 넘긴다", async () => {
-    const props = await open("ADMIN", { status: "DRAFT", q: "SO-2026", page: "2" });
+  test("주소의 status, q, cursor로 서버가 읽고 결과를 초기값으로 넘긴다", async () => {
+    const props = await open("ADMIN", { status: "DRAFT", q: "SO-2026", cursor: "Ab-_9Zz" });
     const path = readPath();
     expect(path).toContain("/api/v1/organizations/org-1/orders/?");
     expect(path).toContain("status=DRAFT");
     expect(path).toContain("q=SO-2026");
-    expect(path).toContain("page=2");
-    expect(props.initialState).toMatchObject({ search: "SO-2026", page: 2, filters: { status: "DRAFT" } });
+    expect(path).toContain("cursor=Ab-_9Zz");
+    expect(path).not.toMatch(/[?&]page=/);
+    expect(props.initialState).toMatchObject({ search: "SO-2026", cursor: "Ab-_9Zz", filters: { status: "DRAFT" } });
     expect(props.initial.failure).toBeNull();
     expect(props.initial.page.results[0]).toMatchObject({ orderNo: "SO-2026-001281", lineCount: 2, totalQuantity: 96 });
+  });
+
+  test("API가 주소의 cursor를 400 /cursor로 거절하면 오류 화면 대신 cursor를 뺀 주소로 보낸다", async () => {
+    read.serverRead.mockResolvedValue({
+      kind: "problem",
+      problem: { status: 400, code: "INVALID_INPUT", errors: [{ field: "/cursor", message: "bad" }] },
+    });
+    await expect(open("ADMIN", { status: "DRAFT", q: "SO", cursor: "Stale-_1" })).rejects.toThrow("redirect:/o/org-1/orders?status=DRAFT&q=SO");
+    next.redirect.mockClear();
+    await expect(open("ADMIN", { cursor: "Stale-_1" })).rejects.toThrow("redirect:/o/org-1/orders");
+    // 창고 담당의 주소는 status=CONFIRMED를 지닌 채 돌아간다.
+    next.redirect.mockClear();
+    await expect(open("WAREHOUSE", { status: "CONFIRMED", cursor: "Stale-_1" })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED");
+  });
+
+  test("cursor가 없는 주소의 400이나 cursor와 상관없는 400은 보내지 않고 오류 상태로 시작한다", async () => {
+    read.serverRead.mockResolvedValue({
+      kind: "problem",
+      problem: { status: 400, code: "INVALID_INPUT", errors: [{ field: "/cursor", message: "bad" }] },
+    });
+    expect((await open("ADMIN", { q: "SO" })).initial.failure).toMatchObject({ kind: "problem" });
+    read.serverRead.mockResolvedValue({
+      kind: "problem",
+      problem: { status: 400, code: "INVALID_INPUT", errors: [{ field: "/page_size", message: "bad" }] },
+    });
+    expect((await open("ADMIN", { cursor: "Stale-_1" })).initial.failure).toMatchObject({ kind: "problem" });
+    expect(next.redirect).not.toHaveBeenCalled();
   });
 
   test("읽기가 실패해도 화면을 그리고, 필터를 지킨 채 오류 상태로 시작한다", async () => {

@@ -1,4 +1,4 @@
-// List state in the address (Rulings G12): page, filters and a search text. The URL is the source of truth, so a
+// List state in the address (Rulings G12, Decisions 143): cursor, filters and a search text. The URL is the source of truth, so a
 // reload, the back button and a link all open the same list. Pure and erasable TypeScript (node --test imports it);
 // the one helper that touches the browser takes `window` as an argument.
 
@@ -11,7 +11,7 @@ export type FilterSpec = {
   // Values that are not sent to the API (S05: "ALL" means no status parameter).
   omitFromApi?: readonly string[];
   // Write the value to the address even when it equals the fallback. S05 for WAREHOUSE: a bare address is redirected to
-  // status=CONFIRMED, so an address that lost the status (with q and page) would not survive a reload.
+  // status=CONFIRMED, so an address that lost the status (with q and cursor) would not survive a reload.
   keepInUrl?: boolean;
 };
 
@@ -24,7 +24,9 @@ export type ListSchema = {
 };
 
 export type ListState = {
-  page: number;
+  // Where the list is read from: the `cursor` the server gave (next_cursor or previous_cursor), or null for the first page.
+  // It is an opaque string: it is passed through exactly as it was received and never parsed or re-encoded.
+  cursor: string | null;
   search: string;
   filters: Record<string, string | undefined>;
 };
@@ -36,11 +38,10 @@ export type QuerySource =
   | URLSearchParams
   | Readonly<Record<string, string | readonly string[] | undefined>>;
 
-// The API takes up to 9 digits for page (backend/config/pagination.py). A longer number is not a page.
-const pageDigits = /^[0-9]{1,9}$/;
-
-// The list size the backend uses when page_size is absent.
-export const defaultApiPageSize = 50;
+// The API cursor is base64url text of at most 768 characters (backend/config/pagination.py: the JSON is written as
+// UTF-8, so a long non-ASCII SKU makes a long cursor). An address with anything else in `cursor` is dropped here as no cursor (the first page), so a junk value is never sent. This is a shape guard, not a
+// parse: a well-formed value is kept as it is, and the server decides whether it is a cursor it handed out.
+const cursorShape = /^[A-Za-z0-9_-]{1,768}$/;
 
 function firstValue(source: QuerySource, name: string): string | undefined {
   if (typeof source === "string") return new URLSearchParams(source).get(name) ?? undefined;
@@ -49,11 +50,9 @@ function firstValue(source: QuerySource, name: string): string | undefined {
   return Array.isArray(value) ? value[0] : (value as string | undefined);
 }
 
-// 0, a negative number, a decimal, text, an empty value or a huge number is page 1.
-export function parsePage(raw: string | undefined): number {
-  if (raw === undefined || !pageDigits.test(raw)) return 1;
-  const page = Number(raw);
-  return page >= 1 ? page : 1;
+// An absent, empty or malformed cursor is the first page.
+export function parseCursor(raw: string | undefined): string | null {
+  return raw !== undefined && cursorShape.test(raw) ? raw : null;
 }
 
 export function parseListQuery(schema: ListSchema, source: QuerySource): ListState {
@@ -64,13 +63,13 @@ export function parseListQuery(schema: ListSchema, source: QuerySource): ListSta
   }
   const rawSearch = schema.search ? firstValue(source, schema.search) : undefined;
   return {
-    page: parsePage(firstValue(source, "page")),
+    cursor: parseCursor(firstValue(source, "cursor")),
     search: rawSearch?.trim() ?? "",
     filters,
   };
 }
 
-// The query for the address, without "?". Page 1, an empty search and a filter at its fallback are left out
+// The query for the address, without "?". The first page (no cursor), an empty search and a filter at its fallback are left out
 // (a filter with keepInUrl stays).
 export function toUrlQuery(schema: ListSchema, state: ListState): string {
   return new URLSearchParams(urlEntries(schema, state)).toString();
@@ -84,12 +83,12 @@ function urlEntries(schema: ListSchema, state: ListState): [string, string][] {
     if (value === undefined || !spec.allowed.includes(value)) continue;
     if (value !== spec.fallback || spec.keepInUrl) entries.push([name, value]);
   }
-  if (state.page > 1) entries.push(["page", String(state.page)]);
+  if (state.cursor !== null) entries.push(["cursor", state.cursor]);
   return entries;
 }
 
-// The query for the API, without "?". `page` is always sent, so one list has one key whoever builds the request.
-// The API takes only the page number; `next` and `previous` from a response are never followed (Rulings G12).
+// The query for the API, without "?". `page_size` is always sent, so one list has one key whoever builds the request.
+// The API takes `cursor`; `next_cursor` and `previous_cursor` from a response go back as `cursor` unchanged (Decisions 143).
 export function toApiQuery(schema: ListSchema, state: ListState): string {
   const entries: [string, string][] = [];
   if (schema.search && state.search.trim() !== "") entries.push([schema.search, state.search.trim()]);
@@ -99,8 +98,8 @@ export function toApiQuery(schema: ListSchema, state: ListState): string {
     if (spec.omitFromApi?.includes(value)) continue;
     entries.push([name, value]);
   }
-  entries.push(["page", String(state.page)]);
-  if (schema.pageSize !== defaultApiPageSize) entries.push(["page_size", String(schema.pageSize)]);
+  if (state.cursor !== null) entries.push(["cursor", state.cursor]);
+  entries.push(["page_size", String(schema.pageSize)]);
   return new URLSearchParams(entries).toString();
 }
 
@@ -132,13 +131,13 @@ export function orderListSchema(role: string): ListSchema {
 // The history panel reads 20 rows at a time (Rulings G12).
 export const historyPageSize = 20;
 
-// A new state after the person changes a filter or the search: back to page 1.
+// A new state after the person changes a filter or the search: the cursor is dropped (the first page).
 export function withFilterChange(
   state: ListState,
   change: { search?: string; filters?: Record<string, string | undefined> },
 ): ListState {
   return {
-    page: 1,
+    cursor: null,
     search: change.search ?? state.search,
     filters: { ...state.filters, ...change.filters },
   };
@@ -150,11 +149,11 @@ export function isInitialList(schema: ListSchema, state: ListState): boolean {
   return Object.entries(schema.filters ?? {}).every(([name, spec]) => state.filters[name] === spec.fallback);
 }
 
-// The state that "필터 초기화" returns to: no search, every filter at its fallback, page 1.
+// The state that "필터 초기화" returns to: no search, every filter at its fallback, the first page.
 export function initialListState(schema: ListSchema): ListState {
   const filters: Record<string, string | undefined> = {};
   for (const [name, spec] of Object.entries(schema.filters ?? {})) filters[name] = spec.fallback;
-  return { page: 1, search: "", filters };
+  return { cursor: null, search: "", filters };
 }
 
 // What the browser objects the helpers use. `window` in the app, a stub in tests.
@@ -176,9 +175,26 @@ export function replaceQuery(target: HistoryTarget, updates: Readonly<Record<str
   target.history.replaceState(target.history.state, "", `${target.location.pathname}${query ? `?${query}` : ""}${target.location.hash}`);
 }
 
+// True when the API refused the list's `cursor`: 400 INVALID_INPUT with the pointer /cursor among the errors (the cursor is
+// tampered, from another list, or cannot be read). The screen then drops the cursor and reads the first page.
+export function isCursorRejected(problem: { code: string; status: number; errors?: readonly { field: string }[] } | undefined): boolean {
+  return problem?.code === "INVALID_INPUT" && problem.status === 400 && (problem.errors ?? []).some((error) => error.field === "/cursor");
+}
+
+// The address's own parameters without `cursor`, as a query string without "?" (the server page redirects here when the
+// API rejects the address's cursor). A repeated parameter counts by its first value.
+export function queryWithoutCursor(source: Readonly<Record<string, string | readonly string[] | undefined>>): string {
+  const rest = new URLSearchParams();
+  for (const [name, value] of Object.entries(source)) {
+    const first = Array.isArray(value) ? value[0] : (value as string | undefined);
+    if (name !== "cursor" && first !== undefined) rest.set(name, first);
+  }
+  return rest.toString();
+}
+
 // Write a list state into the address. Parameters the list does not own (a selected product, for example) stay.
 export function replaceListUrl(target: HistoryTarget, schema: ListSchema, state: ListState): void {
-  const updates: Record<string, string | null> = { page: null };
+  const updates: Record<string, string | null> = { cursor: null };
   if (schema.search) updates[schema.search] = null;
   for (const name of Object.keys(schema.filters ?? {})) updates[name] = null;
   for (const [name, value] of urlEntries(schema, state)) updates[name] = value;

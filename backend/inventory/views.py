@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 
 from catalog.models import Product
 from config.api_exceptions import InvalidInput
-from config.pagination import ListPagination
+from config.pagination import DATETIME, STR, UUID, Keyset, KeysetPagination
 from config.query_params import parse_uuid, read_sku_prefix, read_uuid_filters
 from idempotency.service import read_idempotency_key, run_idempotent
 from inventory import services
@@ -21,7 +21,12 @@ STOCK_STATES = ("AVAILABLE", "OUT_OF_STOCK")
 class StockBalanceList(OrganizationScopedMixin, ListAPIView):
     allowed_roles = ANY_ROLE
     serializer_class = StockBalanceSerializer
-    pagination_class = ListPagination
+    pagination_class = KeysetPagination
+    # product.sku ASC, product.id ASC. 상품 조인은 키 조건과 정렬에만 쓰고, 응답용 select_related는 쪽의 행에만 건다.
+    keyset = Keyset("stock-balances", (("product__sku", STR), ("product_id", UUID)))
+
+    def prepare_page(self, queryset):
+        return queryset.select_related("product")
 
     def get_queryset(self):
         params = self.request.query_params
@@ -31,20 +36,27 @@ class StockBalanceList(OrganizationScopedMixin, ListAPIView):
                 [{"field": "/stock_state", "message": "AVAILABLE 또는 OUT_OF_STOCK 중 하나를 입력하세요."}]
             )
 
-        queryset = StockBalance.objects.filter(org_id=self.organization_id).select_related("product")
+        queryset = StockBalance.objects.filter(org_id=self.organization_id)
         prefix = read_sku_prefix(params)
         if prefix:
             queryset = queryset.filter(product__sku__startswith=prefix)
         if stock_state is not None:
-            queryset = queryset.annotate(available=F("on_hand") - F("reserved"))
+            # alias는 SELECT에 싣지 않아 count와 키 조회에 열이 더해지지 않는다.
+            queryset = queryset.alias(available=F("on_hand") - F("reserved"))
             queryset = queryset.filter(available__gte=1) if stock_state == "AVAILABLE" else queryset.filter(available=0)
-        return queryset.order_by("product__sku", "product_id")
+        return queryset
 
 
 class StockMovementList(OrganizationScopedMixin, ListAPIView):
     allowed_roles = ANY_ROLE
     serializer_class = StockMovementSerializer
-    pagination_class = ListPagination
+    pagination_class = KeysetPagination
+    # occurred_at DESC, id DESC.
+    keyset = Keyset("stock-movements", (("occurred_at", DATETIME), ("id", UUID)), descending=True)
+
+    def prepare_page(self, queryset):
+        # 조인(상품, 행위자, 주문, 입고)은 돌려주는 행에만 건다.
+        return queryset.select_related("product", "actor_user", "order_line__order", "receipt")
 
     def get_queryset(self):
         params = self.request.query_params
@@ -56,9 +68,7 @@ class StockMovementList(OrganizationScopedMixin, ListAPIView):
                 [{"field": "/order_id", "message": message}, {"field": "/receipt_id", "message": message}]
             )
 
-        queryset = StockMovement.objects.filter(org_id=self.organization_id).select_related(
-            "product", "actor_user", "order_line__order", "receipt"
-        )
+        queryset = StockMovement.objects.filter(org_id=self.organization_id)
         # 형식이 맞아도 현재 조직에 없는 ID는 404다. 다른 조직의 것인지 없는 것인지 구분하지 않는다.
         if "product_id" in filters:
             if not Product.objects.filter(org_id=self.organization_id, id=filters["product_id"]).exists():
@@ -72,7 +82,7 @@ class StockMovementList(OrganizationScopedMixin, ListAPIView):
             if not SalesOrder.objects.filter(org_id=self.organization_id, id=filters["order_id"]).exists():
                 raise NotFound()
             queryset = queryset.filter(order_line__order_id=filters["order_id"])
-        return queryset.order_by("-occurred_at", "-id")
+        return queryset
 
 
 RECEIPT_QUANTITY_MIN = 1

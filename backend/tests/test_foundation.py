@@ -14,7 +14,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from config.pagination import ListPagination
+from config.pagination import STR, Keyset, KeysetPagination
 from config.problems import problem_response
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
 from organizations.models import Role, User
@@ -90,21 +90,13 @@ class MethodRolesOnlyProbe(OrganizationScopedMixin, APIView):
 class UserPage(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
+    # username이 유일하므로 키 하나로 행이 정해진다.
+    keyset = Keyset("users", (("username", STR),))
 
     def get(self, request):
-        paginator = ListPagination()
-        rows = paginator.paginate_queryset(User.objects.order_by("id"), request, view=self)
+        paginator = KeysetPagination()
+        rows = paginator.paginate_queryset(User.objects.all(), request, view=self)
         return paginator.get_paginated_response([row.username for row in rows])
-
-
-class ListPage(APIView):
-    authentication_classes = []
-    permission_classes = [AllowAny]
-
-    def get(self, request):
-        paginator = ListPagination()
-        rows = paginator.paginate_queryset(list(range(7)), request, view=self)
-        return paginator.get_paginated_response(rows)
 
 
 class ProblemProbe(APIView):
@@ -138,7 +130,6 @@ urlpatterns = [
     path("api/v1/organizations/<str:org_id>/probe-fallback/", AdminFallbackProbe.as_view()),
     path("api/v1/organizations/<str:org_id>/probe-methods-only/", MethodRolesOnlyProbe.as_view()),
     path("probe/users/", UserPage.as_view()),
-    path("probe/list/", ListPage.as_view()),
     path("probe/problem/<str:code>/", ProblemProbe.as_view()),
     path("", include("config.urls")),
 ]
@@ -347,7 +338,7 @@ def test_view_missing_a_role_declaration_still_fails_closed_with_method_roles(se
         browser.get(org_path(ORG_A_ID, "undeclared"))
 
 
-# 페이지네이션 R7
+# 키셋 페이지네이션(R7, 2026-12-09 cursor 계약)
 
 @pytest.fixture
 def many_users():
@@ -358,79 +349,94 @@ def page(browser, query=""):
     return browser.get(f"/probe/users/{query}")
 
 
-def test_defaults_to_page_one_with_fifty_rows(browser, many_users):
+def walk(browser, size, start=None, key="next_cursor"):
+    """cursor를 따라 끝까지 읽어 (쪽 목록, 마지막 본문)을 돌려준다."""
+    pages, cursor = [], start
+    while True:
+        query = f"?page_size={size}" + (f"&cursor={cursor}" if cursor else "")
+        body = page(browser, query).json()
+        pages.append(body["results"])
+        cursor = body[key]
+        if cursor is None:
+            return pages, body
+
+
+def test_defaults_to_first_page_with_fifty_rows(browser, many_users):
     body = page(browser).json()
-    assert list(body) == ["count", "next", "previous", "results"]
+    assert list(body) == ["count", "next_cursor", "previous_cursor", "results"]
     assert body["count"] == 120
     assert len(body["results"]) == 50
-    assert body["previous"] is None
-    assert body["next"].endswith("/probe/users/?page=2")
+    assert body["previous_cursor"] is None
+    assert body["next_cursor"]
 
 
-def test_next_and_previous_keep_the_query(browser, many_users):
-    body = page(browser, "?page=2&page_size=30").json()
-    assert len(body["results"]) == 30
-    assert body["next"].endswith("?page=3&page_size=30")
-    assert body["previous"].endswith("?page=1&page_size=30")
-    assert page(browser, "?page=4&page_size=30").json()["next"] is None
+def test_next_cursor_walks_every_row_once_and_ends_with_null(browser, many_users):
+    pages, last = walk(browser, 30)
+    assert [len(rows) for rows in pages] == [30, 30, 30, 30]
+    flat = [name for rows in pages for name in rows]
+    assert flat == sorted(flat) and len(set(flat)) == 120
+    assert last["next_cursor"] is None and last["previous_cursor"]
+
+
+def test_previous_cursor_walks_back_to_the_first_page(browser, many_users):
+    pages, last = walk(browser, 30)
+    back, first = walk(browser, 30, start=last["previous_cursor"], key="previous_cursor")
+    # 뒤에서 앞으로 읽으면 쪽 안의 순서는 그대로이고 쪽 순서만 거꾸로다.
+    assert back == [pages[2], pages[1], pages[0]]
+    assert first["previous_cursor"] is None and first["next_cursor"]
 
 
 def test_last_partial_page_and_page_size_100(browser, many_users):
-    assert len(page(browser, "?page=3").json()["results"]) == 20
     assert len(page(browser, "?page_size=100").json()["results"]) == 100
-
-
-def test_page_past_the_end_is_200_with_empty_results_and_same_count(browser, many_users):
-    response = page(browser, "?page=99")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["count"] == 120
-    assert body["results"] == []
-    assert body["next"] is None
-    assert body["previous"].endswith("?page=3")
-
-
-def test_huge_page_number_does_not_reach_the_database(browser, many_users):
-    body = page(browser, "?page=" + "9" * 40).json()
-    assert body["results"] == [] and body["count"] == 120
-    # int() 변환 길이 제한(4300자)을 넘어도 500이 아니라 같은 빈 페이지다.
-    body = page(browser, "?page=" + "9" * 5000).json()
-    assert body["results"] == [] and body["count"] == 120
+    body = page(browser, "?page_size=100").json()
+    rest = page(browser, f"?page_size=100&cursor={body['next_cursor']}").json()
+    assert len(rest["results"]) == 20 and rest["next_cursor"] is None
 
 
 def test_empty_collection_returns_empty_page(browser):
-    body = browser.get("/probe/users/?page=2").json()
-    assert body == {"count": 0, "next": None, "previous": None, "results": []}
+    body = page(browser).json()
+    assert body == {"count": 0, "next_cursor": None, "previous_cursor": None, "results": []}
+
+
+def test_cursor_past_the_end_after_rows_vanish_is_empty_and_can_step_back(browser, many_users):
+    body = page(browser, "?page_size=100").json()
+    cursor = body["next_cursor"]
+    User.objects.filter(username__gt="page-099").delete()
+    gone = page(browser, f"?page_size=100&cursor={cursor}").json()
+    assert gone["results"] == [] and gone["count"] == 100 and gone["next_cursor"] is None
+    # 비어 있어도 되돌아갈 cursor가 있고, 경계였던 행(page-099)도 되살아난다.
+    back = page(browser, f"?page_size=100&cursor={gone['previous_cursor']}").json()
+    assert back["results"][-1] == "page-099" and len(back["results"]) == 100
 
 
 @pytest.mark.parametrize(
     "query, field",
     [
+        ("?page=1", "/page"),
         ("?page=0", "/page"),
-        ("?page=-1", "/page"),
         ("?page=abc", "/page"),
         ("?page=", "/page"),
-        ("?page=1.5", "/page"),
-        ("?page=%2B1", "/page"),
         ("?page_size=0", "/page_size"),
         ("?page_size=101", "/page_size"),
         ("?page_size=-5", "/page_size"),
         ("?page_size=x", "/page_size"),
+        ("?page_size=", "/page_size"),
         # int() 변환 길이 제한(4300자)을 넘는 숫자도 500이 아니라 400이다.
         ("?page_size=" + "9" * 5000, "/page_size"),
+        ("?cursor=", "/cursor"),
+        ("?cursor=abc", "/cursor"),
+        ("?cursor=" + "A" * 5000, "/cursor"),
     ],
 )
-def test_invalid_page_or_page_size_is_400(browser, many_users, query, field):
+def test_invalid_page_page_size_or_cursor_is_400(browser, many_users, query, field):
     problem = assert_problem(page(browser, query), 400, "INVALID_INPUT")
     assert [error["field"] for error in problem["errors"]] == [field]
     assert all(error["message"] for error in problem["errors"])
 
 
-def test_pagination_works_on_plain_lists(browser):
-    body = browser.get("/probe/list/?page=2&page_size=5").json()
-    assert body["count"] == 7
-    assert body["results"] == [5, 6]
-    assert body["next"] is None
+def test_every_invalid_parameter_is_reported_together(browser, many_users):
+    problem = assert_problem(page(browser, "?page=2&page_size=0&cursor=x"), 400, "INVALID_INPUT")
+    assert [error["field"] for error in problem["errors"]] == ["/page_size", "/page", "/cursor"]
 
 
 # 세션 user_id

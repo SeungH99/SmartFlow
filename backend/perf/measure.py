@@ -6,7 +6,8 @@
 측정 순서:
 1. 첫 배치(cold): 로그인 직후 워밍업 없이 보낸 첫 100회. 목록마다 따로. 서버를 방금 다시 시작했다면 프로세스, 연결, 캐시가 차가운 상태다.
 2. 워밍업 20회(버린다) 뒤 웜 구간 100회를 reps번 반복한다. 반복마다 p50, p95를 내고 전체(reps x 100)를 합쳐 p50, p95도 낸다.
-   같은 URL을 반복해 PostgreSQL 공유 버퍼와 플래너 캐시가 데워진 상태를 잰다. 마지막 쪽(깊은 offset)은 별도 행이다.
+   같은 URL을 반복해 PostgreSQL 공유 버퍼와 플래너 캐시가 데워진 상태를 잰다. 깊은 cursor(끝에서 약 100행 앞에서 시작하는 쪽)는
+   별도 행이다. 측정 전에 next_cursor를 page_size=100으로 끝까지 따라가 그 cursor를 얻는다(측정 시간에는 넣지 않는다).
 쿼리 수는 HTTP 측정과 별개로, 같은 URL을 이 프로세스 안에서 Django 테스트 클라이언트(`Client`, force_login)로 호출하며
 CaptureQueriesContext가 DB 쿼리 개수를 센 값이다(서버 프로세스를 거치지 않는 in-process 호출이므로 서버 로그나 코드는
 그대로이고, 같은 뷰와 직렬화 코드가 실행된다). 같은 요청을 두 번 보내 수가 같은지도 확인한다.
@@ -47,6 +48,21 @@ def timed_batch(session, path, count):
     return values, data
 
 
+def deep_cursor_path(session, path):
+    """next_cursor를 page_size=100으로 끝까지 따라가, 마지막 요청에 쓴 cursor로 만든 URL을 돌려준다(끝에서 약 100행 앞).
+
+    다음 쪽이 없는 첫 목록이면 cursor가 없으므로 첫 쪽을 돌려준다.
+    """
+    cursor, last_used = None, None
+    while True:
+        query = "?page_size=100" + (f"&cursor={cursor}" if cursor else "")
+        status, data = session.request("GET", path + query)
+        assert status == 200, f"{path} -> {status}"
+        cursor, last_used = json.loads(data)["next_cursor"], cursor
+        if cursor is None:
+            return path + "?page_size=50" + (f"&cursor={last_used}" if last_used else "")
+
+
 def environment():
     with connection.cursor() as cursor:
         cursor.execute("SELECT version()")
@@ -73,14 +89,14 @@ def environment():
     }
 
 
-def query_counts(explain):
-    """Django 테스트 클라이언트로 각 목록 URL의 쿼리 수를 센다. 같은 요청을 두 번 보내 둘의 수가 같은지도 확인한다."""
+def query_counts(targets, explain):
+    """Django 테스트 클라이언트로 각 URL의 쿼리 수를 센다. 같은 요청을 두 번 보내 둘의 수가 같은지도 확인한다."""
     from organizations.models import User
 
     client = Client(SERVER_NAME="localhost")
     client.force_login(User.objects.get(username=PERF_USERNAME))
     result = {}
-    for name, path in LISTS.items():
+    for name, path in targets.items():
         counts, queries = [], []
         for _ in range(2):
             with CaptureQueriesContext(connection) as captured:
@@ -103,6 +119,11 @@ def query_counts(explain):
             with connection.cursor() as cursor:
                 cursor.execute("EXPLAIN (ANALYZE, BUFFERS) " + slowest["sql"])
                 result[name]["explain"] = "\n".join(row[0] for row in cursor.fetchall())
+                # 쪽의 키를 고르는 쿼리(키 열만 SELECT하고 ORDER BY 1)의 계획도 따로 본다. 깊은 cursor에서도 인덱스 범위 탐색이어야 한다.
+                key_sql = next((q["sql"] for q in queries if " ORDER BY 1 " in q["sql"]), None)
+                if key_sql:
+                    cursor.execute("EXPLAIN (ANALYZE, BUFFERS) " + key_sql)
+                    result[name]["key_explain"] = "\n".join(row[0] for row in cursor.fetchall())
     return result
 
 
@@ -130,12 +151,12 @@ def main():
         body = json.loads(body)
         assert len(body["results"]) == 50, (name, len(body["results"]))
         sizes[name] = body["count"]
-    last_pages = {name: f"{path}?page={-(-sizes[name] // 50)}" for name, path in LISTS.items()}
+    deep = {f"{name} (깊은 cursor)": deep_cursor_path(session, path) for name, path in LISTS.items()}
     print("## 데이터 크기(응답의 count)")
     print(json.dumps(sizes, ensure_ascii=False))
 
     warm, reps = {}, {}
-    targets = {**LISTS, **{f"{name} (마지막 쪽)": path for name, path in last_pages.items()}}
+    targets = {**LISTS, **deep}
     for name, path in targets.items():
         timed_batch(session, path, args.warmup)
         rep_stats = []
@@ -147,7 +168,7 @@ def main():
         warm[name] = summarize(pooled)
         reps[name] = rep_stats
 
-    queries = query_counts(args.explain)
+    queries = query_counts(targets, args.explain)
 
     print("## 첫 배치(cold, 워밍업 없음, 100회)")
     for name, values in cold.items():
@@ -164,6 +185,9 @@ def main():
         if args.explain:
             print("  EXPLAIN (ANALYZE, BUFFERS):")
             print("    " + info["explain"].replace("\n", "\n    "))
+            if "key_explain" in info:
+                print("  쪽의 키 쿼리 EXPLAIN (ANALYZE, BUFFERS):")
+                print("    " + info["key_explain"].replace("\n", "\n    "))
 
     print("## 마크다운 표(웜 합친 표본)")
     print("| 목록 | 행 수 | 쿼리 수 | 첫 요청 | cold p50 | cold p95 | 웜 p50 | 웜 p95 | 웜 max |")
@@ -171,9 +195,9 @@ def main():
     for name in LISTS:
         c = summarize(cold[name])
         w = warm[name]
-        d = warm[f"{name} (마지막 쪽)"]
+        d = warm[f"{name} (깊은 cursor)"]
         print(f"| {name} | {sizes[name]} | {queries[name]['queries']} | {cold[name][0]:.0f}ms | {c['p50']:.0f}ms | {c['p95']:.0f}ms | {w['p50']:.0f}ms | {w['p95']:.0f}ms | {w['max']:.0f}ms |")
-        print(f"| {name} 마지막 쪽 | {sizes[name]} | - | - | - | - | {d['p50']:.0f}ms | {d['p95']:.0f}ms | {d['max']:.0f}ms |")
+        print(f"| {name} 깊은 cursor | {sizes[name]} | {queries[f'{name} (깊은 cursor)']['queries']} | - | - | - | {d['p50']:.0f}ms | {d['p95']:.0f}ms | {d['max']:.0f}ms |")
 
 
 if __name__ == "__main__":

@@ -45,7 +45,7 @@ const orderBody = (over: Record<string, unknown> = {}) => ({
 });
 const shippedBody = (over: Record<string, unknown> = {}) =>
   orderBody({ status: "SHIPPED", version: 6, shipped_at: "2026-12-03T05:20:00Z", ...over });
-const page = (results: unknown[]) => ({ count: results.length, next: null, previous: null, results });
+const page = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, results });
 const ledger = (type: string, n: number, onHand: number, reserved: number) => ({
   id: `m-${type}-${n}`,
   type,

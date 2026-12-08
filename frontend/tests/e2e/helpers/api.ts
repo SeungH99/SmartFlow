@@ -115,6 +115,11 @@ export class ApiClient {
     return this.read<Order>(`orders/${orderId}/`);
   }
 
+  // 상태별 주문 총 건수(count). 한 행만 읽는다.
+  async orderCount(status: OrderStatus): Promise<number> {
+    return (await this.read<Page<unknown>>(`orders/?status=${status}&page_size=1`)).count;
+  }
+
   async movementsOfOrder(orderId: string): Promise<StockMovement[]> {
     return (await this.read<Page<StockMovement>>(`stock-movements/?order_id=${orderId}&page_size=100`)).results;
   }
@@ -131,6 +136,17 @@ export class ApiClient {
 
   async createDraft(lines: { productId: string; quantity: number }[]): Promise<Order> {
     return this.write("orders/", { lines: lines.map(({ productId, quantity }) => ({ product_id: productId, quantity })) });
+  }
+
+  // 초안 주문이 min건 이상이 되도록 모자란 만큼만 만든다(초안은 재고를 예약하지 않는다). 이미 충분하면 아무것도 만들지 않으므로
+  // 실행을 거듭해도 DB가 더 늘지 않는다. 지금의 초안 건수를 돌려준다.
+  async ensureDrafts(min: number): Promise<number> {
+    const have = await this.orderCount("DRAFT");
+    if (have >= min) return have;
+    const [first] = await this.balances();
+    if (!first) throw new ApiError("초안을 만들 상품이 없습니다. seed_demo를 실행했는지 확인하세요.");
+    for (let made = have; made < min; made += 1) await this.createDraft([{ productId: first.product.id, quantity: 1 }]);
+    return this.orderCount("DRAFT");
   }
 
   async confirm(order: Pick<Order, "id" | "version">): Promise<Order> {

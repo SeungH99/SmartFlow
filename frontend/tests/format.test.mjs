@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatCount, formatDateTime, formatDelta, formatRange, koreaIso, lastPage } from "../lib/format.ts";
+import { formatCount, formatDateTime, formatDelta, koreaIso } from "../lib/format.ts";
 
 test("formatCount: thousands separators", () => {
   assert.equal(formatCount(0), "0");
@@ -24,24 +24,6 @@ test("formatDelta: plus for an increase, U+2212 for a decrease, no sign for zero
 
 test("formatCount writes a negative with the minus sign too", () => {
   assert.equal(formatCount(-5), "−5");
-});
-
-test("formatRange: first row, last row and total", () => {
-  assert.equal(formatRange(1, 50, 1284), "1–50 / 1,284");
-  assert.equal(formatRange(2, 50, 1284), "51–100 / 1,284");
-  assert.equal(formatRange(26, 50, 1284), "1,251–1,284 / 1,284");
-  assert.equal(formatRange(1, 50, 3), "1–3 / 3");
-  assert.equal(formatRange(3, 20, 41), "41–41 / 41");
-  // A page past the last one reads as the last page, and a page below 1 as the first.
-  assert.equal(formatRange(30, 50, 1284), "1,251–1,284 / 1,284");
-  assert.equal(formatRange(0, 50, 1284), "1–50 / 1,284");
-});
-
-test("lastPage is at least 1", () => {
-  assert.equal(lastPage(0, 50), 1);
-  assert.equal(lastPage(50, 50), 1);
-  assert.equal(lastPage(51, 50), 2);
-  assert.equal(lastPage(1284, 50), 26);
 });
 
 test("a UTC time is shown in Asia/Seoul (+9 hours)", () => {

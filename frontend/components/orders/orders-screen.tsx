@@ -17,10 +17,11 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { apiFetch, type Problem } from "@/lib/api";
 import { parseOrderPage, type OrderSummary, type Page } from "@/lib/erp";
-import { formatCount, lastPage } from "@/lib/format";
+import { formatCount } from "@/lib/format";
 import { readFailureCause, type ReadFailureKind } from "@/lib/inventory";
 import {
   initialListState,
+  isCursorRejected,
   isInitialList,
   orderListSchema,
   replaceListUrl,
@@ -46,8 +47,8 @@ import { OrdersTable } from "./orders-table";
 //
 // The page (server) reads the first list with the person's cookie and hands it over as `initial` (D20). If that read failed the
 // screen starts in the list error state with the organization and the filter kept, and reads again only when the person
-// presses [다시 시도] (or changes the list). The address is the source of truth for the list (G12): status, q, page.
-// Reading rules (G16): a request the person starts (filter, search, page, retry) puts aria-busy on the list for its whole
+// presses [다시 시도] (or changes the list). The address is the source of truth for the list (G12): status, q, cursor.
+// Reading rules (G16): a request the person starts (filter, search, cursor, retry) puts aria-busy on the list for its whole
 // time and shows the skeleton after 300ms.
 // Search is sent 250ms after typing stops, or at once by Enter, with no [검색] button (the sheet; user decision 2026-12-08). ERP-S03 keeps Enter or [검색].
 // A new search changes the query key, so the request still running for the old text is cancelled (the queryFn passes its signal).
@@ -144,12 +145,16 @@ export function OrdersScreen({ initialState, initial }: Props) {
     if (armed && !query.isFetching) setArmed(false);
   }, [armed, query.isFetching]);
 
-  const failure = useMemo<ReadError | null>(() => {
+  const rawFailure = useMemo<ReadError | null>(() => {
     if (holding && initial.failure) return new ReadError(initial.failure.kind, initial.failure.problem);
     if (query.isError && !data && query.error instanceof ReadError) return query.error;
     if (query.isError && !data) return new ReadError("unavailable");
     return null;
   }, [holding, initial.failure, query.isError, query.error, data]);
+  // The API refused the address's cursor (an old or altered link): that is not an error screen, the list starts again from
+  // the first page (Decisions 143). The cursor leaves the address as well.
+  const cursorRejected = list.cursor !== null && rawFailure !== null && isCursorRejected(rawFailure.problem);
+  const failure = cursorRejected ? null : rawFailure;
   const failedAt = holding ? initial.at : query.errorUpdatedAt;
 
   // The unfiltered count, for 「N건 중 0건」 in the filter-found-nothing state only.
@@ -161,12 +166,16 @@ export function OrdersScreen({ initialState, initial }: Props) {
     enabled: !atFirstFilter && noRows,
   });
 
-  // A page past the last one (rows left meanwhile, a typed address) shows the last page.
   useEffect(() => {
-    if (!data || data.count === 0) return;
-    const last = lastPage(data.count, schema.pageSize);
-    if (list.page > last) commit({ ...list, page: last }, { user: false });
-  }, [data, list.page]);
+    if (cursorRejected) commit({ ...list, cursor: null }, { user: false });
+  }, [cursorRejected]);
+
+  // A valid cursor whose page came back empty (every row after it left meanwhile: a batch ship, a stale link) never draws an empty
+  // table: the list moves to the response's previous_cursor, or to the first page when that is null.
+  const emptyPastCursor = !!data && !query.isPlaceholderData && list.cursor !== null && data.count > 0 && data.results.length === 0;
+  useEffect(() => {
+    if (emptyPastCursor && data) commit({ ...list, cursor: data.previousCursor }, { user: false });
+  }, [emptyPastCursor]);
 
   // ---- 일괄 출고 (T6) ------------------------------------------------------------------------------------------
   const batchEnabled = !narrow && list.filters.status === "CONFIRMED" && (role === "ADMIN" || role === "WAREHOUSE");
@@ -187,7 +196,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
     setList(next);
     replaceListUrl(window, schema, next);
     if (options.user) {
-      // 목록을 바꾸면 고른 주문과 지난 일괄 출고의 결과를 지운다(DESIGN 일괄 출고 선택). 마지막 쪽으로 옮기는 것(user: false)은 지우지 않는다.
+      // 목록을 바꾸면 고른 주문과 지난 일괄 출고의 결과를 지운다(DESIGN 일괄 출고 선택). 거절된 cursor를 버리고 첫 쪽으로 돌아가는 것(user: false)은 지우지 않는다.
       batch.dismiss();
       touched.current = true;
       // A list the person chose is read, even if it is the one the server failed on (change a filter and back).
@@ -342,7 +351,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
             busy={busy || (!data && query.isFetching)}
             fallback={<ListLoading tableLabel="주문 목록" columns={listColumns} label={false} />}
           >
-            {data ? (
+            {data && !emptyPastCursor ? (
               <>
                 <OrdersTable
                   rows={data.results}
@@ -353,11 +362,11 @@ export function OrdersScreen({ initialState, initial }: Props) {
                   selectedIds={batch.selected}
                 />
                 <Pagination
-                  page={list.page}
                   count={data.count}
-                  pageSize={schema.pageSize}
+                  previousCursor={data.previousCursor}
+                  nextCursor={data.nextCursor}
                   unit="건"
-                  onPageChange={(page) => commit({ ...list, page })}
+                  onCursorChange={(cursor) => commit({ ...list, cursor })}
                 />
               </>
             ) : (

@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 
 from catalog.models import normalize_sku
 from config.api_exceptions import InvalidInput
-from config.pagination import ListPagination
+from config.pagination import DATETIME, UUID, Keyset, KeysetPagination
 from config.query_params import parse_uuid
 from idempotency.service import read_idempotency_key, run_idempotent
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
@@ -197,7 +197,13 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
     allowed_roles = ANY_ROLE
     method_roles = {"GET": ANY_ROLE, "POST": ORDER_WRITE_ROLES}
     serializer_class = OrderListSerializer
-    pagination_class = ListPagination
+    pagination_class = KeysetPagination
+    # updated_at DESC, id DESC.
+    keyset = Keyset("orders", (("updated_at", DATETIME), ("id", UUID)), descending=True)
+
+    def prepare_page(self, queryset):
+        # 요약 서브쿼리는 돌려주는 행에만 건다(쪽이 깊어도 비용이 같다).
+        return annotate_order_summary(queryset)
 
     def get_queryset(self):
         params = self.request.query_params
@@ -226,7 +232,7 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
                 )
             )
             queryset = queryset.filter(Q(order_no__istartswith=q) | Q(sku_match))
-        return annotate_order_summary(queryset).order_by("-updated_at", "-id")
+        return queryset
 
     def post(self, request, org_id):
         # R16 순서: 헤더(400) -> 본문 형식(400) -> run_idempotent.

@@ -39,7 +39,11 @@ const rows = [
   order(5, "SHIPPED", 1, "라탄 수납 바구니 중형", 24),
   order(1, "CONFIRMED", 2, "무광 접시 26cm 화이트", 1234),
 ];
-const pageOf = (results: OrderSummary[], count = results.length): Page<OrderSummary> => ({ count, next: null, previous: null, results });
+const pageOf = (
+  results: OrderSummary[],
+  count = results.length,
+  cursors: { next?: string | null; previous?: string | null } = {},
+): Page<OrderSummary> => ({ count, nextCursor: cursors.next ?? null, previousCursor: cursors.previous ?? null, results });
 const rawOrder = (row: OrderSummary) => ({
   id: row.id,
   order_no: row.orderNo,
@@ -49,7 +53,13 @@ const rawOrder = (row: OrderSummary) => ({
   first_product_name: row.firstProductName,
   total_quantity: row.totalQuantity,
 });
-const rawPage = (page: Page<OrderSummary>) => ({ ...page, results: page.results.map(rawOrder) });
+// The API body: snake_case keys, the cursors as next_cursor and previous_cursor.
+const rawPage = (page: Page<OrderSummary>) => ({
+  count: page.count,
+  next_cursor: page.nextCursor,
+  previous_cursor: page.previousCursor,
+  results: page.results.map(rawOrder),
+});
 
 const ok = (data: unknown): ApiResult => ({ kind: "success", status: 200, data }) as ApiResult;
 const problem = (status: number, code: string): ApiResult => ({ kind: "problem", problem: { status, code, requestId: "req-1" } }) as ApiResult;
@@ -154,16 +164,58 @@ describe("list", () => {
     expect(status().textContent).toBe("확정 3건 · 12-03 14:31 기준");
   });
 
-  test("the pager counts orders and keeps the filter in the address", async () => {
-    routes.orders = () => ok(rawPage(pageOf(rows, 128)));
-    screenFor({ initial: initialOk(pageOf(rows, 128)), search: "?status=DRAFT" });
-    expect(screen.getByText("1–50 / 128건")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: /다음/ }));
-    expect(window.location.search).toContain("page=2");
-    expect(window.location.search).toContain("status=DRAFT");
+  test("the pager counts orders (총 n건) and keeps the filter in the address; the cursor goes on exactly as received", async () => {
+    routes.orders = () => ok(rawPage(pageOf(rows, 1284, { previous: "PrevCur-_1" })));
+    screenFor({ initial: initialOk(pageOf(rows, 1284, { next: "NextCur-_9" })), search: "?status=DRAFT" });
+    expect(screen.getByText("총 1,284건")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "이전 페이지" }).getAttribute("aria-disabled")).toBe("true");
+    await userEvent.click(screen.getByRole("button", { name: "다음 페이지" }));
+    expect(window.location.search).toBe("?status=DRAFT&cursor=NextCur-_9");
     await waitFor(() => expect(listPaths()).toHaveLength(1));
     expect(listPaths()[0]).toContain("status=DRAFT");
-    expect(listPaths()[0]).toContain("page=2");
+    expect(listPaths()[0]).toContain("cursor=NextCur-_9");
+    expect(listPaths()[0]).not.toMatch(/[?&]page=/);
+    // On the second page 이전 is available and goes to the response's previous cursor.
+    await userEvent.click(await screen.findByRole("button", { name: "이전 페이지" }));
+    await waitFor(() => expect(window.location.search).toBe("?status=DRAFT&cursor=PrevCur-_1"));
+  });
+
+  test("a valid cursor whose page is empty (count > 0) moves to the previous cursor, never drawing an empty table", async () => {
+    routes.orders = () => ok(rawPage(pageOf(rows, 120, { next: "N1" })));
+    screenFor({ initial: initialOk(pageOf([], 120, { previous: "Back-_1" })), search: "?status=DRAFT&cursor=Gone-_0" });
+    await waitFor(() => expect(window.location.search).toBe("?status=DRAFT&cursor=Back-_1"));
+    expect(await screen.findByText("SO-2026-001286")).toBeTruthy();
+    expect(listPaths()[0]).toContain("cursor=Back-_1");
+  });
+
+  test("an empty page past the cursor with no previous cursor goes to the first page", async () => {
+    routes.orders = () => ok(rawPage(pageOf(rows, 120, { next: "N1" })));
+    screenFor({ initial: initialOk(pageOf([], 120)), search: "?status=DRAFT&cursor=Gone-_0" });
+    await waitFor(() => expect(window.location.search).toBe("?status=DRAFT"));
+    expect(await screen.findByText("SO-2026-001286")).toBeTruthy();
+    expect(listPaths()[0]).not.toContain("cursor");
+  });
+
+  test("at the end of the list 다음 is disabled", () => {
+    screenFor({ initial: initialOk(pageOf(rows, 128, { previous: "P1" })), search: "?cursor=Last-_1" });
+    expect(screen.getByRole("button", { name: "다음 페이지" }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("button", { name: "이전 페이지" }).hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  test("a cursor the API rejects (400 /cursor) drops the cursor from the address and reads the first page, with no error screen", async () => {
+    const calls: string[] = [];
+    routes.orders = (path) => {
+      calls.push(path);
+      return path.includes("cursor=")
+        ? ({ kind: "problem", problem: { status: 400, code: "INVALID_INPUT", errors: [{ field: "/cursor", message: "bad" }] } } as ApiResult)
+        : ok(rawPage(pageOf(rows, 120, { next: "N1" })));
+    };
+    screenFor({ initial: { at, page: null, failure: null }, search: "?status=DRAFT&cursor=Stale-_1" });
+    await waitFor(() => expect(window.location.search).toBe("?status=DRAFT"));
+    await waitFor(() => expect(screen.getByText("총 120건")).toBeTruthy());
+    expect(calls.some((path) => path.includes("cursor=Stale-_1"))).toBe(true);
+    expect(calls.at(-1)).not.toContain("cursor=");
+    expect(screen.queryByText("주문 목록을 불러오지 못했습니다")).toBeNull();
   });
 
   test("a column for a selection can be put in front by the screen, and a row has none by default", () => {
@@ -191,7 +243,8 @@ describe("filters write the address and the request", () => {
     expect(window.location.search).toBe("?status=CONFIRMED");
     await waitFor(() => expect(listPaths()).toHaveLength(1));
     expect(listPaths()[0]).toContain("status=CONFIRMED");
-    expect(listPaths()[0]).toContain("page=1");
+    expect(listPaths()[0]).toContain("page_size=50");
+    expect(listPaths()[0]).not.toMatch(/[?&](page|cursor)=/);
   });
 
   test("전체 is no status in the request and none in the address for ADMIN", async () => {
@@ -208,12 +261,12 @@ describe("filters write the address and the request", () => {
     expect(screen.getByRole("textbox", { name: /주문 검색/ }).getAttribute("placeholder")).toBe("주문 번호 또는 SKU");
   });
 
-  test("a new filter or search goes back to page 1", async () => {
-    screenFor({ initial: initialOk(pageOf(rows, 120)), search: "?page=2" });
+  test("a new filter or search drops the cursor (the first page)", async () => {
+    screenFor({ initial: initialOk(pageOf(rows, 120, { previous: "P1" })), search: "?cursor=Old-_7" });
     await userEvent.click(screen.getByRole("radio", { name: "초안" }));
     expect(window.location.search).toBe("?status=DRAFT");
     await waitFor(() => expect(listPaths()).toHaveLength(1));
-    expect(listPaths()[0]).toContain("page=1");
+    expect(listPaths()[0]).not.toContain("cursor");
   });
 });
 
@@ -260,11 +313,11 @@ describe("the role's first filter (G13)", () => {
     expect(listPaths()[0]).not.toContain("status=");
   });
 
-  test("WAREHOUSE keeps status=CONFIRMED in the address, so q and page survive a reload (the bare address is redirected)", async () => {
+  test("WAREHOUSE keeps status=CONFIRMED in the address, so q and cursor survive a reload (the bare address is redirected)", async () => {
     routes.orders = () => ok(rawPage(pageOf(rows, 128)));
-    screenFor({ role: "WAREHOUSE", initial: initialOk(pageOf(rows, 128)), search: "?status=CONFIRMED&q=SO" });
+    screenFor({ role: "WAREHOUSE", initial: initialOk(pageOf(rows, 128, { next: "N2" })), search: "?status=CONFIRMED&q=SO" });
     await userEvent.click(screen.getByRole("button", { name: /다음/ }));
-    expect(window.location.search).toBe("?status=CONFIRMED&q=SO&page=2");
+    expect(window.location.search).toBe("?status=CONFIRMED&q=SO&cursor=N2");
     await userEvent.click(screen.getByRole("radio", { name: "초안" }));
     await userEvent.click(screen.getByRole("radio", { name: "확정" }));
     expect(window.location.search).toBe("?status=CONFIRMED&q=SO");

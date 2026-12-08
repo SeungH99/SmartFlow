@@ -18,7 +18,7 @@ import { useToast } from "@/components/ui/toast";
 import { apiFetch, type Problem } from "@/lib/api";
 import { canRegisterReceipt } from "@/lib/auth";
 import { parseReceipt, parseStockBalancePage, type Page, type Receipt, type StockBalance } from "@/lib/erp";
-import { formatCount, lastPage } from "@/lib/format";
+import { formatCount } from "@/lib/format";
 import {
   readFailureCause,
   stockBalancesPath,
@@ -30,6 +30,7 @@ import {
 import {
   initialListState,
   inventoryListSchema,
+  isCursorRejected,
   isInitialList,
   replaceListUrl,
   replaceQuery,
@@ -49,8 +50,8 @@ import { StockTable } from "./stock-table";
 //
 // The page (server) reads the first list with the person's cookie and hands it over as `initial` (D20). If that read failed the
 // screen starts in the list error state with the organization and the filter kept, and reads again only when the person
-// presses [다시 시도] (or changes the filter). The address is the source of truth for the list (G12): sku, stock_state, page.
-// Reading rules (G16): a request the person starts (filter, search, page, retry) puts aria-busy on the list for its whole
+// presses [다시 시도] (or changes the filter). The address is the source of truth for the list (G12): sku, stock_state, cursor.
+// Reading rules (G16): a request the person starts (filter, search, cursor, retry) puts aria-busy on the list for its whole
 // time and shows the skeleton after 300ms; a refresh nobody asked for (window focus, after a write) is not busy.
 
 export type InitialRead = {
@@ -138,12 +139,16 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     if (armed && !query.isFetching) setArmed(false);
   }, [armed, query.isFetching]);
 
-  const failure = useMemo<ReadError | null>(() => {
+  const rawFailure = useMemo<ReadError | null>(() => {
     if (holding && initial.failure) return new ReadError(initial.failure.kind, initial.failure.problem);
     if (query.isError && !data && query.error instanceof ReadError) return query.error;
     if (query.isError && !data) return new ReadError("unavailable");
     return null;
   }, [holding, initial.failure, query.isError, query.error, data]);
+  // The API refused the address's cursor (an old or altered link): that is not an error screen, the list starts again from
+  // the first page (Decisions 143). The cursor leaves the address as well.
+  const cursorRejected = list.cursor !== null && rawFailure !== null && isCursorRejected(rawFailure.problem);
+  const failure = cursorRejected ? null : rawFailure;
   const failedAt = holding ? initial.at : query.errorUpdatedAt;
 
   // The unfiltered count, for 「N건 중 0건」 in the filter-found-nothing state only.
@@ -155,12 +160,16 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     enabled: filtered && noRows,
   });
 
-  // A page past the last one (rows left meanwhile, a typed address) shows the last page.
   useEffect(() => {
-    if (!data || data.count === 0) return;
-    const last = lastPage(data.count, inventoryListSchema.pageSize);
-    if (list.page > last) commit({ ...list, page: last }, { user: false });
-  }, [data, list.page]);
+    if (cursorRejected) commit({ ...list, cursor: null }, { user: false });
+  }, [cursorRejected]);
+
+  // A valid cursor whose page came back empty (every row after it left meanwhile: a batch ship, a stale link) never draws an empty
+  // table: the list moves to the response's previous_cursor, or to the first page when that is null.
+  const emptyPastCursor = !!data && !query.isPlaceholderData && list.cursor !== null && data.count > 0 && data.results.length === 0;
+  useEffect(() => {
+    if (emptyPastCursor && data) commit({ ...list, cursor: data.previousCursor }, { user: false });
+  }, [emptyPastCursor]);
 
   // ---- the panel -----------------------------------------------------------------------------------------------
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -456,7 +465,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
                 busy={busy || (!data && query.isFetching)}
                 fallback={<ListLoading tableLabel="재고 목록" columns={listColumns} label={false} />}
               >
-                {data ? (
+                {data && !emptyPastCursor ? (
                   <>
                     <StockTable
                       rows={data.results}
@@ -466,11 +475,11 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
                       onOpenHistory={openHistory}
                     />
                     <Pagination
-                      page={list.page}
                       count={data.count}
-                      pageSize={inventoryListSchema.pageSize}
+                      previousCursor={data.previousCursor}
+                      nextCursor={data.nextCursor}
                       unit="개"
-                      onPageChange={(page) => commit({ ...list, page })}
+                      onCursorChange={(cursor) => commit({ ...list, cursor })}
                     />
                   </>
                 ) : (

@@ -29,7 +29,7 @@ function balance(n: number, onHand: number, reserved: number) {
   };
 }
 const all = [balance(1, 1600, 360), balance(2, 300, 300), balance(3, 80, 10)];
-const stockPage = (results: unknown[]) => ({ count: results.length, next: null, previous: null, results });
+const stockPage = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, results });
 
 const ok = (data: unknown, status = 200): ApiResult => ({ kind: "success", status, data }) as ApiResult;
 function problem(status: number, code: string, extra: Record<string, unknown> = {}): ApiResult {

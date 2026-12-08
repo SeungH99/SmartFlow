@@ -51,7 +51,7 @@ const balance = (n: number, available: number) => ({
   available,
   updated_at: "2026-12-08T05:00:00Z",
 });
-const page = (results: unknown[]) => ({ count: results.length, next: null, previous: null, results });
+const page = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, results });
 const reserve = (n: number, quantity: number) => ({
   id: `m-${n}`,
   type: "RESERVE",
@@ -403,12 +403,12 @@ describe("leaving with unsaved edits", () => {
   test("the way back keeps the filter of the list the order was opened from", async () => {
     sessionStorage.setItem(
       orderReturnKey,
-      JSON.stringify({ userId, orgId, orderNo: "SO-2026-001286", savedAt: Date.now(), search: "?status=DRAFT&q=0012&page=2" }),
+      JSON.stringify({ userId, orgId, orderNo: "SO-2026-001286", savedAt: Date.now(), search: "?status=DRAFT&q=0012&cursor=Ab-_9Zz" }),
     );
     render(tree("SALES"));
     await loaded();
     await waitFor(() =>
-      expect(screen.getByRole("link", { name: "주문 목록" }).getAttribute("href")).toBe("/o/org-1/orders?status=DRAFT&q=0012&page=2"),
+      expect(screen.getByRole("link", { name: "주문 목록" }).getAttribute("href")).toBe("/o/org-1/orders?status=DRAFT&q=0012&cursor=Ab-_9Zz"),
     );
   });
 });
