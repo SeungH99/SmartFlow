@@ -24,6 +24,17 @@ export function orderDetailHref(orgId: string, orderId: string): string {
   return `/o/${encodeURIComponent(orgId)}/orders/${encodeURIComponent(orderId)}`;
 }
 
+// The API paths of one order (ERP-S07). The ledger of an order is read with page_size 100: an order has at most 20 lines and
+// each line is reserved once and shipped once, so one page holds the whole history.
+export function orderPath(orgId: string, orderId: string): string {
+  return `${base(orgId)}orders/${encodeURIComponent(orderId)}/`;
+}
+
+export function orderMovementsPath(orgId: string, orderId: string): string {
+  const query = new URLSearchParams({ order_id: orderId, page_size: "100" });
+  return `${base(orgId)}stock-movements/?${query.toString()}`;
+}
+
 export function orderNewHref(orgId: string): string {
   return `/o/${encodeURIComponent(orgId)}/orders/new`;
 }
@@ -63,7 +74,9 @@ export const orderReturnTtlMs = 30 * 60 * 1000;
 
 type ReturnStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-export type OrderReturn = { userId: string; orgId: string; orderNo: string; savedAt: number };
+// `search` is the query of the list the row was opened from (status, q, page): the detail's way back reuses it, so the list
+// comes back with its filter (화면정의서 ERP-S05).
+export type OrderReturn = { userId: string; orgId: string; orderNo: string; savedAt: number; search?: string };
 
 function parseReturn(raw: string): OrderReturn | null {
   let value: unknown;
@@ -78,7 +91,35 @@ function parseReturn(raw: string): OrderReturn | null {
       note.orderNo === "" || typeof note.savedAt !== "number") {
     return null;
   }
-  return { userId: note.userId, orgId: note.orgId, orderNo: note.orderNo, savedAt: note.savedAt };
+  const search = typeof note.search === "string" && (note.search === "" || note.search.startsWith("?")) ? note.search : undefined;
+  return { userId: note.userId, orgId: note.orgId, orderNo: note.orderNo, savedAt: note.savedAt, ...(search !== undefined ? { search } : {}) };
+}
+
+function returnFits(note: OrderReturn, who: { userId: string; orgId: string; now: number }): boolean {
+  if (note.userId !== who.userId || note.orgId !== who.orgId) return false;
+  return !(who.now - note.savedAt > orderReturnTtlMs || note.savedAt > who.now + 60_000);
+}
+
+// Reads the note and leaves it in place (the list takes it on arrival). The detail page asks which list its way back leads
+// to: the note of this very order, this user and organization, not expired. Anything else gives null.
+export function peekOrderReturn(
+  storage: ReturnStorage,
+  who: { userId: string; orgId: string; now: number; orderNo: string },
+): OrderReturn | null {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(orderReturnKey);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  const note = parseReturn(raw);
+  return note !== null && note.orderNo === who.orderNo && returnFits(note, who) ? note : null;
+}
+
+// The way back to the list: the list the order was opened from with its filter, or the plain list.
+export function orderBackHref(listPath: string, note: OrderReturn | null): string {
+  return `${listPath}${note?.search ?? ""}`;
 }
 
 export function saveOrderReturn(storage: ReturnStorage, note: OrderReturn): boolean {
@@ -106,7 +147,93 @@ export function takeOrderReturn(
   try { storage.removeItem(orderReturnKey); } catch { /* nothing to do */ }
   const note = parseReturn(raw);
   if (note === null) return null;
-  if (note.userId !== who.userId || note.orgId !== who.orgId) return null;
-  if (who.now - note.savedAt > orderReturnTtlMs || note.savedAt > who.now + 60_000) return null;
+  if (!returnFits(note, who)) return null;
   return note.orderNo;
+}
+
+// ---------------------------------------------------------------------------------------------
+// ERP-S06 (order draft): the way back to the list and the words of the leave dialog.
+
+export function ordersListHref(orgId: string): string {
+  return `/o/${encodeURIComponent(orgId)}/orders`;
+}
+
+// Where a saved draft goes: the new order's detail (ERP-S07), which takes the one-time note and tells 「초안 주문 …을 저장했습니다」.
+// A 2xx the screen could not read has no order id to go to, so the person goes to the list.
+export function draftDoneHref(orgId: string, orderId?: string): string {
+  return orderId ? orderDetailHref(orgId, orderId) : ordersListHref(orgId);
+}
+
+// 「사라지는 것」 of the leave dialog (SB-09-1, DESIGN 887): 「이 주문 초안의 수정 내용(품목 3개)」. The count is the editor's line count.
+export function draftLeaveSummary(lineCount: number): string {
+  return `이 주문 초안의 수정 내용(품목 ${lineCount}개)`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The hand-off after a saved draft (Task 7 brief, the same way as the receipt note of ERP-S04, Rulings G11): a one-time note in
+// sessionStorage with the order number the server gave, taken once by the screen the person arrives on, which writes 「초안 주문
+// {주문 번호}을 저장했습니다」. The note holds only what the server confirmed.
+
+export const draftFlashKey = "smartflow:draft-flash";
+
+// A note that was never taken (the move failed) must not announce a success later. The time limit is Claude's choice.
+export const draftFlashTtlMs = 10 * 60 * 1000;
+
+export type DraftFlash = { userId: string; orgId: string; orderId: string; orderNo: string; savedAt: number };
+
+function parseDraftFlash(raw: string): DraftFlash | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const note = value as Record<string, unknown>;
+  if (typeof note.userId !== "string" || typeof note.orgId !== "string" || typeof note.orderId !== "string" ||
+      typeof note.orderNo !== "string" || note.orderNo === "" || typeof note.savedAt !== "number") {
+    return null;
+  }
+  return { userId: note.userId, orgId: note.orgId, orderId: note.orderId, orderNo: note.orderNo, savedAt: note.savedAt };
+}
+
+export function saveDraftFlash(storage: ReturnStorage, flash: DraftFlash): boolean {
+  try {
+    storage.setItem(draftFlashKey, JSON.stringify(flash));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Reads the note and removes it in the same call, whether or not it fits: a note is for one arrival. It fits when it is this
+// user's and this organization's and not older than the limit. `orderId` is for a screen that is about one order (the detail
+// page): a note for another order stays until it expires.
+export function takeDraftFlash(
+  storage: ReturnStorage,
+  who: { userId: string; orgId: string; now: number; orderId?: string },
+): DraftFlash | null {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(draftFlashKey);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  const forget = () => {
+    try { storage.removeItem(draftFlashKey); } catch { /* nothing to do */ }
+  };
+  const flash = parseDraftFlash(raw);
+  if (flash === null) {
+    forget();
+    return null;
+  }
+  if (who.orderId !== undefined && flash.orderId !== who.orderId) {
+    if (who.now - flash.savedAt > draftFlashTtlMs) forget();
+    return null;
+  }
+  forget();
+  if (flash.userId !== who.userId || flash.orgId !== who.orgId) return null;
+  if (who.now - flash.savedAt > draftFlashTtlMs || flash.savedAt > who.now + 60_000) return null;
+  return flash;
 }

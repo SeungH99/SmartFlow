@@ -135,11 +135,12 @@
   --shadow-popover: var(--shadow-popover);
   --shadow-overlay: var(--shadow-overlay);
 
-  /* 폭: max-w-dialog(확인 대화상자), max-w-panel(이력 패널·서랍), max-w-panel-narrow */
+  /* 폭: max-w-dialog(확인 대화상자), max-w-panel(이력 패널·서랍), max-w-panel-narrow, max-w-items(품목 표) */
   --container-dialog: var(--dialog-width);
   --container-panel: var(--panel-width);
   --container-panel-narrow: var(--panel-width-narrow);
   --container-form: var(--form-width);
+  --container-items: var(--items-max);
 
   --ease-enter: var(--ease-enter);
   --ease-move: var(--ease-move);

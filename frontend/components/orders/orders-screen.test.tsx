@@ -13,7 +13,7 @@ import type { ApiResult } from "@/lib/api";
 import type { Role } from "@/lib/auth";
 import type { OrderStatus, OrderSummary, Page } from "@/lib/erp";
 import { orderListSchema, parseListQuery } from "@/lib/list-query";
-import { orderReturnKey, saveOrderReturn } from "@/lib/orders";
+import { draftFlashKey, orderReturnKey, saveDraftFlash, saveOrderReturn } from "@/lib/orders";
 import { QueryProvider } from "@/lib/query";
 import { OrdersTable } from "./orders-table";
 import { OrdersScreen, type OrdersInitialRead } from "./orders-screen";
@@ -83,8 +83,9 @@ function screenFor({ role = "ADMIN", initial = initialOk(), search = "" }: { rol
 }
 
 beforeEach(() => {
-  // The order detail page (S07) exists in these tests; the tests for the gate turn it off.
+  // The order detail page (S07) exists in these tests; the tests for the gate turn it off. The draft page (S06) exists too.
   availableRoutes.orderDetail = true;
+  availableRoutes.ordersNew = true;
   routes = {};
   localStorage.clear();
   sessionStorage.clear();
@@ -97,7 +98,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  availableRoutes.ordersNew = false;
+  availableRoutes.ordersNew = true;
   availableRoutes.orderDetail = false;
   vi.useRealTimers();
 });
@@ -287,7 +288,6 @@ describe("the role's first filter (G13)", () => {
     ["SALES", true],
     ["WAREHOUSE", false],
   ] as const)("%s: [주문 초안 작성] is shown once the draft page exists: %s", (role, shown) => {
-    availableRoutes.ordersNew = true;
     screenFor({ role });
     const link = screen.queryByRole("link", { name: "주문 초안 작성" });
     expect(link !== null).toBe(shown);
@@ -296,6 +296,7 @@ describe("the role's first filter (G13)", () => {
 });
 
 test("until the draft page exists no role gets the button (it would open the in-shell 404)", () => {
+  availableRoutes.ordersNew = false;
   for (const role of ["ADMIN", "SALES", "WAREHOUSE"] as const) {
     const view = screenFor({ role });
     expect(screen.queryByRole("link", { name: "주문 초안 작성" })).toBeNull();
@@ -464,7 +465,6 @@ describe("the skeleton has the columns of the table on screen", () => {
 // ---- empty, no results and error ---------------------------------------------------------------------------------
 describe("empty, no results and error", () => {
   test("first empty for ADMIN and SALES: the sentence points at the page head button, no second button", () => {
-    availableRoutes.ordersNew = true;
     screenFor({ role: "SALES", initial: initialOk(pageOf([])) });
     expect(screen.getByText("아직 주문이 없습니다")).toBeTruthy();
     expect(screen.getByText("첫 주문은 [주문 초안 작성]으로 만듭니다. 만든 주문은 여기에 표시됩니다.")).toBeTruthy();
@@ -602,5 +602,17 @@ describe("the way back from a detail", () => {
     screenFor();
     expect(document.activeElement).not.toBe(linkOf("SO-2026-001285"));
     expect(sessionStorage.getItem(orderReturnKey)).toBeNull();
+  });
+});
+
+// ---- the draft note belongs to the detail page (Task 8) --------------------------------------------------------------
+describe("the draft note", () => {
+  test("the list leaves the note for the order detail: no alert, no row mark, and the note stays", async () => {
+    saveDraftFlash(sessionStorage, { userId, orgId, orderId: "o-6", orderNo: "SO-2026-001286", savedAt: Date.now() });
+    screenFor();
+    await act(async () => {});
+    expect(document.querySelector("[data-slot=draft-saved-alert]")).toBeNull();
+    expect(document.querySelectorAll("[data-row-mark]")).toHaveLength(0);
+    expect(sessionStorage.getItem(draftFlashKey)).not.toBeNull();
   });
 });

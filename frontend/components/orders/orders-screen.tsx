@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { PageHead } from "@/components/app-shell/page-head";
 import { availableRoutes } from "@/components/app-shell/nav-model";
 import { useShell } from "@/components/app-shell/shell-context";
+import { useNarrow } from "@/components/use-narrow";
 import { BusyRegion } from "@/components/data/busy-region";
 import { FilterBar } from "@/components/data/filter-bar";
 import { ListEmpty, ListError, ListLoading, ListNoResults } from "@/components/data/list-states";
@@ -82,24 +83,6 @@ const narrowColumns = [
   { header: "상태 · 최종 변경", width: 64, subWidth: 80 },
   { header: <span className="sr-only">상세</span>, width: 16 },
 ];
-
-const narrowQuery = "(max-width: 767.98px)";
-
-function subscribeNarrow(notify: () => void) {
-  if (typeof window.matchMedia !== "function") return () => {};
-  const media = window.matchMedia(narrowQuery);
-  media.addEventListener("change", notify);
-  return () => media.removeEventListener("change", notify);
-}
-
-// Read when the skeleton is drawn (after a request the person started), never during the server render.
-function useNarrow(): boolean {
-  return useSyncExternalStore(
-    subscribeNarrow,
-    () => typeof window.matchMedia === "function" && window.matchMedia(narrowQuery).matches,
-    () => false,
-  );
-}
 
 // What the list is narrowed by, for the error text (「현재 필터(확정)」) and the no-results text (「상태: 출고 완료」).
 function filterName(list: ListState): string {
@@ -250,7 +233,8 @@ export function OrdersScreen({ initialState, initial }: Props) {
 
   function rememberOrder(order: OrderSummary) {
     try {
-      saveOrderReturn(window.sessionStorage, { userId, orgId, orderNo: order.orderNo, savedAt: Date.now() });
+      // The query of this list goes with the note: the detail's way back reopens the list with it (peekOrderReturn).
+      saveOrderReturn(window.sessionStorage, { userId, orgId, orderNo: order.orderNo, savedAt: Date.now(), search: window.location.search });
     } catch {
       // The way back then opens with the title focused, as on any other arrival.
     }
@@ -281,6 +265,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
           ) : undefined
         }
       />
+
 
       <FilterBar
         search={{

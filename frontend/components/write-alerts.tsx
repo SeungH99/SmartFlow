@@ -32,9 +32,11 @@ export function RequestMeta({ requestId, code, status, children }: { requestId?:
 // 400 INVALID_INPUT from the server. One link per error that goes to its field; the field also carries the message.
 export type InputProblem = { label: string; message: string; fieldId?: string };
 
-export function InvalidInputAlert({ problems, requestId, alertRef, onGo }: Common & {
+export function InvalidInputAlert({ problems, requestId, alertRef, onGo, local = false }: Common & {
   problems: readonly InputProblem[];
   requestId?: string;
+  // The screen's own checks found the problems before anything was sent: no code, no request ID.
+  local?: boolean;
   // The link moves the focus to the field (the hash alone would only scroll).
   onGo: (fieldId: string) => void;
 }) {
@@ -44,7 +46,7 @@ export function InvalidInputAlert({ problems, requestId, alertRef, onGo }: Commo
       tone="danger"
       data-slot="invalid-input-alert"
       title={`입력을 확인하세요 (${problems.length}개)`}
-      meta={<RequestMeta requestId={requestId} code="INVALID_INPUT" status={400} />}
+      meta={local ? undefined : <RequestMeta requestId={requestId} code="INVALID_INPUT" status={400} />}
     >
       {problems.map((problem, index) => (
         <span key={`${problem.label}-${index}`}>
@@ -69,7 +71,8 @@ export function InvalidInputAlert({ problems, requestId, alertRef, onGo }: Commo
 }
 
 // 503 STORAGE_BUSY with a code and a request ID: the server rolled back, so nothing was written (Decisions 69, 70).
-export function StorageBusyAlert({ label, requestId, alertRef }: Common & { label: string; requestId?: string }) {
+// `order`: the write is on an existing order (confirm, ship), so the sentence says the order is unchanged (SB-09-4 number 2).
+export function StorageBusyAlert({ label, requestId, alertRef, order = false }: Common & { label: string; requestId?: string; order?: boolean }) {
   return (
     <InlineAlert
       ref={alertRef}
@@ -78,16 +81,17 @@ export function StorageBusyAlert({ label, requestId, alertRef }: Common & { labe
       title={`${label} 요청이 처리되지 않았습니다`}
       meta={<RequestMeta requestId={requestId} code="STORAGE_BUSY" status={503} />}
     >
-      저장 처리 시간을 넘겨 반영하지 않았습니다. 입력한 내용은 그대로 있습니다. 잠시 후 다시 시도하세요.
+      저장 처리 시간을 넘겨 반영하지 않았습니다. {order ? "주문은 바뀌지 않았습니다." : "입력한 내용은 그대로 있습니다."} 잠시 후 다시 시도하세요.
     </InlineAlert>
   );
 }
 
 // The request never left the browser (no security token, or the body could not be built). No request ID: the server never saw it.
-export function NotSentAlert({ label, alertRef }: Common & { label: string }) {
+// `order`: as StorageBusyAlert (SB-09-4 number 1).
+export function NotSentAlert({ label, alertRef, order = false }: Common & { label: string; order?: boolean }) {
   return (
     <InlineAlert ref={alertRef} tone="danger" data-slot="not-sent-alert" title={`${label} 요청을 보내지 못했습니다`}>
-      입력한 내용은 그대로 있습니다. 연결 상태를 확인한 후 다시 시도하세요.
+      {order ? "주문은 바뀌지 않았습니다." : "입력한 내용은 그대로 있습니다."} 연결 상태를 확인한 후 다시 시도하세요.
     </InlineAlert>
   );
 }
