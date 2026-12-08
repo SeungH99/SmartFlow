@@ -116,8 +116,15 @@ def generate(skus, orders):
                 shipped_by_user=user if status == OrderStatus.SHIPPED else None,
             )
         )
-        for position, index in enumerate(rng.sample(range(skus), rng.randint(1, 3)), 1):
+        position = 0
+        for index in rng.sample(range(skus), min(rng.randint(1, 3), skus)):
             qty = rng.randint(1, 20)
+            if status != OrderStatus.DRAFT:
+                # 확정, 출고 품목은 남은 재고(입고 - 출고 - 예약)를 넘지 않게 한다(stock_balance_bounds를 지킨다).
+                qty = min(qty, receipt_qty[index] - shipped[index] - reserved[index])
+                if qty < 1:
+                    continue
+            position += 1
             line_id = ident("line", f"{n}-{position}")
             line_rows.append(OrderLine(id=line_id, org_id=org.id, order_id=order_id, product_id=product_ids[index], quantity=qty, position=position))
             if status == OrderStatus.DRAFT:
@@ -140,6 +147,10 @@ def generate(skus, orders):
                         occurred_at=shipped_at, order_line_id=line_id,
                     )
                 )
+        if position == 0:
+            raise SystemExit(
+                f"주문 {n}번에 담을 재고가 없습니다. SKU 수({skus})가 주문 수({orders})에 비해 너무 적습니다. --skus를 늘리거나 --orders를 줄이세요."
+            )
     insert(SalesOrder, order_rows, timings, "주문")
     insert(OrderLine, line_rows, timings, "주문 품목")
     insert(StockMovement, movements, timings, "원장")

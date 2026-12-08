@@ -1,7 +1,18 @@
 """A8 경계 입력 감사에서 기존 테스트가 덮지 못한 두 곳을 채운다.
 
-A8 사례 전체와 기존 테스트의 대응표는 .superpowers/sdd/qa-t5/task-3-report.md에 있다. 기존 테스트가 이미 보는 것은
-다시 쓰지 않는다. 여기에는 다음 둘만 둔다.
+A8(경계 입력) 사례와 이미 덮고 있는 기존 테스트의 대응(여기서 다시 쓰지 않는다):
+- 주문 생성 본문(빈 품목, 21개, 중복 SKU, 수량 0·음수·소수·문자열·상한 초과): test_order_write.py
+  (test_invalid_create_body_is_400_with_pointers_and_changes_nothing, test_twenty_lines_and_quantity_bounds_are_accepted)
+- 입고 수량 경계와 잔고 상한: test_receipts.py(test_invalid_quantity_is_400_and_changes_nothing, test_quantity_bounds_are_accepted,
+  test_result_above_the_limit_is_400_on_quantity_and_changes_nothing)
+- 확정, 출고, 일괄 출고의 본문 오류와 주문 상태, 버전 오류: test_order_confirm.py, test_order_ship.py, test_order_ship_batch.py
+- 재고 부족 응답과 변동 없음, 수량 경계(가용 = 실재고 - 예약): test_order_confirm.py
+- 잔고 행 없음: test_order_confirm.py, test_order_ship.py, test_order_ship_batch.py, test_receipts.py 각각의
+  test_missing_balance_row_*
+- 빈 페이지, 범위 밖 쪽, 쪽 크기 오류와 정렬: test_read_api.py, test_order_read_api.py
+- 동일 조직만 조회: test_read_api.py(do_not_mix_organizations 테스트들), test_order_read_api.py
+
+기존 테스트가 보지 않던 것은 다음 둘만 여기에 둔다.
 
 1. 주문 수정(PATCH)의 품목 입력 경계. 생성(POST)은 test_order_write.py가 33가지 본문으로 보지만 수정은 한 가지
    조합(상품 ID 오류 + 수량 0 + 버전 0)만 본다. 둘이 같은 검증 함수를 쓰더라도 수정 경로가 변경 없이 거부하는지는

@@ -48,6 +48,7 @@ password=${DEMO_PASSWORD:-$(sed -n 's/^DEMO_PASSWORD=//p' "$env_file" | tail -n 
 export DEMO_PASSWORD=$password
 
 stage="준비"
+work=$(mktemp -d)
 begin() { stage=$1; echo "[$stage] 시작"; }
 
 teardown() {
@@ -66,20 +67,26 @@ on_exit() {
     dc ps -a >&2 || true
     dc logs --tail 40 backend >&2 || true
   fi
+  rm -rf "$work"
   teardown
   exit "$code"
 }
 trap on_exit EXIT
+
+# 진행 출력은 임시 파일에 모으고, 실패했을 때만 끝부분을 보여 준다(a7-onboarding.sh와 같다).
+quiet() {
+  "$@" >"$work/step.log" 2>&1 || { tail -n 20 "$work/step.log" >&2; return 1; }
+}
 
 # 백엔드 컨테이너 안에서 파이썬 모듈을 실행한다. 비밀번호는 환경 변수로만 넘긴다.
 run_py() { dc exec -T -e DEMO_PASSWORD "$@"; }
 
 begin "1. 정리와 빌드"
 dc down --volumes --remove-orphans >/dev/null 2>&1 || true
-dc build backend >/dev/null 2>&1
+quiet dc build backend
 
 begin "2. 스택 올리기"
-dc up --detach --wait --wait-timeout "$WAIT" backend gateway >/dev/null 2>&1
+quiet dc up --detach --wait --wait-timeout "$WAIT" backend gateway
 
 echo "## 측정 환경"
 echo "Docker: $(docker info --format 'CPU {{.NCPU}}개, 메모리 {{.MemTotal}} bytes, {{.OperatingSystem}}, 커널 {{.KernelVersion}}')"
@@ -96,8 +103,8 @@ second=$(run_py backend python -m perf.seed_perf --skus "$SKUS" --orders "$ORDER
 echo "재실행 결과 같음(행 수, 원장 유형별, 주문 상태별)."
 
 begin "4. 백엔드 재시작(첫 배치를 차가운 상태로)"
-dc restart backend >/dev/null 2>&1
-dc up --detach --wait --wait-timeout "$WAIT" backend gateway >/dev/null 2>&1
+quiet dc restart backend
+quiet dc up --detach --wait --wait-timeout "$WAIT" backend gateway
 
 begin "5. 목록 측정(perf.measure, 게이트웨이 경유)"
 run_py backend python -m perf.measure --base http://gateway:80 --host-header localhost --reps "$REPS" --explain

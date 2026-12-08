@@ -125,8 +125,11 @@ expect() { # 응답 기대상태 설명
 }
 
 login() {
-  local user=$1 out
-  out=$(call "$user" POST /api/v1/auth/login/ "{\"username\":\"$user\",\"password\":\"$password\"}")
+  local user=$1 out escaped
+  # JSON 문자열로 넣으므로 \ 와 "를 이스케이프한다(비밀번호에 들어 있어도 본문이 깨지지 않게 한다).
+  escaped=${password//\\/\\\\}
+  escaped=${escaped//\"/\\\"}
+  out=$(call "$user" POST /api/v1/auth/login/ "{\"username\":\"$user\",\"password\":\"$escaped\"}")
   expect "$out" 200 "$user 로그인"
 }
 

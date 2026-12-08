@@ -71,7 +71,7 @@ class ApiSession:
 
     def clone(self):
         other = ApiSession(f"http://{self.host}:{self.port}", self.host_header)
-        other.cookies = self.cookies  # 읽기만 한다(로그인이 끝난 뒤에만 복제한다).
+        other.cookies = dict(self.cookies)  # 복사본이라 한 연결의 Set-Cookie가 다른 연결에 번지지 않는다.
         return other
 
     def request(self, method, path, body=None, headers=None):

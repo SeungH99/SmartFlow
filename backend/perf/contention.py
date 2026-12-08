@@ -2,7 +2,7 @@
 
     python -m perf.contention --base http://backend:8000 --host-header backend [--rounds 20]
 
-라운드마다 임시 상품(PRF-HOT-NNN) 하나와 초안 주문 10건(각 1개, 수량 1)을 만들고, 10개 스레드가 각자 별도 TCP 연결(서버
+라운드마다 임시 상품(PRF-HOT-{S|A|B}-NNNNN, 시나리오 태그와 라운드 번호라 라운드 수와 무관하게 겹치지 않는다) 하나와 초안 주문 10건(각 1개, 수량 1)을 만들고, 10개 스레드가 각자 별도 TCP 연결(서버
 개발 서버가 연결마다 스레드와 DB 연결을 따로 쓴다)과 같은 세션 쿠키로 `threading.Barrier`에서 동시에 출발해 주문마다
 확정(POST confirm)을 보낸다. 모든 요청이 같은 잔고 행을 FOR UPDATE로 잠그므로 직렬화되어야 한다.
 
@@ -56,9 +56,9 @@ def cleanup_hot():
     return len(hot)
 
 
-def make_round(user, number, stock):
+def make_round(user, tag, number, stock):
     """상품 1개(실재고 stock, 입고 원장 포함)와 초안 주문 10건을 만들고 (상품, 주문 id 목록)을 돌려준다."""
-    product = Product.objects.create(org_id=PERF_ORG_ID, sku=f"{HOT_PREFIX}{number:03d}", name=f"경합 시험 상품 {number:03d}")
+    product = Product.objects.create(org_id=PERF_ORG_ID, sku=f"{HOT_PREFIX}{tag}-{number:05d}", name=f"경합 시험 상품 {tag}-{number:05d}")
     receipt = Receipt.objects.create(
         org_id=PERF_ORG_ID, receipt_no=f"RC-HOT-{uuid.uuid4().hex[:12].upper()}", product=product, quantity=stock, received_by_user=user
     )
@@ -120,6 +120,8 @@ def send_confirm(session, order_id):
 
 
 def classify(status, data):
+    if status is None:
+        return f"예외 {str(data)[:60]}"
     if status == 200:
         return "200"
     if status == 409:
@@ -127,8 +129,8 @@ def classify(status, data):
     return f"{status} 예상 밖"
 
 
-def run_round(base_session, user, number, stock, sampler):
-    product, order_ids = make_round(user, number, stock)
+def run_round(base_session, user, tag, number, stock):
+    product, order_ids = make_round(user, tag, number, stock)
     sessions = [base_session.clone() for _ in order_ids]
     for session in sessions:
         session.conn.connect()  # TCP 연결 시간을 지연에 넣지 않는다.
@@ -136,13 +138,18 @@ def run_round(base_session, user, number, stock, sampler):
     results = [None] * CONCURRENCY
 
     def work(index):
-        barrier.wait()
-        results[index] = send_confirm(sessions[index], order_ids[index])
+        # 예외(연결 오류, 장벽 깨짐 등)도 기대 밖 응답으로 기록한다. 스레드가 조용히 죽어 None이 남지 않게 한다.
+        began = time.perf_counter()
+        try:
+            barrier.wait(timeout=30)
+            results[index] = send_confirm(sessions[index], order_ids[index])
+        except BaseException as exc:  # noqa: BLE001
+            results[index] = ((time.perf_counter() - began) * 1000, None, f"{type(exc).__name__}: {exc}")
 
     threads = [threading.Thread(target=work, args=(i,)) for i in range(CONCURRENCY)]
     for thread in threads:
         thread.start()
-    barrier.wait()
+    barrier.wait(timeout=30)
     start = time.perf_counter()
     for thread in threads:
         thread.join(timeout=60)
@@ -165,14 +172,13 @@ def run_round(base_session, user, number, stock, sampler):
         problems.append(f"잔고 {balance.on_hand}/{balance.reserved}(기대 {stock}/{expected_ok})")
     if reserves != expected_ok or confirmed != expected_ok:
         problems.append(f"RESERVE 원장 {reserves}행, CONFIRMED {confirmed}건(기대 {expected_ok})")
-    if problems:
-        raise SystemExit(f"경합 시험 실패(라운드 {number}, 재고 {stock}): {'; '.join(problems)}; 응답 {outcomes}")
-    return [ms for ms, _, _ in results], outcomes, total_ms
+    failure = f"라운드 {number}, 재고 {stock}: {'; '.join(problems)}; 응답 {outcomes}" if problems else None
+    return [ms for ms, _, _ in results], outcomes, total_ms, failure
 
 
-def run_baseline(base_session, user, number):
+def run_baseline(base_session, user, tag, number):
     """경합 없는 기준: 같은 상품의 확정 10건을 순차로 보낸다(별도 연결 하나)."""
-    _, order_ids = make_round(user, number, CONCURRENCY)
+    _, order_ids = make_round(user, tag, number, CONCURRENCY)
     session = base_session.clone()
     latencies = []
     for order_id in order_ids:
@@ -182,12 +188,14 @@ def run_baseline(base_session, user, number):
     return latencies
 
 
-def scenario(label, stock, rounds, base_session, user, first_number):
+def scenario(label, tag, stock, rounds, base_session, user):
     sampler = LockWaitSampler()
     sampler.start()
-    latencies, round_totals, outcome_counts = [], [], {}
+    latencies, round_totals, outcome_counts, failures = [], [], {}, []
     for index in range(rounds):
-        ms, outcomes, total = run_round(base_session, user, first_number + index, stock, sampler)
+        ms, outcomes, total, failure = run_round(base_session, user, tag, index + 1, stock)
+        if failure:
+            failures.append(failure)
         latencies.extend(ms)
         round_totals.append(total)
         for outcome in outcomes:
@@ -204,7 +212,9 @@ def scenario(label, stock, rounds, base_session, user, first_number):
         print(f"잠금 대기(폴링 관찰, 대기자 {len(sampler.waits_ms)}명): {fmt(summarize(sampler.waits_ms))}, 동시 대기 최대 {sampler.max_waiters}명, 대기 종류 {sampler.events}")
     else:
         print("잠금 대기: 관찰 없음")
-    return {"latencies": latencies, "unexpected": unexpected, "waits": sampler.waits_ms, "totals": round_totals}
+    for failure in failures:
+        print(f"기대와 다름: {failure}")
+    return {"latencies": latencies, "unexpected": unexpected, "waits": sampler.waits_ms, "totals": round_totals, "failures": failures}
 
 
 def main():
@@ -223,16 +233,19 @@ def main():
 
     try:
         # 기준: 순차 확정. 시작 전에 연결과 서버 경로를 한 번 데운다.
-        run_baseline(session, user, 1)
+        run_baseline(session, user, "W", 0)
         baseline = []
-        for number in range(2, 2 + args.rounds):
-            baseline.extend(run_baseline(session, user, number))
+        for number in range(1, args.rounds + 1):
+            baseline.extend(run_baseline(session, user, "S", number))
         print(f"### 기준: 같은 상품 확정 10건을 순차 전송({args.rounds}라운드 x 10건, 경합 없음)")
         print(f"요청 지연: {fmt(summarize(baseline))}")
-        enough = scenario("경합 A 재고 충분", CONCURRENCY, args.rounds, session, user, 100)
-        short = scenario("경합 B 재고 부족", CONCURRENCY // 2, args.rounds, session, user, 200)
+        enough = scenario("경합 A 재고 충분", "A", CONCURRENCY, args.rounds, session, user)
+        short = scenario("경합 B 재고 부족", "B", CONCURRENCY // 2, args.rounds, session, user)
     finally:
         cleanup_hot()
+    failures = enough["failures"] + short["failures"]
+    if failures:
+        raise SystemExit(f"경합 시험 실패: 기대와 다른 라운드 {len(failures)}개(위 '기대와 다름' 참고)")
     print("## 통과: 모든 라운드에서 성공 수, 409 수, 잔고, 예약 원장, 주문 상태가 기대와 같았습니다.")
     print("| 시나리오 | 요청 | 기대 밖 실패 | 지연 p50 | 지연 p95 | 지연 max | 잠금 대기 p95 | 잠금 대기 max |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- |")
