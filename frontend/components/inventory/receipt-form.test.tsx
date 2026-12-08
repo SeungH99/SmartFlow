@@ -492,7 +492,7 @@ describe("results keep what the person typed", () => {
     expect(document.body.textContent).not.toContain("TWL-4001");
   });
 
-  test("409 IDEMPOTENCY_KEY_CONFLICT: the 'other contents' alert and [원래 요청 결과 보기] to the stock list; the input stays and nothing is sent by the link", async () => {
+  test("409 IDEMPOTENCY_KEY_CONFLICT: the 'other contents' alert and [원래 요청 결과 보기] to the stock list; the form is free with its input, and the next submit is a new request", async () => {
     const user = userEvent.setup();
     api.apiWrite.mockResolvedValue(problem(409, "IDEMPOTENCY_KEY_CONFLICT"));
     render(formTree());
@@ -506,11 +506,17 @@ describe("results keep what the person typed", () => {
     expect(document.activeElement).toBe(alert);
     expect(alert.textContent).toContain("req-91c0aa57");
     kept();
-    // The classification of a first-send 409 keeps our request stored (75번): the form stays locked with its input until the
-    // person has seen the original result. A reload then offers the one check, and a 409 there frees the form (tested below).
-    expect(skuBox().readOnly).toBe(true);
-    expect(browserWriteStore().load(scope)?.body).toEqual({ product_id: "p-1", quantity: 120 });
+    // User decision 2026-12-08 (SB-09-2 number 4): the stored request is dropped and the form is free with its input.
+    expect(skuBox().readOnly).toBe(false);
+    expect(qtyBox().readOnly).toBe(false);
+    expect(browserWriteStore().load(scope)).toBeNull();
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
+    // The next submit is a new request with a new key.
+    api.apiWrite.mockResolvedValue(ok(receiptBody(), 201));
+    await submit(user);
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(2));
+    expect(sent()[1].idempotencyKey).not.toBe(sent()[0].idempotencyKey);
+    expect(sent()[1].body).toEqual(sent()[0].body);
   });
 
   test("503 STORAGE_BUSY: 'not processed', the input kept and not locked, the same key for the same input and a new one for a fixed input", async () => {
@@ -814,7 +820,7 @@ describe("leaving with input", () => {
     await user.click(screen.getByRole("link", { name: "재고로 돌아가기" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByRole("heading", { name: "저장하지 않은 입력을 버릴까요?" })).toBeTruthy();
-    expect(dialog.textContent).toContain("이 화면을 떠나면 입력 중인 입고(TWL-4001 · 120개)이 사라집니다.");
+    expect(dialog.textContent).toContain("이 화면을 떠나면 입력 중인 입고(TWL-4001 · 120개)가 사라집니다.");
     expect(links.reached).toEqual([]);
 
     await user.click(within(dialog).getByRole("button", { name: "계속 편집" }));

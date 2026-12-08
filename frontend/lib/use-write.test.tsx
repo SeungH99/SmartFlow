@@ -82,7 +82,7 @@ const rows: { row: string; result: ApiResult; first: Cell; recheck: Cell; sessio
   },
   {
     row: "409 IDEMPOTENCY_KEY_CONFLICT", result: problem(409, "IDEMPOTENCY_KEY_CONFLICT"), marker: true,
-    first: { stored: true, locked: true, status: "unconfirmed", kind: "key-conflict", next: "recheck", canRecheck: true },
+    first: { stored: false, locked: false, status: "settled", kind: "key-conflict", next: "resubmit" },
     recheck: { stored: false, locked: false, status: "settled", kind: "key-conflict", next: "navigate" },
   },
   {
@@ -170,6 +170,20 @@ describe("the write state table, cell by cell", () => {
       expect(hook.result.current.marker !== null).toBe(marker === true);
     });
   }
+});
+
+describe("a first send that meets a key conflict (2026-12-08 decision, SB-09-2 number 4)", () => {
+  it("frees the form and the next submit is a new request with a new key", async () => {
+    apiWrite.mockResolvedValueOnce(problem(409, "IDEMPOTENCY_KEY_CONFLICT")).mockResolvedValueOnce(created);
+    const hook = setup();
+    await submit(hook);
+    const firstKey = apiWrite.mock.calls[0][1].idempotencyKey;
+    expect(hook.store.load(hook.scope)).toBeNull();
+    expect(hook.result.current.locked).toBe(false);
+    await submit(hook);
+    expect(apiWrite).toHaveBeenCalledTimes(2);
+    expect(apiWrite.mock.calls[1][1].idempotencyKey).not.toBe(firstKey);
+  });
 });
 
 describe("keys and bodies", () => {

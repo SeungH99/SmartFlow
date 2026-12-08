@@ -19,7 +19,15 @@ import { DialogBody, DialogFooter, DialogHeader } from "./ui/dialog";
 //   4. 탭 닫기와 새로고침. 브라우저 기본 경고(beforeunload)만 쓴다.
 // 입력이 없으면 아무것도 하지 않는다(리스너도 달지 않는다).
 // summary는 「사라지는 것」이다(예: 「이 주문 초안의 수정 내용(품목 3개)」, 「입력 중인 입고(TWL-4080-GY · 120개)」).
-// 조사는 G10과 장의 문구 그대로 「이」다(받침에 따른 이/가는 가리지 않는다, 보고서의 열린 질문).
+// 조사 「이/가」는 summary의 마지막 한글 음절로 고른다(받침이 있으면 이, 없으면 가, 2026-12-08 결정, DESIGN 887행의 예시).
+// 괄호와 숫자, 영문으로 끝나면 그 앞의 마지막 한글 음절을 쓴다: 「(TWL-4080-GY · 120개)」는 「개」라서 가다. 한글이 없으면 이다.
+export function subjectParticle(text: string): "이" | "가" {
+  const syllables = text.match(/[가-힣]/g);
+  if (!syllables) return "이";
+  const code = syllables[syllables.length - 1].charCodeAt(0) - 0xac00;
+  return code % 28 === 0 ? "가" : "이";
+}
+
 type Pending =
   | { kind: "link"; element: HTMLAnchorElement; orgSwitch: boolean }
   | { kind: "back" };
@@ -123,8 +131,8 @@ export function DirtyGuard({ dirty, summary, leaving: movingOn = false }: Props)
 
   const link = shown.current?.kind === "link" ? shown.current : null;
   const description = link?.orgSwitch
-    ? `조직 선택으로 이동하면 ${summary}이 사라집니다. 이전 조직의 화면 데이터도 모두 지웁니다.`
-    : `이 화면을 떠나면 ${summary}이 사라집니다.`;
+    ? `조직 선택으로 이동하면 ${summary}${subjectParticle(summary)} 사라집니다. 이전 조직의 화면 데이터도 모두 지웁니다.`
+    : `이 화면을 떠나면 ${summary}${subjectParticle(summary)} 사라집니다.`;
 
   return (
     <AlertDialog open={pending !== null} onOpenChange={(open) => { if (!open) setPending(null); }}>
