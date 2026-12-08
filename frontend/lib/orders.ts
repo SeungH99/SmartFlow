@@ -243,3 +243,34 @@ export function takeDraftFlash(
   if (who.now - flash.savedAt > draftFlashTtlMs || flash.savedAt > who.now + 60_000) return null;
   return flash;
 }
+
+// ---------------------------------------------------------------------------------------------
+// ERP-S05 일괄 출고(T6, Decisions 126): 한 번에 20건까지, 고른 주문의 합계, 요청 본문.
+
+export const batchShipLimit = 20;
+
+// 「한 번에 20건까지 출고할 수 있습니다」. 21건째를 고르려 하거나 머리 체크박스가 20건에서 멈출 때 보인다(DESIGN, 화면 장 1번).
+export const batchShipLimitMessage = `한 번에 ${batchShipLimit}건까지 출고할 수 있습니다`;
+
+// 선택 바의 「n건 선택 · 품목 n개 · 총 n개」: 품목은 주문별 품목 수의 합(8 = 2 + 3 + 3)이고 총 수량은 주문별 총 수량의 합이다.
+export function selectionTotals(rows: readonly { lineCount: number; totalQuantity: number }[]): {
+  count: number;
+  lines: number;
+  quantity: number;
+} {
+  let lines = 0;
+  let quantity = 0;
+  for (const row of rows) {
+    lines += row.lineCount;
+    quantity += row.totalQuantity;
+  }
+  return { count: rows.length, lines, quantity };
+}
+
+// `POST orders/ship-batch/`의 본문. 주문 배열은 순서에 뜻이 없어 id 순으로 보낸다(API 명세서). 같은 주문과 버전이면 같은 본문이라,
+// 서버가 바쁨(503)이었던 요청은 같은 키로 다시 나간다.
+export function batchShipBody(orders: readonly { id: string; version: number }[]): { orders: { id: string; version: number }[] } {
+  const sorted = orders.map(({ id, version }) => ({ id, version }));
+  sorted.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { orders: sorted };
+}

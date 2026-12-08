@@ -38,10 +38,11 @@ import {
   takeOrderReturn,
 } from "@/lib/orders";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { useBatchShip } from "./batch-ship";
 import { OrdersTable } from "./orders-table";
 
-// ERP-S05 주문 목록 (화면정의서 ERP-S05, SB-ERP-S05-*). The batch ship column and bar are ERP-S05 of T6 and are not here;
-// OrdersTable has a slot for the selection column.
+// ERP-S05 주문 목록 (화면정의서 ERP-S05, SB-ERP-S05-*). 일괄 출고(T6)의 선택 열, 선택 바, 확인 대화상자는 batch-ship.tsx의
+// useBatchShip이 쥔다(768px 이상, 확정 필터, ADMIN·WAREHOUSE). 필터, 검색, 페이지를 바꾸면 선택과 지난 결과를 지운다.
 //
 // The page (server) reads the first list with the person's cookie and hands it over as `initial` (D20). If that read failed the
 // screen starts in the list error state with the organization and the filter kept, and reads again only when the person
@@ -111,7 +112,8 @@ export function OrdersScreen({ initialState, initial }: Props) {
   const schema = useMemo(() => orderListSchema(role), [role]);
   const scope = useQueryScope();
   const toast = useToast();
-  const listColumns = useNarrow() ? narrowColumns : wideColumns;
+  const narrow = useNarrow();
+  const listColumns = narrow ? narrowColumns : wideColumns;
 
   // ---- the list ------------------------------------------------------------------------------------------------
   const [list, setList] = useState<ListState>(initialState);
@@ -166,6 +168,18 @@ export function OrdersScreen({ initialState, initial }: Props) {
     if (list.page > last) commit({ ...list, page: last }, { user: false });
   }, [data, list.page]);
 
+  // ---- 일괄 출고 (T6) ------------------------------------------------------------------------------------------
+  const batchEnabled = !narrow && list.filters.status === "CONFIRMED" && (role === "ADMIN" || role === "WAREHOUSE");
+  // 일괄 출고의 결과 뒤 목록을 다시 읽는다. 사람이 시작한 읽기처럼 목록에 aria-busy를 달고 300ms가 넘으면 스켈레톤을 보인다.
+  async function rereadList(): Promise<readonly OrderSummary[] | null> {
+    touched.current = true;
+    setHeld(false);
+    setArmed(true);
+    const result = await query.refetch();
+    return result.isSuccess ? result.data.results : null;
+  }
+  const batch = useBatchShip({ enabled: batchEnabled, rows: failure ? undefined : data?.results, reread: rereadList });
+
   // ---- changing the list ---------------------------------------------------------------------------------------
   const [resetNotice, setResetNotice] = useState(false);
 
@@ -173,6 +187,8 @@ export function OrdersScreen({ initialState, initial }: Props) {
     setList(next);
     replaceListUrl(window, schema, next);
     if (options.user) {
+      // 목록을 바꾸면 고른 주문과 지난 일괄 출고의 결과를 지운다(DESIGN 일괄 출고 선택). 마지막 쪽으로 옮기는 것(user: false)은 지우지 않는다.
+      batch.dismiss();
       touched.current = true;
       // A list the person chose is read, even if it is the one the server failed on (change a filter and back).
       setHeld(false);
@@ -249,6 +265,9 @@ export function OrdersScreen({ initialState, initial }: Props) {
     <ListStatus label={data.count === 0 && atFirstFilter ? undefined : statusLabel} count={data.count} at={query.dataUpdatedAt} />
   ) : undefined;
 
+  // 일괄 출고를 막은 접근 상태(403, 404)는 화면 본문을 대체한다.
+  if (batch.accessState) return batch.accessState;
+
   return (
     <div className="flex min-w-0 flex-col gap-6 max-md:gap-4">
       <PageHead
@@ -284,6 +303,9 @@ export function OrdersScreen({ initialState, initial }: Props) {
         status={status}
       />
 
+      {batch.alerts}
+      {!failure && data && data.count > 0 && batch.bar}
+
       <div data-slot="order-list" className="min-w-0">
         {failure ? (
           <ListError
@@ -295,7 +317,10 @@ export function OrdersScreen({ initialState, initial }: Props) {
             retrying={query.isFetching}
           />
         ) : data && data.count === 0 ? (
-          atFirstFilter ? (
+          batch.succeeded && list.filters.status === "CONFIRMED" ? (
+            // 일괄 출고가 확정 주문을 모두 출고했다(SB-ERP-S05-1440-batch-ship 4번의 표 자리).
+            <ListEmpty title="출고할 확정 주문이 없습니다" />
+          ) : atFirstFilter ? (
             <ListEmpty
               title="아직 주문이 없습니다"
               description={
@@ -319,7 +344,14 @@ export function OrdersScreen({ initialState, initial }: Props) {
           >
             {data ? (
               <>
-                <OrdersTable rows={data.results} orgId={orgId} onOpenOrder={rememberOrder} />
+                <OrdersTable
+                  rows={data.results}
+                  orgId={orgId}
+                  onOpenOrder={rememberOrder}
+                  selectionHead={batchEnabled ? batch.head : undefined}
+                  selectionCell={batchEnabled ? batch.cell : undefined}
+                  selectedIds={batch.selected}
+                />
                 <Pagination
                   page={list.page}
                   count={data.count}
@@ -334,6 +366,8 @@ export function OrdersScreen({ initialState, initial }: Props) {
           </BusyRegion>
         )}
       </div>
+
+      {batchEnabled && batch.dialog}
     </div>
   );
 }

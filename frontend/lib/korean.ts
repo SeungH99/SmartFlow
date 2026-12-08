@@ -35,3 +35,9 @@ export function conjunctiveParticle(text: string): "과" | "와" {
 export function objectParticle(text: string): "을" | "를" {
   return conjunctiveParticle(text) === "과" ? "을" : "를";
 }
+
+// 주제 조사 은/는도 같은 읽기로 정한다(과/와가 받침 있음이면 은, 없음이면 는). 일괄 출고 409 알림에서 주문 번호 뒤에 붙는다:
+// 「SO-2026-001284는」.
+export function topicParticle(text: string): "은" | "는" {
+  return conjunctiveParticle(text) === "과" ? "은" : "는";
+}

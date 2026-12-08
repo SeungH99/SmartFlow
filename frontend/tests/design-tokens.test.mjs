@@ -807,3 +807,16 @@ test("컴포넌트 테스트 파일은 Tailwind가 읽지 않는다", () => {
 test("cn은 거짓 값을 버린다", () => {
   assert.equal(cn("text-strong", false, undefined, null, ["bg-surface-1", { "border-control": true, "z-nav": false }]), "text-strong bg-surface-1 border-control");
 });
+
+test("체크박스(checkbox-box): 막힌 상자도 선택과 일부 선택이 보인다(면 text-disabled, 표시 bg-canvas), 고대비에서는 GrayText다", () => {
+  const css = squash(compiler.build(["checkbox-box"]));
+  // 막힘의 면(bg-canvas)이 선택의 면을 덮으면 bg-canvas 표시가 사라진다: 선택과 막힘이 겹친 상태를 따로 정한다.
+  assert.match(css, /:checked:disabled, [^{}]*:indeterminate:disabled \{ background: var\(--text-disabled\); border-color: var\(--text-disabled\); \}/);
+  assert.match(css, /:checked::after \{[^}]*border-left: 2px solid var\(--bg-canvas\)/);
+  assert.match(css, /:indeterminate::after \{[^}]*background: var\(--bg-canvas\)/);
+  // 겹친 상태의 규칙은 막힘의 규칙보다 뒤에 있어 이긴다. 새 색 값은 없다.
+  assert.ok(css.indexOf(":checked:disabled") > css.indexOf(":disabled {"));
+  assert.match(css, /@media \(forced-colors: active\) \{[^]*:checked:disabled, [^{}]*:indeterminate:disabled \{ background: GrayText; border-color: GrayText; \}/);
+  const own = css.slice(css.indexOf(":checked:disabled"), css.indexOf("@media (forced-colors"));
+  assert.doesNotMatch(own, /#[0-9a-f]{3,8}|rgb\(|hsl\(|oklch\(/i);
+});

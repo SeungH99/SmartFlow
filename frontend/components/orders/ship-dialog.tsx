@@ -45,9 +45,8 @@ export type ShipOrder = { orderNo: string; lines: readonly ShipLine[] };
 const compactMinHeight = ["min-h-18", "min-h-27", "min-h-36", "min-h-45"] as const;
 
 export function ShipLines({ order, compact }: { order: ShipOrder; compact: boolean }) {
-  const least = compactMinHeight[Math.min(Math.max(order.lines.length, 1), 4) - 1];
   return (
-    <Table label="출고 품목" className={cn("min-w-0", compact && least)}>
+    <Table label="출고 품목" className={cn("min-w-0", compact && shipTableMinHeight(order.lines.length))}>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
           <TableHead>SKU</TableHead>
@@ -73,6 +72,41 @@ export function ShipLines({ order, compact }: { order: ShipOrder; compact: boole
       </TableBody>
     </Table>
   );
+}
+
+// 최신 주문을 읽는 중과 읽기 실패의 본문. 일괄 출고 확인(ERP-S05)도 같은 것을 쓴다(DESIGN: 조회 중과 조회 실패는 ERP-S08과 같다).
+export function ShipReading() {
+  return (
+    <div role="status" className="flex items-center gap-2 px-2 py-3 text-caption text-subtle">
+      <Spinner />
+      최신 주문을 확인하는 중입니다. 확인이 끝나야 출고할 수 있습니다.
+    </div>
+  );
+}
+
+export function ShipReadFailed({ error, retrying, onRetry }: { error: ReadError | null; retrying: boolean; onRetry: () => void }) {
+  return (
+    <InlineAlert
+      tone="danger"
+      data-slot="ship-read-failed"
+      title="최신 주문을 확인하지 못했습니다"
+      meta={<RequestMeta requestId={error?.problem?.requestId} />}
+      actions={
+        <Button size="sm" onClick={onRetry} loading={retrying} loadingLabel="불러오는 중">
+          <Icon icon={RotateCw} />
+          다시 시도
+        </Button>
+      }
+    >
+      {error?.kind === "problem" ? "" : `${readFailureCause(error?.kind ?? "unavailable")} `}
+      확인이 끝나야 출고할 수 있습니다.
+    </InlineAlert>
+  );
+}
+
+// 표가 화면이 낮을 때 지키는 최소 높이는 데이터 4행이다. 행이 그보다 적으면 빈 줄을 채우지 않는다(머리 + 행 × 36px).
+export function shipTableMinHeight(rows: number): string {
+  return compactMinHeight[Math.min(Math.max(rows, 1), 4) - 1];
 }
 
 type ReadState =
@@ -186,29 +220,8 @@ export function ShipDialog({ open, onOpenChange, orderNo, lineCount, read, sendi
 
   const body = (
     <>
-      {state.phase === "reading" && (
-        <div role="status" className="flex items-center gap-2 px-2 py-3 text-caption text-subtle">
-          <Spinner />
-          최신 주문을 확인하는 중입니다. 확인이 끝나야 출고할 수 있습니다.
-        </div>
-      )}
-      {state.phase === "failed" && (
-        <InlineAlert
-          tone="danger"
-          data-slot="ship-read-failed"
-          title="최신 주문을 확인하지 못했습니다"
-          meta={<RequestMeta requestId={state.error?.problem?.requestId} />}
-          actions={
-            <Button size="sm" onClick={() => void load(true)} loading={state.retrying} loadingLabel="불러오는 중">
-              <Icon icon={RotateCw} />
-              다시 시도
-            </Button>
-          }
-        >
-          {state.error?.kind === "problem" ? "" : `${readFailureCause(state.error?.kind ?? "unavailable")} `}
-          확인이 끝나야 출고할 수 있습니다.
-        </InlineAlert>
-      )}
+      {state.phase === "reading" && <ShipReading />}
+      {state.phase === "failed" && <ShipReadFailed error={state.error} retrying={state.retrying} onRetry={() => void load(true)} />}
       {state.phase === "empty" && (
         <p data-slot="ship-empty" className="px-2 py-3 text-muted">
           출고할 품목이 없어 기록할 수 없습니다. 닫고 주문을 다시 확인하세요.

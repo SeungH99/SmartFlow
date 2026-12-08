@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { conjunctiveParticle, objectParticle, subjectParticle } from "../lib/korean.ts";
+import { conjunctiveParticle, objectParticle, subjectParticle, topicParticle } from "../lib/korean.ts";
 
 test("이/가 follows the last Hangul syllable outside a trailing parenthetical", () => {
   assert.equal(subjectParticle("이 주문 초안의 수정 내용(품목 3개)"), "이");
@@ -44,4 +44,13 @@ test("을/를 follows the same reading as 과/와", () => {
   assert.equal(objectParticle("SO-2026-000183"), "을");
   assert.equal(objectParticle("재고"), "를");
   assert.equal(objectParticle("주문"), "을");
+});
+
+test("은/는 follows the same reading as 과/와: 「SO-2026-001284는」, 「SO-2026-001281은」", () => {
+  assert.equal(topicParticle("SO-2026-001284"), "는");
+  assert.equal(topicParticle("SO-2026-001281"), "은");
+  assert.equal(topicParticle("SO-2026-001282"), "는");
+  assert.equal(topicParticle("SO-2026-001286"), "은");
+  assert.equal(topicParticle("재고"), "는");
+  assert.equal(topicParticle("주문"), "은");
 });
