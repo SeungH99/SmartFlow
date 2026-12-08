@@ -3,6 +3,7 @@ import { ArrowLeft } from "lucide-react";
 import { Icon } from "./icon";
 import { FocusHeading } from "./navigation-focus";
 import { ReloadButton } from "./reload-button";
+import { ThemeButton } from "./theme-menu";
 
 // 워드마크. 앱 셸이 없는 화면(ERP-S01, S02)과 업무 화면의 상단 바가 함께 쓴다(시안의 sf-nav__brand).
 export function Brand() {
@@ -41,7 +42,11 @@ export function AccountPage({ title, actions, backHref, children }: {
           <SkipLink />
           <Brand />
         </div>
-        {actions}
+        {/* 오른쪽 위: 테마 버튼(Decisions 64, SB-09-5). 조직 선택에서는 [로그아웃] 왼쪽이다. */}
+        <div className="flex items-center gap-2">
+          <ThemeButton />
+          {actions}
+        </div>
       </header>
       <main id="main" aria-labelledby="page-title"
         className="mx-auto flex w-full max-w-form flex-col gap-4 bg-canvas px-6 pt-12 pb-8 max-md:px-4 max-md:pt-6">

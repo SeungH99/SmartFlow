@@ -82,7 +82,7 @@ test("layout.tsx가 세 서체의 variable 클래스를 <html>에 붙인다", ()
   for (const name of ["familjenGrotesk", "ibmPlexMono", "pretendard"]) {
     assert.ok(layout.includes(`${name}.variable`), `${name}.variable`);
   }
-  assert.match(layout, /<html lang="ko" className=\{fontVariables\}>/);
+  assert.match(layout, /<html lang="ko" className=\{fontVariables\} data-theme=\{themeFromCookie\(stored\)\}>/);
 });
 
 test("tokens.css의 서체 스택이 layout이 만드는 세 CSS 변수를 읽는다", () => {

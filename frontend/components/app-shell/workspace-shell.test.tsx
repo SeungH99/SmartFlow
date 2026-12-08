@@ -8,6 +8,8 @@ const auth = vi.hoisted(() => ({ logout: vi.fn(), readSession: vi.fn() }));
 vi.mock("@/lib/auth", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/auth")>()), ...auth }));
 const navigation = vi.hoisted(() => ({ pathname: "/o/org-1/inventory" }));
 vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname }));
+const themeAction = vi.hoisted(() => ({ setTheme: vi.fn(async () => {}) }));
+vi.mock("@/lib/theme-actions", () => themeAction);
 
 import type { Role } from "@/lib/auth";
 import { AuthRequiredContext, queryKey, unwrapRead, useQueryScope } from "@/lib/query";
@@ -37,7 +39,8 @@ beforeEach(() => {
   // The receipt page (S04) exists, so the flag is on by default. The tests for the gate turn it off and the next test finds it on again.
   availableRoutes.receipts = true;
   navigation.pathname = "/o/org-1/inventory";
-  localStorage.clear();
+  document.documentElement.removeAttribute("data-theme");
+  themeAction.setTheme.mockClear();
   auth.logout.mockReset();
   auth.readSession.mockReset();
 });
@@ -201,13 +204,11 @@ describe("사용자 메뉴", () => {
     expect(trigger().getAttribute("aria-expanded")).toBe("true");
     const menu = screen.getByRole("menu");
     const entries = items(menu);
-    expect(entries.map((item) => item.textContent)).toEqual(["시스템", "다크", "로그아웃"]);
-    expect(entries.map((item) => item.getAttribute("role"))).toEqual(["menuitemradio", "menuitemradio", "menuitem"]);
+    expect(entries.map((item) => item.textContent)).toEqual(["시스템", "다크", "라이트", "로그아웃"]);
+    expect(entries.map((item) => item.getAttribute("role"))).toEqual(["menuitemradio", "menuitemradio", "menuitemradio", "menuitem"]);
     expect(document.activeElement).toBe(entries[0]);
     // 면: bg-surface-2, border-panel, rounded-md, shadow-popover, z-popover
     expect(classes(menu)).toEqual(expect.arrayContaining(["bg-surface-2", "border-panel", "rounded-md", "shadow-popover", "z-popover"]));
-    // 라이트 값이 들어오기 전까지 「라이트」 항목은 없다(Decisions 112).
-    expect(within(menu).queryByText("라이트")).toBeNull();
   });
 
   test("Esc는 닫고 포커스가 버튼으로 돌아간다", async () => {
@@ -236,7 +237,7 @@ describe("사용자 메뉴", () => {
     await user.click(within(rail()).getByRole("button", { name: "사용자 메뉴, 박도윤" }));
     const menu = screen.getByRole("menu");
     expect(menu.getAttribute("data-side")).toBe("right");
-    expect(items(menu).map((item) => item.textContent)).toEqual(["시스템", "다크", "로그아웃"]);
+    expect(items(menu).map((item) => item.textContent)).toEqual(["시스템", "다크", "라이트", "로그아웃"]);
   });
 
   test("내비의 메뉴는 버튼 위로 뜬다", async () => {
@@ -246,17 +247,15 @@ describe("사용자 메뉴", () => {
     expect(screen.getByRole("menu").getAttribute("data-side")).toBe("top");
   });
 
-  test("테마를 고르면 체크가 옮겨 가고 이 브라우저에 저장한다", async () => {
+  test("테마를 고르면 서버 액션이 쿠키를 쓰고 <html>의 속성이 바로 바뀐다(localStorage는 쓰지 않는다)", async () => {
     const user = userEvent.setup();
     render(shell());
     await user.click(trigger());
     expect(screen.getByRole("menuitemradio", { name: "시스템" }).getAttribute("aria-checked")).toBe("true");
-    await user.click(screen.getByRole("menuitemradio", { name: "다크" }));
-    expect(localStorage.getItem("smartflow-theme")).toBe("dark");
-
-    await user.click(trigger());
-    expect(screen.getByRole("menuitemradio", { name: "다크" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("menuitemradio", { name: "시스템" }).getAttribute("aria-checked")).toBe("false");
+    await user.click(screen.getByRole("menuitemradio", { name: "라이트" }));
+    expect(themeAction.setTheme).toHaveBeenCalledWith("light");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(localStorage.length).toBe(0);
   });
 
   test("로그아웃에 실패하면 알림이 남는다", async () => {
