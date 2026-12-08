@@ -176,14 +176,17 @@ def test_login_rejects_unsupported_media_type_with_sanitized_problem(browser):
 def test_login_and_session_show_only_active_memberships(
     browser, seeded, evidence, username, expected
 ):
+    from organizations.models import User
+
     response = login(browser, username)
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
-    assert response.json() == {"organizations": expected}
+    user_id = str(User.objects.get(username=username).id)
+    assert response.json() == {"user_id": user_id, "organizations": expected}
     session = browser.get(f"{AUTH}session/")
     assert session.status_code == 200
     assert session.headers["Cache-Control"] == "no-store"
-    assert session.json() == {"organizations": expected}
+    assert session.json() == {"user_id": user_id, "organizations": expected}
     outside = [
         org
         for answer in (response, session)
@@ -207,7 +210,8 @@ def test_revoked_membership_disappears_during_an_existing_session(browser, seede
     response = browser.get(f"{AUTH}session/")
     assert response.status_code == 200
     assert response.json() == {
-        "organizations": [{"id": ORG_A_ID, "name": "새봄유통", "role": "SALES"}]
+        "user_id": signed_in.json()["user_id"],
+        "organizations": [{"id": ORG_A_ID, "name": "새봄유통", "role": "SALES"}],
     }
     evidence(
         "A5",
@@ -287,7 +291,8 @@ def test_seed_rerun_preserves_existing_accounts_and_roles(browser, seeded, monke
     response = login(browser, "multi")
     assert response.status_code == 200
     assert response.json() == {
-        "organizations": [{"id": ORG_A_ID, "name": "편집한 회사 이름", "role": "ADMIN"}]
+        "user_id": str(User.objects.get(username="multi").id),
+        "organizations": [{"id": ORG_A_ID, "name": "편집한 회사 이름", "role": "ADMIN"}],
     }
 
 

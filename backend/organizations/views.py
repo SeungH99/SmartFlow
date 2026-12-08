@@ -18,7 +18,11 @@ def organization_projection(user):
         .order_by("org_id")
         .values_list("org_id", "org__name", "role")
     )
-    return {"organizations": [{"id": org_id, "name": name, "role": role} for org_id, name, role in memberships]}
+    # user_id는 User.id(bigint)를 문자열로 직렬화한다(R1).
+    return {
+        "user_id": str(user.id),
+        "organizations": [{"id": org_id, "name": name, "role": role} for org_id, name, role in memberships],
+    }
 
 
 @api_view(["GET"])

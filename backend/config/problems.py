@@ -50,11 +50,35 @@ PROBLEMS = {
         "이 경로는 JSON 본문을 받습니다.",
         "요청 본문과 Content-Type 헤더를 확인하세요.",
     ),
+    "IDEMPOTENCY_KEY_CONFLICT": (
+        409,
+        "요청 키를 다시 확인하세요",
+        "같은 요청 키로 내용이 다른 요청이 이미 접수되었습니다.",
+        "기존 요청과 키를 확인하고, 새로운 의도인 경우에만 새 키로 다시 요청하세요.",
+    ),
+    "INSUFFICIENT_STOCK": (
+        409,
+        "재고가 부족합니다",
+        "일부 품목의 판매 가능 수량이 요청 수량보다 적습니다.",
+        "재고를 갱신하고 초안을 수정·저장한 뒤 새 요청 키로 다시 확정하세요.",
+    ),
+    "ORDER_STATE_CONFLICT": (
+        409,
+        "주문 상태가 맞지 않습니다",
+        "주문의 현재 상태나 버전이 요청과 다릅니다.",
+        "최신 주문을 다시 읽고 현재 상태에서 허용된 명령을 새로 시작하세요.",
+    ),
     "STORAGE_BUSY": (
         503,
         "데이터베이스를 사용할 수 없습니다",
         "데이터베이스에 연결할 수 없거나 준비되지 않았습니다.",
         "잠시 후 다시 시도하세요.",
+    ),
+    "STORAGE_INTEGRITY_ERROR": (
+        500,
+        "요청을 처리할 수 없습니다",
+        "저장된 데이터가 거래 규칙과 맞지 않아 변경을 취소했습니다.",
+        "같은 문제가 계속되면 요청 ID와 함께 문의하세요.",
     ),
     "INTERNAL_ERROR": (
         500,
@@ -65,7 +89,11 @@ PROBLEMS = {
 }
 
 
-def problem_response(request, code, *, errors=None, headers=None):
+def problem_response(request, code, *, errors=None, extra=None, headers=None):
+    """RFC 9457 문제 응답을 만든다.
+
+    extra는 코드별 확장 필드(shortages, conflicts 등)다. 기본 필드와 겹치는 이름은 거부한다.
+    """
     status, title, detail, recovery = PROBLEMS[code]
     body = {
         "type": "urn:smartflow:problem:" + code.lower().replace("_", "-"),
@@ -78,6 +106,12 @@ def problem_response(request, code, *, errors=None, headers=None):
     }
     if errors:
         body["errors"] = errors
+    if extra:
+        reserved = body.keys() | {"errors"}
+        clash = reserved & extra.keys()
+        if clash:
+            raise ValueError(f"extra는 기본 필드를 덮어쓸 수 없습니다: {sorted(clash)}")
+        body.update(extra)
     return JsonResponse(body, status=status, content_type="application/problem+json", headers=headers)
 
 

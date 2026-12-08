@@ -1,0 +1,346 @@
+"""T2 공통 기반 검증: 문제 코드, 조직 접근, 페이지네이션.
+
+업무 경로는 아직 없으므로 이 파일의 테스트 전용 URL과 뷰로 장치를 검증한다.
+테스트 URL은 이 모듈의 urlconf에만 있고 운영 config/urls.py에는 들어가지 않는다.
+"""
+
+import uuid
+
+import pytest
+from django.core.exceptions import ImproperlyConfigured
+from django.test import Client
+from django.urls import include, path
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from config.pagination import ListPagination
+from config.problems import problem_response
+from organizations.access import ANY_ROLE, OrganizationScopedMixin
+from organizations.models import Role, User
+
+# 이 모듈의 fixture와 보조 함수는 인증 테스트와 같은 것을 쓴다.
+from test_auth import (  # noqa: F401
+    ORG_A_ID,
+    ORG_B_ID,
+    assert_problem,
+    browser,
+    fast_password_hashing,
+    login,
+    seeded,
+)
+
+pytestmark = pytest.mark.django_db
+
+
+class AnyRoleProbe(OrganizationScopedMixin, APIView):
+    allowed_roles = ANY_ROLE
+
+    def get(self, request, org_id):
+        return Response({"organization_id": str(self.organization_id), "role": self.membership.role})
+
+
+class AdminOnlyProbe(OrganizationScopedMixin, APIView):
+    allowed_roles = (Role.ADMIN,)
+
+    def get(self, request, org_id):
+        return Response({"organization_id": str(self.organization_id)})
+
+
+class UndeclaredRolesProbe(OrganizationScopedMixin, APIView):
+    def get(self, request, org_id):
+        return Response({})
+
+
+class UserPage(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        paginator = ListPagination()
+        rows = paginator.paginate_queryset(User.objects.order_by("id"), request, view=self)
+        return paginator.get_paginated_response([row.username for row in rows])
+
+
+class ListPage(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        paginator = ListPagination()
+        rows = paginator.paginate_queryset(list(range(7)), request, view=self)
+        return paginator.get_paginated_response(rows)
+
+
+class ProblemProbe(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    EXTRA = {
+        "INSUFFICIENT_STOCK": {"shortages": [{"sku": "A-01", "requested_quantity": 2, "available": 1}]},
+        "ORDER_STATE_CONFLICT": {
+            "conflicts": [
+                {
+                    "id": "c0000000-0000-4000-8000-000000000003",
+                    "expected_status": "CONFIRMED",
+                    "current_status": "SHIPPED",
+                    "provided_version": 2,
+                    "current_version": 3,
+                }
+            ]
+        },
+    }
+
+    def get(self, request, code):
+        return problem_response(request, code, extra=self.EXTRA.get(code))
+
+
+urlpatterns = [
+    path("api/v1/organizations/<str:org_id>/probe-any/", AnyRoleProbe.as_view()),
+    path("api/v1/organizations/<str:org_id>/probe-admin/", AdminOnlyProbe.as_view()),
+    path("api/v1/organizations/<str:org_id>/probe-undeclared/", UndeclaredRolesProbe.as_view()),
+    path("probe/users/", UserPage.as_view()),
+    path("probe/list/", ListPage.as_view()),
+    path("probe/problem/<str:code>/", ProblemProbe.as_view()),
+    path("", include("config.urls")),
+]
+handler400 = "config.problems.bad_request"
+handler404 = "config.problems.not_found"
+handler500 = "config.problems.server_error"
+
+
+@pytest.fixture(autouse=True)
+def probe_urls(settings):
+    settings.ROOT_URLCONF = __name__
+
+
+def org_path(org_id, view="any"):
+    return f"/api/v1/organizations/{org_id}/probe-{view}/"
+
+
+def without_request_id(problem):
+    return {key: value for key, value in problem.items() if key != "request_id"}
+
+
+# 새 409/500 문제 코드
+
+@pytest.mark.parametrize(
+    "code, status",
+    [
+        ("IDEMPOTENCY_KEY_CONFLICT", 409),
+        ("INSUFFICIENT_STOCK", 409),
+        ("ORDER_STATE_CONFLICT", 409),
+        ("STORAGE_INTEGRITY_ERROR", 500),
+    ],
+)
+def test_new_problem_codes_use_the_problem_contract(browser, code, status):
+    response = browser.get(f"/probe/problem/{code}/")
+    problem = assert_problem(response, status, code)
+    assert problem["title"] and problem["detail"] and problem["recovery"]
+    assert "errors" not in problem
+
+
+def test_insufficient_stock_carries_shortages_and_the_specified_recovery(browser):
+    problem = assert_problem(browser.get("/probe/problem/INSUFFICIENT_STOCK/"), 409, "INSUFFICIENT_STOCK")
+    assert problem["shortages"] == [{"sku": "A-01", "requested_quantity": 2, "available": 1}]
+    assert problem["recovery"] == "재고를 갱신하고 초안을 수정·저장한 뒤 새 요청 키로 다시 확정하세요."
+
+
+def test_order_state_conflict_carries_machine_readable_conflicts(browser):
+    problem = assert_problem(browser.get("/probe/problem/ORDER_STATE_CONFLICT/"), 409, "ORDER_STATE_CONFLICT")
+    (conflict,) = problem["conflicts"]
+    assert set(conflict) == {"id", "expected_status", "current_status", "provided_version", "current_version"}
+
+
+def test_problem_extra_cannot_override_base_fields(rf):
+    request = rf.get("/")
+    request.request_id = "req"
+    with pytest.raises(ValueError):
+        problem_response(request, "INSUFFICIENT_STOCK", extra={"code": "OTHER"})
+    with pytest.raises(ValueError):
+        problem_response(request, "INSUFFICIENT_STOCK", extra={"errors": []})
+
+
+# 조직 접근
+
+def test_organization_access_requires_login_before_anything_else(browser, seeded):
+    for target in (ORG_A_ID, str(uuid.uuid4()), "not-a-uuid"):
+        assert_problem(browser.get(org_path(target)), 403, "AUTH_REQUIRED")
+
+
+def test_active_member_reaches_view_with_org_and_membership(browser, seeded):
+    login(browser, "sales-a")
+    response = browser.get(org_path(ORG_A_ID))
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {"organization_id": ORG_A_ID, "role": "SALES"}
+
+
+def test_uppercase_org_id_in_path_is_accepted(browser, seeded):
+    login(browser, "sales-a")
+    assert browser.get(org_path(ORG_A_ID.upper())).status_code == 200
+
+
+@pytest.mark.parametrize("target", ["not-a-uuid", "12345", "{" + ORG_A_ID + "}", ORG_A_ID.replace("-", "")])
+def test_non_uuid_org_id_is_not_found(browser, seeded, target):
+    login(browser, "admin-a")
+    assert_problem(browser.get(org_path(target)), 404, "NOT_FOUND")
+
+
+def test_other_org_missing_org_and_revoked_membership_are_indistinguishable(browser, seeded):
+    login(browser, "multi")
+    from organizations.models import Membership
+
+    Membership.objects.filter(user__username="multi", org_id=ORG_B_ID).update(is_active=False)
+    inactive = assert_problem(browser.get(org_path(ORG_B_ID)), 404, "NOT_FOUND")
+    absent = assert_problem(browser.get(org_path(uuid.uuid4())), 404, "NOT_FOUND")
+    assert without_request_id(inactive) == without_request_id(absent)
+    assert ORG_B_ID not in str(inactive)
+
+    outsider = Client(enforce_csrf_checks=True)
+    login(outsider, "admin-b")
+    other = assert_problem(outsider.get(org_path(ORG_A_ID)), 404, "NOT_FOUND")
+    assert without_request_id(other) == without_request_id(absent)
+    assert ORG_A_ID not in str(other)
+
+
+def test_user_without_any_membership_is_not_found(browser, seeded):
+    login(browser, "no-org")
+    assert_problem(browser.get(org_path(ORG_A_ID)), 404, "NOT_FOUND")
+
+
+def test_role_check_is_declared_per_view(browser, seeded):
+    login(browser, "sales-a")
+    assert browser.get(org_path(ORG_A_ID, "any")).status_code == 200
+    assert_problem(browser.get(org_path(ORG_A_ID, "admin")), 403, "ROLE_REQUIRED")
+
+    admin = Client(enforce_csrf_checks=True)
+    login(admin, "admin-a")
+    assert admin.get(org_path(ORG_A_ID, "admin")).json() == {"organization_id": ORG_A_ID}
+
+
+def test_role_is_per_organization_for_multi_membership_user(browser, seeded):
+    login(browser, "multi")
+    assert browser.get(org_path(ORG_A_ID)).json()["role"] == "SALES"
+    assert browser.get(org_path(ORG_B_ID)).json()["role"] == "WAREHOUSE"
+    assert_problem(browser.get(org_path(ORG_B_ID, "admin")), 403, "ROLE_REQUIRED")
+
+
+def test_inactive_membership_is_404_not_403(browser, seeded):
+    # 비활성 멤버십은 역할 검사까지 가지 않고 404다(403이면 조직 존재가 드러난다).
+    login(browser, "admin-a")
+    from organizations.models import Membership
+
+    Membership.objects.filter(user__username="admin-a").update(is_active=False)
+    assert_problem(browser.get(org_path(ORG_A_ID, "admin")), 404, "NOT_FOUND")
+
+
+def test_view_without_declared_roles_fails_closed(seeded):
+    browser = Client(enforce_csrf_checks=True, raise_request_exception=True)
+    login(browser, "admin-a")
+    with pytest.raises(ImproperlyConfigured):
+        browser.get(org_path(ORG_A_ID, "undeclared"))
+
+
+# 페이지네이션 R7
+
+@pytest.fixture
+def many_users():
+    User.objects.bulk_create([User(username=f"page-{index:03d}") for index in range(120)])
+
+
+def page(browser, query=""):
+    return browser.get(f"/probe/users/{query}")
+
+
+def test_defaults_to_page_one_with_fifty_rows(browser, many_users):
+    body = page(browser).json()
+    assert list(body) == ["count", "next", "previous", "results"]
+    assert body["count"] == 120
+    assert len(body["results"]) == 50
+    assert body["previous"] is None
+    assert body["next"].endswith("/probe/users/?page=2")
+
+
+def test_next_and_previous_keep_the_query(browser, many_users):
+    body = page(browser, "?page=2&page_size=30").json()
+    assert len(body["results"]) == 30
+    assert body["next"].endswith("?page=3&page_size=30")
+    assert body["previous"].endswith("?page=1&page_size=30")
+    assert page(browser, "?page=4&page_size=30").json()["next"] is None
+
+
+def test_last_partial_page_and_page_size_100(browser, many_users):
+    assert len(page(browser, "?page=3").json()["results"]) == 20
+    assert len(page(browser, "?page_size=100").json()["results"]) == 100
+
+
+def test_page_past_the_end_is_200_with_empty_results_and_same_count(browser, many_users):
+    response = page(browser, "?page=99")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 120
+    assert body["results"] == []
+    assert body["next"] is None
+    assert body["previous"].endswith("?page=3")
+
+
+def test_huge_page_number_does_not_reach_the_database(browser, many_users):
+    body = page(browser, "?page=" + "9" * 40).json()
+    assert body["results"] == [] and body["count"] == 120
+    # int() 변환 길이 제한(4300자)을 넘어도 500이 아니라 같은 빈 페이지다.
+    body = page(browser, "?page=" + "9" * 5000).json()
+    assert body["results"] == [] and body["count"] == 120
+
+
+def test_empty_collection_returns_empty_page(browser):
+    body = browser.get("/probe/users/?page=2").json()
+    assert body == {"count": 0, "next": None, "previous": None, "results": []}
+
+
+@pytest.mark.parametrize(
+    "query, field",
+    [
+        ("?page=0", "/page"),
+        ("?page=-1", "/page"),
+        ("?page=abc", "/page"),
+        ("?page=", "/page"),
+        ("?page=1.5", "/page"),
+        ("?page=%2B1", "/page"),
+        ("?page_size=0", "/page_size"),
+        ("?page_size=101", "/page_size"),
+        ("?page_size=-5", "/page_size"),
+        ("?page_size=x", "/page_size"),
+        # int() 변환 길이 제한(4300자)을 넘는 숫자도 500이 아니라 400이다.
+        ("?page_size=" + "9" * 5000, "/page_size"),
+    ],
+)
+def test_invalid_page_or_page_size_is_400(browser, many_users, query, field):
+    problem = assert_problem(page(browser, query), 400, "INVALID_INPUT")
+    assert [error["field"] for error in problem["errors"]] == [field]
+    assert all(error["message"] for error in problem["errors"])
+
+
+def test_pagination_works_on_plain_lists(browser):
+    body = browser.get("/probe/list/?page=2&page_size=5").json()
+    assert body["count"] == 7
+    assert body["results"] == [5, 6]
+    assert body["next"] is None
+
+
+# 세션 user_id
+
+def test_login_and_session_expose_user_id_as_string(browser, seeded):
+    response = login(browser, "admin-a")
+    expected = str(User.objects.get(username="admin-a").id)
+    assert response.json()["user_id"] == expected
+    assert isinstance(expected, str)
+    assert browser.get("/api/v1/auth/session/").json()["user_id"] == expected
+
+
+def test_user_id_is_present_even_without_organizations(browser, seeded):
+    response = login(browser, "no-org")
+    assert response.json() == {
+        "user_id": str(User.objects.get(username="no-org").id),
+        "organizations": [],
+    }

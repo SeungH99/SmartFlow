@@ -24,6 +24,9 @@ RUN useradd --no-create-home --uid 10001 app
 COPY manage.py ./
 COPY config ./config
 COPY organizations ./organizations
+COPY catalog ./catalog
+COPY inventory ./inventory
+COPY idempotency ./idempotency
 USER app
 # 워커 수는 WEB_CONCURRENCY 환경 변수로 정한다(없으면 1).
 # 하트비트 파일은 tmpfs인 /dev/shm에 둔다. 디스크에 두면 I/O가 밀릴 때 워커가 멈출 수 있다.
