@@ -39,7 +39,7 @@ class Migration(migrations.Migration):
                 migrations.AddField(
                     model_name='stockmovement',
                     name='order_line',
-                    field=models.ForeignKey(db_constraint=False, null=True, on_delete=django.db.models.deletion.PROTECT, to='sales.orderline'),
+                    field=models.ForeignKey(db_constraint=False, db_index=False, null=True, on_delete=django.db.models.deletion.PROTECT, to='sales.orderline'),
                 ),
                 migrations.AddConstraint(
                     model_name='stockmovement',

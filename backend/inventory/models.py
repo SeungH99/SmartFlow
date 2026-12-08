@@ -64,7 +64,11 @@ class StockMovement(models.Model):
     receipt = models.ForeignKey(Receipt, null=True, on_delete=models.PROTECT)
     # 열 이름은 order_line_id다. db_constraint=False라 Django는 단일 열 FK를 만들지 않고,
     # 무결성은 복합 FK stock_movement_org_product_order_line_fk(inventory 0002의 RunSQL)가 맡는다.
-    order_line = models.ForeignKey("sales.OrderLine", null=True, on_delete=models.PROTECT, db_constraint=False)
+    # 단일 열 인덱스도 만들지 않는다(조회는 부분 유일 인덱스 (org_id, order_line_id, type)가 맡는다).
+    # db_index=False를 적어 마이그레이션 상태와 실제 DB가 같게 한다.
+    order_line = models.ForeignKey(
+        "sales.OrderLine", null=True, on_delete=models.PROTECT, db_constraint=False, db_index=False
+    )
 
     class Meta:
         constraints = [

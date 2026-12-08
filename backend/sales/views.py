@@ -133,11 +133,11 @@ def read_order_id(raw):
 
 
 def canonical_lines(lines):
-    """멱등 해시용 정규 품목 목록. API 명세서 5절대로 product_id 문자열 오름차순이다(표시 순서와 별개)."""
-    return [
-        {"product_id": str(product_id), "quantity": quantity}
-        for product_id, quantity in sorted(lines, key=lambda line: str(line[0]))
-    ]
+    """멱등 해시용 정규 품목 목록. 요청 순서를 그대로 둔다(API 명세서 5절).
+
+    품목 순서가 표시 순서(position)이므로 같은 키로 순서만 바꾼 요청은 다른 요청이고 409 IDEMPOTENCY_KEY_CONFLICT다.
+    """
+    return [{"product_id": str(product_id), "quantity": quantity} for product_id, quantity in lines]
 
 
 class OrderList(OrganizationScopedMixin, ListAPIView):

@@ -420,15 +420,18 @@ def test_same_key_and_body_replays_the_same_201_with_one_order(sales):
     assert counts() == (1, 2, 1, 0)
 
 
-def test_lines_in_another_order_are_the_same_request(sales):
+def test_lines_in_another_order_are_a_different_request(sales):
     browser, token = sales
     key = new_key()
     first = create(browser, token, [(TWL, 1), (MUG, 2), (PLW, 3)], key)
+    assert first.status_code == 201
+    # 품목 순서는 표시 순서(position)라서 같은 키로 순서만 바꾸면 내용이 다른 요청이다.
     second = create(browser, token, [(PLW, 3), (TWL, 1), (MUG, 2)], key)
-    assert second.status_code == 201
-    # 재생은 저장된 최초 응답이므로 표시 순서도 최초 요청의 것이다.
-    assert second.json() == first.json()
+    assert_problem(second, 409, "IDEMPOTENCY_KEY_CONFLICT")
     assert counts() == (1, 3, 1, 0)
+    # 같은 순서로 다시 보내면 저장된 최초 응답이 그대로 재생된다.
+    third = create(browser, token, [(TWL, 1), (MUG, 2), (PLW, 3)], key)
+    assert third.status_code == 201 and third.json() == first.json()
 
 
 def test_replay_ignores_state_that_changed_after_storing(sales):
@@ -662,14 +665,17 @@ def test_update_success_replays_with_the_version_raised_once(sales):
     assert third.status_code == 200 and third.json()["version"] == 3
 
 
-def test_update_lines_in_another_order_are_the_same_request(sales):
+def test_update_lines_in_another_order_are_a_different_request(sales):
+    # 리뷰 지적(PR #24): 순서만 바꾼 재전송이 저장된 응답을 재생하면 순서 변경이 반영되지 않은 채 성공으로 보인다.
     browser, token = sales
     order = make_draft(browser, token)
     key = new_key()
     first = update(browser, token, order["id"], [(TWL, 1), (MUG, 2)], 1, key)
+    assert first.status_code == 200
     second = update(browser, token, order["id"], [(MUG, 2), (TWL, 1)], 1, key)
-    assert first.status_code == second.status_code == 200 and first.json() == second.json()
+    assert_problem(second, 409, "IDEMPOTENCY_KEY_CONFLICT")
     assert SalesOrder.objects.get().version == 2
+    assert [line["product"]["sku"] for line in first.json()["lines"]] == [TWL, MUG]
 
 
 def test_wrong_version_is_409_with_exactly_four_keys_and_changes_nothing(sales):
