@@ -105,8 +105,6 @@ def run_idempotent(request, *, key, membership, operation, target_key, canonical
         "key": key,
     }
     with transaction.atomic():
-        set_write_lock_timeout()
-
         existing = IdempotencyRecord.objects.filter(**scope).first()
         if existing is not None:
             return _replay(request, existing, request_hash)
@@ -121,6 +119,9 @@ def run_idempotent(request, *, key, membership, operation, target_key, canonical
                 raise
             return _replay(request, existing, request_hash)
 
+        # 잠금 대기 제한은 키를 선점한 뒤에 건다. 같은 키의 재시도는 첫 요청이 끝날 때까지 기다렸다가
+        # 재생해야 하므로(R6), 키 선점 대기에는 이 제한을 적용하지 않는다.
+        set_write_lock_timeout()
         try:
             with transaction.atomic():
                 status, body = work()

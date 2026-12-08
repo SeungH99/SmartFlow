@@ -288,6 +288,9 @@ def test_page_past_the_end_is_200_with_empty_results_and_same_count(browser, man
 def test_huge_page_number_does_not_reach_the_database(browser, many_users):
     body = page(browser, "?page=" + "9" * 40).json()
     assert body["results"] == [] and body["count"] == 120
+    # int() 변환 길이 제한(4300자)을 넘어도 500이 아니라 같은 빈 페이지다.
+    body = page(browser, "?page=" + "9" * 5000).json()
+    assert body["results"] == [] and body["count"] == 120
 
 
 def test_empty_collection_returns_empty_page(browser):
@@ -308,6 +311,8 @@ def test_empty_collection_returns_empty_page(browser):
         ("?page_size=101", "/page_size"),
         ("?page_size=-5", "/page_size"),
         ("?page_size=x", "/page_size"),
+        # int() 변환 길이 제한(4300자)을 넘는 숫자도 500이 아니라 400이다.
+        ("?page_size=" + "9" * 5000, "/page_size"),
     ],
 )
 def test_invalid_page_or_page_size_is_400(browser, many_users, query, field):

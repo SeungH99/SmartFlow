@@ -7,6 +7,8 @@ from rest_framework.utils.urls import replace_query_param
 from config.api_exceptions import InvalidInput
 
 _DIGITS = re.compile(r"[0-9]+")
+# 이보다 긴 숫자는 int() 변환 전에 거절한다(Python의 정수 문자열 길이 제한에 닿으면 500이 난다).
+_MAX_DIGITS = 9
 
 
 class ListPagination(PageNumberPagination):
@@ -25,9 +27,16 @@ class ListPagination(PageNumberPagination):
         raw = request.query_params.get(name)
         if raw is None:
             return default
-        if not _DIGITS.fullmatch(raw) or int(raw) < 1:
+        if not _DIGITS.fullmatch(raw):
             raise InvalidInput([{"field": f"/{name}", "message": "1 이상의 정수를 입력하세요."}])
+        if len(raw.lstrip("0")) > _MAX_DIGITS:
+            if maximum is not None:
+                raise InvalidInput([{"field": f"/{name}", "message": f"{maximum} 이하의 정수를 입력하세요."}])
+            # 상한이 없는 page는 마지막 페이지를 넘는 값과 같게 다룬다(R7: 200과 빈 results).
+            return 10**_MAX_DIGITS
         value = int(raw)
+        if value < 1:
+            raise InvalidInput([{"field": f"/{name}", "message": "1 이상의 정수를 입력하세요."}])
         if maximum is not None and value > maximum:
             raise InvalidInput([{"field": f"/{name}", "message": f"{maximum} 이하의 정수를 입력하세요."}])
         return value
