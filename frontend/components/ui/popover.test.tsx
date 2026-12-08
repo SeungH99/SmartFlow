@@ -31,9 +31,10 @@ test("열리면 내용이 포털에 그려지고 Esc로 닫힌다", async () => 
 function layerOf(element: Element) {
   const name = [...element.classList].find((token) => /^z-[a-z]+$/.test(token));
   expect(name, "z-* 층 클래스").toBeDefined();
-  const globals = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+  // Windows 체크아웃(core.autocrlf)은 CRLF로 내려받으므로 줄 끝을 맞춘 뒤 비교한다.
+  const globals = readFileSync(join(process.cwd(), "app/globals.css"), "utf8").replace(/\r\n/g, "\n");
   expect(globals).toContain(`@utility ${name} {\n  z-index: var(--${name});\n}`);
-  const tokens = readFileSync(join(process.cwd(), "app/tokens.css"), "utf8");
+  const tokens = readFileSync(join(process.cwd(), "app/tokens.css"), "utf8").replace(/\r\n/g, "\n");
   const declaration = tokens.split("\n").find((line) => line.trim().startsWith(`--${name}:`));
   expect(declaration, `--${name} 토큰`).toBeDefined();
   return Number.parseInt(declaration!.split(":")[1]!, 10);
