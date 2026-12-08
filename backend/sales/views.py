@@ -25,6 +25,8 @@ ORDER_WRITE_ROLES = (Role.ADMIN, Role.SALES)
 # 출고는 창고 업무다(SALES 제외).
 SHIP_ROLES = (Role.ADMIN, Role.WAREHOUSE)
 MAX_VERSION = 2147483647
+# API 명세서 4절: 일괄 출고는 1~20건.
+MAX_SHIP_BATCH = 20
 
 
 def pointer(*parts):
@@ -99,16 +101,67 @@ def read_order_body(data, *, with_version):
     return lines, version
 
 
-def check_version(data, errors):
-    """본문의 version을 JSON 정수 1~MAX_VERSION으로 검사한다. 오류는 errors에 더하고 값을 돌려준다."""
+def check_version(data, errors, field="/version"):
+    """본문의 version을 JSON 정수 1~MAX_VERSION으로 검사한다. 오류는 errors에 더하고 값을 돌려준다.
+
+    field는 오류의 JSON Pointer다. 일괄 출고는 항목마다 /orders/N/version을 넘긴다.
+    """
     version = data.get("version")
     if version is None:
-        errors.append({"field": "/version", "message": "버전을 입력하세요."})
+        errors.append({"field": field, "message": "버전을 입력하세요."})
     elif type(version) is not int:
-        errors.append({"field": "/version", "message": "버전은 정수로 입력하세요."})
+        errors.append({"field": field, "message": "버전은 정수로 입력하세요."})
     elif not 1 <= version <= MAX_VERSION:
-        errors.append({"field": "/version", "message": f"버전은 1 이상 {MAX_VERSION:,} 이하로 입력하세요."})
+        errors.append({"field": field, "message": f"버전은 1 이상 {MAX_VERSION:,} 이하로 입력하세요."})
     return version
+
+
+def read_ship_batch_body(data):
+    """일괄 출고 본문 {"orders": [{"id", "version"}, ...]}의 형식을 검증하고 정규화한다(저장 상태와 무관, R30).
+
+    오류는 모아서 한 번에 InvalidInput(JSON Pointer)으로 낸다. 길이가 상한을 넘으면 항목은 더 검사하지 않는다.
+    돌려주는 값은 요청 배열 순서의 [(UUID, version)]이다. 같은 id(대소문자만 달라도 같다)는 두 번째 항목부터 오류다.
+    """
+    if not isinstance(data, dict):
+        raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
+
+    errors = [{"field": pointer(key), "message": "허용하지 않는 항목입니다."} for key in data if key != "orders"]
+    items = []
+    raw_orders = data.get("orders")
+    if "orders" not in data:
+        errors.append({"field": "/orders", "message": "출고할 주문 목록을 입력하세요."})
+    elif not isinstance(raw_orders, list):
+        errors.append({"field": "/orders", "message": "주문은 배열로 입력하세요."})
+    elif not 1 <= len(raw_orders) <= MAX_SHIP_BATCH:
+        errors.append({"field": "/orders", "message": f"주문은 1건 이상 {MAX_SHIP_BATCH}건 이하로 입력하세요."})
+    else:
+        seen = set()
+        for index, item in enumerate(raw_orders):
+            if not isinstance(item, dict):
+                errors.append({"field": pointer("orders", index), "message": "주문은 객체로 입력하세요."})
+                continue
+            for key in item:
+                if key not in ("id", "version"):
+                    errors.append({"field": pointer("orders", index, key), "message": "허용하지 않는 항목입니다."})
+
+            raw_id = item.get("id")
+            order_id = parse_uuid(raw_id) if isinstance(raw_id, str) else None
+            if order_id is None:
+                message = "주문 ID를 입력하세요." if raw_id is None else "UUID 형식으로 입력하세요."
+                errors.append({"field": pointer("orders", index, "id"), "message": message})
+            elif order_id in seen:
+                errors.append(
+                    {"field": pointer("orders", index, "id"), "message": "같은 주문을 두 번 넣을 수 없습니다."}
+                )
+            else:
+                seen.add(order_id)
+
+            version = check_version(item, errors, field=pointer("orders", index, "version"))
+            items.append((order_id, version))
+
+    if errors:
+        raise InvalidInput(errors)
+    return items
 
 
 def read_version_body(data):
@@ -286,5 +339,35 @@ class OrderShip(OrganizationScopedMixin, APIView):
             operation="orders.ship",
             target_key=str(order_id),
             canonical={"version": version},
+            work=work,
+        )
+
+
+class OrderShipBatch(OrganizationScopedMixin, APIView):
+    """POST orders/ship-batch/: CONFIRMED 주문 1~20건을 한 트랜잭션에서 전부 출고하거나 아무것도 바꾸지 않는다."""
+
+    allowed_roles = SHIP_ROLES
+
+    def post(self, request, org_id):
+        # R31 순서: 헤더(400) -> 본문 형식(400) -> 모든 주문이 현재 조직에 있는지(404, 키 저장 안 함) -> run_idempotent.
+        key = read_idempotency_key(request)
+        items = read_ship_batch_body(request.data)
+        order_ids = {order_id for order_id, _ in items}
+        if SalesOrder.objects.filter(org_id=self.organization_id, id__in=order_ids).count() != len(order_ids):
+            raise NotFound()
+        # R32: 주문 배열의 순서는 의미가 없으므로 id 오름차순으로 정렬해 해시한다(순서만 바꾼 재요청은 같은 요청이다).
+        items = sorted(items)
+
+        def work():
+            orders = services.ship_orders(self.organization_id, self.membership, items)
+            return 200, {"orders": [{"id": str(order.id), "version": order.version} for order in orders]}
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="orders.ship_batch",
+            target_key="collection",
+            canonical={"orders": [{"id": str(order_id), "version": version} for order_id, version in items]},
             work=work,
         )
