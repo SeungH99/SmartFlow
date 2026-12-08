@@ -100,7 +100,7 @@ def test_list_fields_and_summary_values(browser, seeded):
     )
     sign_in(browser, "sales-a")
     body = browser.get(BASE_A + "orders/").json()
-    assert body["count"] == 1 and body["next"] is None and body["previous"] is None
+    assert body["count"] == 1 and body["next_cursor"] is None and body["previous_cursor"] is None
     (row,) = body["results"]
     assert set(row) == {"id", "order_no", "status", "updated_at", "line_count", "first_product_name", "total_quantity"}
     assert row["id"] == str(order.id)
@@ -205,24 +205,28 @@ def test_like_wildcards_match_only_when_stored_literally(browser, seeded):
     assert order_nos(browser.get(BASE_A + "orders/", {"q": "SO_50%"})) == ["SO_50%-X"]
 
 
-def test_list_pagination_follows_r7(browser, seeded):
+def test_list_cursor_pagination_follows_the_contract(browser, seeded):
     for i in range(5):
         make_order(ORG_A_ID, [(TWL, 1)], updated_at=minutes(i))
     sign_in(browser, "admin-a")
-    first = browser.get(BASE_A + "orders/", {"page_size": 2}).json()
-    assert first["count"] == 5 and len(first["results"]) == 2 and first["next"] and first["previous"] is None
-    last = browser.get(BASE_A + "orders/", {"page_size": 2, "page": 3}).json()
-    assert len(last["results"]) == 1 and last["next"] is None
-    beyond = browser.get(BASE_A + "orders/", {"page_size": 2, "page": 4})
-    assert beyond.status_code == 200 and beyond.json()["results"] == [] and beyond.json()["count"] == 5
-    for query in ({"page": 0}, {"page_size": 0}, {"page_size": 101}, {"page": "x"}):
-        assert_problem(browser.get(BASE_A + "orders/", query), 400, "INVALID_INPUT")
+    url = BASE_A + "orders/"
+    first = browser.get(url, {"page_size": 2}).json()
+    assert first["count"] == 5 and len(first["results"]) == 2 and first["next_cursor"] and first["previous_cursor"] is None
+    middle = browser.get(url, {"page_size": 2, "cursor": first["next_cursor"]}).json()
+    assert len(middle["results"]) == 2 and middle["next_cursor"] and middle["previous_cursor"]
+    last = browser.get(url, {"page_size": 2, "cursor": middle["next_cursor"]}).json()
+    assert len(last["results"]) == 1 and last["next_cursor"] is None and last["previous_cursor"]
+    # 앞으로 돌아가면 같은 쪽이 나온다.
+    back = browser.get(url, {"page_size": 2, "cursor": last["previous_cursor"]}).json()
+    assert back["results"] == middle["results"] and back["next_cursor"] and back["previous_cursor"]
+    for query in ({"page": 0}, {"page": 1}, {"page_size": 0}, {"page_size": 101}, {"page": "x"}, {"cursor": "x"}):
+        assert_problem(browser.get(url, query), 400, "INVALID_INPUT")
 
 
 def test_empty_list_is_ok(browser, seeded):
     sign_in(browser, "admin-a")
     body = browser.get(BASE_A + "orders/").json()
-    assert body == {"count": 0, "next": None, "previous": None, "results": []}
+    assert body == {"count": 0, "next_cursor": None, "previous_cursor": None, "results": []}
 
 
 def test_list_never_mixes_other_organization_orders(browser, seeded):
@@ -251,7 +255,7 @@ def test_list_query_count_is_constant(browser, seeded):
     assert query_count(browser, BASE_A + "orders/") == one
     assert query_count(browser, BASE_A + "orders/", {"page_size": 2}) == one
     assert query_count(browser, BASE_A + "orders/", {"page_size": 100, "q": "M", "status": "DRAFT"}) == one
-    assert one == 5  # 세션, 사용자, 멤버십, 건수, 한 페이지
+    assert one == 6  # 세션, 사용자, 멤버십, 건수, 쪽의 키, 쪽의 행
 
 
 # ---------- 상세 ----------
@@ -437,7 +441,7 @@ def test_movements_draft_order_has_no_rows(browser, seeded):
     order = make_order(ORG_A_ID, [(TWL, 1)])
     sign_in(browser, "admin-a")
     body = browser.get(BASE_A + "stock-movements/", {"order_id": str(order.id)}).json()
-    assert body == {"count": 0, "next": None, "previous": None, "results": []}
+    assert body == {"count": 0, "next_cursor": None, "previous_cursor": None, "results": []}
 
 
 def test_receipt_rows_keep_receipt_source_next_to_order_rows(browser, seeded):
@@ -460,4 +464,4 @@ def test_movements_order_filter_query_count_is_constant(browser, seeded):
     count_one = query_count(browser, BASE_A + "stock-movements/", {"order_id": str(one.id)})
     assert query_count(browser, BASE_A + "stock-movements/", {"order_id": str(many.id)}) == count_one
     assert query_count(browser, BASE_A + "stock-movements/", {"page_size": 100}) == count_one - 1  # 존재 확인이 빠진다
-    assert count_one == 6  # 세션, 사용자, 멤버십, 주문 확인, 건수, 한 페이지(상품, 행위자, 품목, 주문은 JOIN)
+    assert count_one == 7  # 세션, 사용자, 멤버십, 주문 확인, 건수, 쪽의 키, 쪽의 행(상품, 행위자, 품목, 주문은 JOIN)

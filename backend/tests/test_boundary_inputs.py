@@ -133,22 +133,26 @@ def test_pages_keep_the_order_when_updated_at_ties_straddle_the_page_boundary(br
     whole = browser.get(BASE_A + "orders/", {"page_size": 100}).json()
     assert [row["id"] for row in whole["results"]] == expected
 
-    pages = [browser.get(BASE_A + "orders/", {"page_size": 3, "page": number}).json() for number in (1, 2, 3)]
+    pages = [browser.get(BASE_A + "orders/", {"page_size": 3}).json()]
+    for _ in range(2):
+        pages.append(browser.get(BASE_A + "orders/", {"page_size": 3, "cursor": pages[-1]["next_cursor"]}).json())
     assert [len(page["results"]) for page in pages] == [3, 3, 1]
     paged_ids = [row["id"] for page in pages for row in page["results"]]
     assert paged_ids == expected
     assert len(set(paged_ids)) == len(paged_ids)
     assert all(page["count"] == 7 for page in pages)
-    assert pages[0]["previous"] is None and pages[1]["next"] and pages[2]["next"] is None
+    assert pages[0]["previous_cursor"] is None and pages[1]["next_cursor"] and pages[2]["next_cursor"] is None
 
-    beyond = browser.get(BASE_A + "orders/", {"page_size": 3, "page": 4})
-    assert beyond.status_code == 200
-    assert beyond.json()["results"] == [] and beyond.json()["count"] == 7
+    # 되돌아가도 같은 쪽이다(경계에 걸린 같은 시각 주문이 빠지거나 겹치지 않는다).
+    back = browser.get(BASE_A + "orders/", {"page_size": 3, "cursor": pages[2]["previous_cursor"]}).json()
+    assert back["results"] == pages[1]["results"]
+    page_param = browser.get(BASE_A + "orders/", {"page_size": 3, "page": 4})
+    assert page_param.status_code == 400
 
     evidence(
         "A8",
-        "같은 updated_at 주문 5건이 쪽 경계에 걸쳐도 쪽을 이어 붙인 순서가 전체 순서와 같고 빠지거나 겹치는 행이 없다",
-        "3+3+1행, 전체 순서와 같음(updated_at 내림차순, 같으면 id 내림차순), 중복 0, 범위 밖 쪽은 200 빈 목록 count 7",
+        "같은 updated_at 주문 5건이 쪽 경계에 걸쳐도 cursor로 이어 붙인 순서가 전체 순서와 같고 빠지거나 겹치는 행이 없다",
+        "3+3+1행, 전체 순서와 같음(updated_at 내림차순, 같으면 id 내림차순), 중복 0, 되돌아가면 같은 쪽, page는 400",
         "3+3+1행, 전체 순서와 같음(updated_at 내림차순, 같으면 id 내림차순), 중복 0, "
-        f"범위 밖 쪽은 {beyond.status_code} 빈 목록 count {beyond.json()['count']}",
+        f"되돌아가면 {'같은' if back['results'] == pages[1]['results'] else '다른'} 쪽, page는 {page_param.status_code}",
     )

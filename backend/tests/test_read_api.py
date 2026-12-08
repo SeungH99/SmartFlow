@@ -87,7 +87,7 @@ def test_all_three_roles_can_read_each_list(browser, seeded, username, path):
     sign_in(browser, username)
     response = browser.get(BASE_A + path)
     assert response.status_code == 200
-    assert set(response.json()) == {"count", "next", "previous", "results"}
+    assert set(response.json()) == {"count", "next_cursor", "previous_cursor", "results"}
 
 
 @pytest.mark.parametrize("path", LISTS)
@@ -141,7 +141,7 @@ def test_lists_accept_only_get(browser, seeded):
 def test_products_list_has_exact_fields_and_sorted_order(browser, seeded):
     sign_in(browser, "sales-a")
     data = browser.get(BASE_A + "products/").json()
-    assert data["count"] == 6 and data["next"] is None and data["previous"] is None
+    assert data["count"] == 6 and data["next_cursor"] is None and data["previous_cursor"] is None
     assert [row["sku"] for row in data["results"]] == [
         "BSK-RTN-M",
         "MUG-350-CR",
@@ -182,23 +182,26 @@ def test_products_empty_result_is_200(browser, seeded):
     sign_in(browser, "admin-a")
     response = browser.get(BASE_A + "products/", {"sku": "ZZZ"})
     assert response.status_code == 200
-    assert response.json() == {"count": 0, "next": None, "previous": None, "results": []}
+    assert response.json() == {"count": 0, "next_cursor": None, "previous_cursor": None, "results": []}
 
 
-def test_products_pagination_follows_r7(browser, seeded):
+def test_products_cursor_pages_follow_the_contract(browser, seeded):
     sign_in(browser, "admin-a")
     first = browser.get(BASE_A + "products/", {"page_size": 4}).json()
-    second = browser.get(BASE_A + "products/", {"page_size": 4, "page": 2}).json()
-    beyond = browser.get(BASE_A + "products/", {"page_size": 4, "page": 9}).json()
-    assert first["count"] == second["count"] == beyond["count"] == 6
+    second = browser.get(BASE_A + "products/", {"page_size": 4, "cursor": first["next_cursor"]}).json()
+    assert first["count"] == second["count"] == 6
     assert len(first["results"]) == 4 and len(second["results"]) == 2
-    assert beyond["results"] == []
+    assert first["previous_cursor"] is None and second["next_cursor"] is None
     assert not {row["id"] for row in first["results"]} & {row["id"] for row in second["results"]}
-    assert "page=2" in first["next"] and "page_size=4" in first["next"]
-    assert second["next"] is None
-    for query in ({"page": 0}, {"page": "x"}, {"page_size": 0}, {"page_size": 101}, {"page_size": "-1"}):
+    # 되돌아가면 첫 쪽과 같고, 거기서 앞은 없다.
+    back = browser.get(BASE_A + "products/", {"page_size": 4, "cursor": second["previous_cursor"]}).json()
+    assert back["results"] == first["results"] and back["previous_cursor"] is None
+    # 이어 읽기의 쪽 크기를 바꿔도 위치는 같다.
+    resized = browser.get(BASE_A + "products/", {"page_size": 1, "cursor": first["next_cursor"]}).json()
+    assert resized["results"] == second["results"][:1]
+    for query in ({"page": 1}, {"page_size": 0}, {"page_size": 101}, {"page_size": "-1"}, {"cursor": "x"}):
         problem = assert_problem(browser.get(BASE_A + "products/", query), 400, "INVALID_INPUT")
-        assert problem["errors"][0]["field"] in ("/page", "/page_size")
+        assert problem["errors"][0]["field"] in ("/page", "/page_size", "/cursor")
 
 
 def test_products_do_not_mix_organizations(browser, seeded, evidence):
@@ -276,10 +279,12 @@ def test_balances_empty_result_and_pagination(browser, seeded):
     sign_in(browser, "admin-a")
     empty = browser.get(BASE_A + "stock-balances/", {"sku": "ZZZ"})
     assert empty.status_code == 200
-    assert empty.json() == {"count": 0, "next": None, "previous": None, "results": []}
-    paged = browser.get(BASE_A + "stock-balances/", {"page_size": 5, "page": 2}).json()
-    assert paged["count"] == 6 and len(paged["results"]) == 1 and paged["next"] is None
-    assert browser.get(BASE_A + "stock-balances/", {"page": 7}).json()["results"] == []
+    assert empty.json() == {"count": 0, "next_cursor": None, "previous_cursor": None, "results": []}
+    first = browser.get(BASE_A + "stock-balances/", {"page_size": 5}).json()
+    paged = browser.get(BASE_A + "stock-balances/", {"page_size": 5, "cursor": first["next_cursor"]}).json()
+    assert paged["count"] == 6 and len(paged["results"]) == 1 and paged["next_cursor"] is None
+    assert paged["previous_cursor"]
+    assert_problem(browser.get(BASE_A + "stock-balances/", {"page": 7}), 400, "INVALID_INPUT")
     assert_problem(browser.get(BASE_A + "stock-balances/", {"page_size": 101}), 400, "INVALID_INPUT")
 
 
@@ -302,9 +307,9 @@ def test_balances_query_count_does_not_grow_with_page_size(browser, seeded, djan
     for sku in ("BSK-RTN-M", "MUG-350-CR", "PLT-26-WH", "PLW-5070-BG", "RUG-120-NV", "TWL-4080-GY"):
         set_balance(ORG_A_ID, sku, on_hand=3, reserved=1)
     sign_in(browser, "admin-a")
-    with django_assert_num_queries(5):  # 세션, 사용자, 멤버십, 건수, 한 페이지
+    with django_assert_num_queries(6):  # 세션, 사용자, 멤버십, 건수, 쪽의 키, 쪽의 행
         one = browser.get(BASE_A + "stock-balances/", {"page_size": 1})
-    with django_assert_num_queries(5):
+    with django_assert_num_queries(6):
         many = browser.get(BASE_A + "stock-balances/", {"page_size": 100})
     assert len(one.json()["results"]) == 1 and len(many.json()["results"]) == 6
 
@@ -354,12 +359,10 @@ def test_movements_order_is_occurred_at_desc_then_id_desc(browser, seeded):
     sign_in(browser, "admin-a")
     data = browser.get(BASE_A + "stock-movements/").json()
     assert [row["id"] for row in data["results"]] == [str(latest.id), str(ids[2]), str(ids[0]), str(ids[1])]
-    # 쪽을 나눠도 같은 순서가 이어진다.
-    paged = [
-        browser.get(BASE_A + "stock-movements/", {"page_size": 3, "page": number}).json()["results"]
-        for number in (1, 2)
-    ]
-    assert [row["id"] for page in paged for row in page] == [row["id"] for row in data["results"]]
+    # 쪽을 나눠도 같은 순서가 이어진다(같은 시각 두 건이 쪽 경계에 걸린다).
+    first = browser.get(BASE_A + "stock-movements/", {"page_size": 3}).json()
+    second = browser.get(BASE_A + "stock-movements/", {"page_size": 3, "cursor": first["next_cursor"]}).json()
+    assert [row["id"] for row in first["results"] + second["results"]] == [row["id"] for row in data["results"]]
 
 
 def test_movements_filter_by_product_and_receipt_intersect(browser, seeded):
@@ -389,7 +392,7 @@ def test_movements_empty_ledger_is_200(browser, seeded):
     sign_in(browser, "admin-a")
     response = browser.get(BASE_A + "stock-movements/")
     assert response.status_code == 200
-    assert response.json() == {"count": 0, "next": None, "previous": None, "results": []}
+    assert response.json() == {"count": 0, "next_cursor": None, "previous_cursor": None, "results": []}
 
 
 @pytest.mark.parametrize(
@@ -468,11 +471,11 @@ def test_movements_pagination_and_page_errors(browser, seeded):
         make_receipt(ORG_A_ID, sku, "admin-a", at=T0 + datetime.timedelta(minutes=index))
     sign_in(browser, "admin-a")
     url = BASE_A + "stock-movements/"
-    assert len(browser.get(url, {"page_size": 2}).json()["results"]) == 2
-    assert len(browser.get(url, {"page_size": 2, "page": 2}).json()["results"]) == 1
-    beyond = browser.get(url, {"page_size": 2, "page": 5}).json()
-    assert beyond["results"] == [] and beyond["count"] == 3
-    for query in ({"page": 0}, {"page_size": 101}, {"page": "a"}):
+    first = browser.get(url, {"page_size": 2}).json()
+    assert len(first["results"]) == 2
+    second = browser.get(url, {"page_size": 2, "cursor": first["next_cursor"]}).json()
+    assert len(second["results"]) == 1 and second["next_cursor"] is None and second["count"] == 3
+    for query in ({"page": 0}, {"page_size": 101}, {"page": "a"}, {"cursor": "a"}):
         assert_problem(browser.get(url, query), 400, "INVALID_INPUT")
 
 
@@ -481,9 +484,9 @@ def test_movements_query_count_does_not_grow_with_page_size(browser, seeded, dja
     for index, sku in enumerate(skus):
         make_receipt(ORG_A_ID, sku, ("admin-a", "warehouse-a")[index % 2], at=T0 + datetime.timedelta(minutes=index))
     sign_in(browser, "admin-a")
-    with django_assert_num_queries(5):  # 세션, 사용자, 멤버십, 건수, 한 페이지(상품과 행위자는 JOIN)
+    with django_assert_num_queries(6):  # 세션, 사용자, 멤버십, 건수, 쪽의 키, 쪽의 행(상품과 행위자는 JOIN)
         one = browser.get(BASE_A + "stock-movements/", {"page_size": 1})
-    with django_assert_num_queries(5):
+    with django_assert_num_queries(6):
         many = browser.get(BASE_A + "stock-movements/", {"page_size": 100})
     assert len(one.json()["results"]) == 1 and len(many.json()["results"]) == 6
 
@@ -494,8 +497,8 @@ def test_movements_filtered_query_count_is_constant(browser, seeded, django_asse
         make_receipt(ORG_A_ID, sku, "warehouse-a", at=T0 + datetime.timedelta(minutes=index))
     sign_in(browser, "admin-a")
     query = {"product_id": str(movement.product_id), "receipt_id": str(receipt.id)}
-    # 기본 5 + 상품 확인 1 + 입고 확인 1
-    with django_assert_num_queries(7):
+    # 기본 6 + 상품 확인 1 + 입고 확인 1
+    with django_assert_num_queries(8):
         response = browser.get(BASE_A + "stock-movements/", query)
     assert response.json()["count"] == 1
 
