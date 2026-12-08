@@ -336,13 +336,6 @@ test("press-motion은 모든 포인터에서 색만 전환하고, 정밀 포인�
   assert.ok(body.includes("transition-timing-function: var(--ease-enter)"));
 });
 
-test("모바일 메뉴 패널은 tonal 버튼과 같은 면이 아니다", () => {
-  // [로그아웃]은 bg-surface-3(테두리 투명)라 패널이 같은 면이면 버튼이 보이지 않는다. 오버레이 면은 surface-1이다(V3).
-  const panel = globals.match(/\.mobile-panel\s*\{[^}]*\}/)[0];
-  assert.match(panel, /background:\s*var\(--bg-surface-1\);/);
-  assert.equal(semantic["--bg-surface-1"] === semantic["--bg-surface-3"], false);
-});
-
 test("page-enter는 이동 없이 투명도만 dur-control, ease-enter로 들어오고 퇴장과 transition이 없다", () => {
   const [pageEnter] = atRules(globals, "utility").filter(({ name }) => name === "page-enter");
   assert.ok(pageEnter, "page-enter 유틸리티가 없다");
@@ -401,11 +394,11 @@ test("진입·퇴장 모션은 토큰 시간의 keyframes이고 투명도와 이
     const animations = [...body.matchAll(/animation:\s*([^;]+);/g)].map(([, value]) => value);
     assert.equal(animations.length, 2, `${name}: 진입과 퇴장`);
     // 진입은 닫힘이 아닌 모든 상태(open, delayed-open, instant-open)에, 퇴장은 닫힘 상태에 건다.
-    // DESIGN Motion: 진입 dur-overlay(popover는 dur-control), 퇴장 dur-control. 퇴장은 forwards로 끝 상태에 머문다.
+    // DESIGN Motion: 진입 dur-overlay(popover와 toast는 dur-control), 퇴장 dur-control. 퇴장은 forwards로 끝 상태에 머문다.
     // forwards가 없으면 Radix가 요소를 내리기 전에 한 번 다시 보인다.
     const enter = body.match(/&:not\(\[data-state="closed"\]\)\s*\{\s*animation:\s*([^;]+);/)?.[1];
     const exit = body.match(/&\[data-state="closed"\]\s*\{\s*animation:\s*([^;]+);/)?.[1];
-    assert.equal(enter, `motion-enter var(--dur-${name === "motion-popover" ? "control" : "overlay"}) var(--ease-enter)`, name);
+    assert.equal(enter, `motion-enter var(--dur-${["motion-popover", "motion-toast"].includes(name) ? "control" : "overlay"}) var(--ease-enter)`, name);
     assert.equal(exit, "motion-exit var(--dur-control) var(--ease-enter) forwards", name);
     // Radix Presence는 animationend를 기다린다. transition으로 만들면 퇴장이 잘린다.
     assert.doesNotMatch(body, /transition/, name);
@@ -414,14 +407,21 @@ test("진입·퇴장 모션은 토큰 시간의 keyframes이고 투명도와 이
   }
   const shifts = (name) => atRules(globals, "utility").find((rule) => rule.name === name).body;
   assert.match(shifts("motion-dialog"), /--motion-y: var\(--shift-dialog\)/);
+  // 토스트는 대화상자와 같은 shift-dialog(8px)다(SB-05-6).
+  assert.match(shifts("motion-toast"), /--motion-y: var\(--shift-dialog\)/);
   assert.equal([...shifts("motion-popover").matchAll(/var\(--shift-popover\)/g)].length, 4);
   const keyframes = atRules(globals, "keyframes");
-  assert.deepEqual(sorted(keyframes.map(({ name }) => name)), ["motion-enter", "motion-exit", "pulse"]);
+  assert.deepEqual(sorted(keyframes.map(({ name }) => name)), ["motion-enter", "motion-exit", "pulse", "row-mark-fade"]);
   for (const { name, body } of keyframes) {
     const properties = [...body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map(([, property, value]) => [property, value]);
     // pulse는 Tailwind 기본을 덮어쓴 맥박이다. 투명도만 바꾼다.
     if (name === "pulse") {
       assert.deepEqual(properties, [["opacity", "var(--opacity-pulse-min)"]], name);
+      continue;
+    }
+    // row-mark-fade: 방금 바뀐 행의 틴트. 등록한 색 속성 하나만 보간하고 숫자나 위치는 건드리지 않는다.
+    if (name === "row-mark-fade") {
+      assert.deepEqual(properties, [["--row-mark", "var(--success-bg)"], ["--row-mark", "transparent"]], name);
       continue;
     }
     assert.deepEqual(properties.map(([property]) => property), ["opacity", "transform"], name);
@@ -645,7 +645,8 @@ test("허용한 토큰 클래스는 실제로 CSS를 만든다", () => {
     "focus-visible:focus-ring", "border-invalid", "motion-dialog", "motion-scrim", "motion-drawer-left", "motion-drawer-right",
     "motion-sheet", "motion-popover", "duration-press", "duration-control", "duration-overlay", "ease-enter", "ease-move",
     "transition-colors", "motion-safe:animate-spin", "motion-safe:animate-pulse", "placeholder:text-subtle", "bg-scrim",
-    "page-enter", "segment-track", "segment-ink",
+    "page-enter", "segment-track", "segment-ink", "shell-nav", "shell-rail", "shell-topbar", "current-mark", "toast-viewport",
+    "motion-toast", "w-60", "w-16", "w-70", "max-w-(--content-max)", "pointer-coarse:min-h-11", "group-open:rotate-90",
     "font-sans", "font-mono", "font-medium", "num", "p-4",
   ];
   for (const name of names) assert.notEqual(ruleOf(name), "", name);
@@ -657,6 +658,81 @@ test("허용한 토큰 클래스는 실제로 CSS를 만든다", () => {
   assert.match(ruleOf("rounded-btn"), /border-radius: var\(--radius-btn\)/);
   assert.match(ruleOf("duration-hover"), /transition-duration: var\(--dur-hover\)/);
   assert.match(ruleOf("text-mono-title"), /font-size: var\(--fs-mono-title\)/);
+});
+
+test("앱 셸 유틸리티: 폭마다 보이는 내비가 하나이고 이력 패널이 열리면 레일로 접힌다", () => {
+  const nav = squash(compiler.build(["shell-nav"]));
+  assert.match(nav, /display: none/);
+  assert.match(nav, /@media \(min-width: 1024px\)/);
+  assert.match(nav, /\[data-shell\]:has\(\[data-history-open\]\)/);
+  const rail = squash(compiler.build(["shell-rail"]));
+  assert.match(rail, /@media \(min-width: 768px\) and \(max-width: 1023px\)/);
+  assert.match(rail, /\[data-shell\]:has\(\[data-history-open\]\)/);
+  const top = squash(compiler.build(["shell-topbar"]));
+  assert.match(top, /display: flex/);
+  assert.match(top, /@media \(min-width: 768px\)/);
+  // 폭 토큰이 셸의 폭이다.
+  assert.match(ruleOf("w-60"), /width: calc\(var\(--space-1\) \* 60\)/);
+  assert.match(tokens, /--nav-width: 240px/);
+  assert.match(tokens, /--rail-width: 64px/);
+  assert.match(tokens, /--nav-drawer-width: 280px/);
+});
+
+test("앱 셸 유틸리티: 토스트 자리는 하단 막대를 피해 가운데에 놓이고 현재 항목은 forced-colors에서 윤곽이 남는다", () => {
+  const viewport = squash(compiler.build(["toast-viewport"]));
+  assert.match(viewport, /z-index: var\(--z-toast\)/);
+  assert.match(viewport, /pointer-events: none/);
+  assert.match(viewport, /--bottom-bar-height/);
+  assert.match(squash(compiler.build(["current-mark"])), /forced-colors: active.*Highlight/);
+  const toast = squash(compiler.build(["motion-toast"]));
+  assert.match(toast, /--motion-y: var\(--shift-dialog\)/);
+  assert.match(toast, /animation: motion-enter var\(--dur-control\)/);
+  assert.match(toast, /animation: motion-exit var\(--dur-control\)/);
+});
+
+test("토스트 자리는 본문 열의 가운데다: 내비게이션이나 레일 오른쪽에서 시작하고 폭은 본문과 같다", () => {
+  const css = squash(compiler.build(["toast-viewport"]));
+  // 뷰포트 전체(inset-inline: 0)가 아니라 내비게이션 폭만큼 안쪽에서 시작한다.
+  assert.doesNotMatch(css, /inset-inline: 0/);
+  assert.match(css, /--toast-inset: 0px;/);
+  assert.match(css, /inset-inline-start: var\(--toast-inset\)/);
+  // 본문(main)의 폭: 남는 폭과 content-max 중 작은 쪽. 가운데 정렬은 이 폭 안에서다.
+  assert.match(css, /width: min\(calc\(100% - var\(--toast-inset\)\), var\(--content-max\)\)/);
+  assert.match(css, /justify-content: center/);
+  // 768px 미만: 내비게이션 열이 없다(0px). 768px 이상 레일, 1024px 이상 내비게이션.
+  assert.match(css, /@media \(min-width: 768px\) \{ bottom: var\(--space-6\); --toast-inset: var\(--rail-width\); \}/);
+  assert.match(css, /@media \(min-width: 1024px\) \{ --toast-inset: var\(--nav-width\); \}/);
+  // 1024~1279px에서 이력 패널이 열려 내비게이션이 레일로 접히면 자리도 레일 기준이다(shell-nav와 같은 조건).
+  assert.match(
+    css,
+    /@media \(min-width: 1024px\) and \(max-width: 1279px\) \{ :root:has\(\[data-shell\] \[data-history-open\]\) & \{ --toast-inset: var\(--rail-width\); \} \}/,
+  );
+  // 높이는 그대로다: 하단 막대 위 16px, 768px 이상은 아래에서 24px.
+  assert.match(css, /bottom: calc\(var\(--bottom-bar-height, env\(safe-area-inset-bottom, 0px\)\) \+ var\(--space-4\)\)/);
+  // 레일과 내비게이션의 폭 값이 토큰이다.
+  assert.match(tokens, /--nav-width: 240px/);
+  assert.match(tokens, /--rail-width: 64px/);
+  assert.match(tokens, /--content-max: 1440px/);
+});
+
+test("방금 바뀐 행 표시(row-mark): success-bg 틴트가 fade-row-mark 동안 ease-move로 한 번 빠진다", () => {
+  const css = squash(compiler.build(["row-mark"]));
+  const rule = squash(ruleOf("row-mark"));
+  // 틴트는 배경색이 아니라 배경 이미지 층이라 hover와 선택의 면이 그대로 남는다.
+  assert.match(css, /background-image: linear-gradient\(var\(--row-mark\), var\(--row-mark\)\)/);
+  assert.doesNotMatch(rule, /background-color/);
+  assert.match(css, /animation: row-mark-fade var\(--fade-row-mark\) var\(--ease-move\) both/);
+  assert.doesNotMatch(rule, /infinite/);
+  // 색으로 등록해야 keyframes가 보간한다. 틴트의 색은 success-bg이고 끝은 투명이다.
+  assert.match(css, /@property --row-mark \{ syntax: "<color>"; inherits: false; initial-value: transparent; \}/);
+  assert.match(css, /@keyframes row-mark-fade \{ from \{ --row-mark: var\(--success-bg\); \} to \{ --row-mark: transparent; \} \}/);
+  // 다른 상태가 틴트보다 먼저 보인다: hover, 선택, 미확정·오류 행.
+  assert.match(css, /&:hover, &\[aria-selected="true"\], &\[data-row-state\] \{ background-image: none; \}/);
+  // reduced-motion: 같은 시간 그대로 있다가 한 번에 사라진다.
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ animation-timing-function: steps\(1, end\); \}/);
+  // 시간 토큰은 reduced-motion에서도 1600ms다(dur 넷만 0ms가 된다).
+  assert.match(tokens, /--fade-row-mark: 1600ms/);
+  assert.doesNotMatch(squash(tokens.slice(tokens.indexOf("prefers-reduced-motion"))), /--fade-row-mark/);
 });
 
 // ---------- cn() ----------

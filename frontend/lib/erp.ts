@@ -1,0 +1,502 @@
+// What the screens may trust from the ERP API, and how a write's response is classified.
+//
+// Every parse function takes the already-decoded JSON and returns the typed value, or null when
+// the shape is not the documented one ("the shape is unknown"). A screen draws only a non-null
+// result, so a number the server did not send never reaches the page (SB-09-2, SB-09-4). Rows
+// are all-or-nothing: one bad row makes the whole page null instead of showing the good rows
+// next to a silent gap.
+//
+// The module is imported by node --test directly, so it uses only erasable TypeScript syntax
+// (no enum, namespace or parameter properties) and relative imports with the .ts extension.
+
+import type { ApiResult, Problem } from "./api.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string" && value !== "";
+}
+
+function isInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value);
+}
+
+// A stock quantity, a count or a version: never negative.
+function isCount(value: unknown): value is number {
+  return isInteger(value) && value >= 0;
+}
+
+// The API writes every time as a UTC ISO 8601 string.
+function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && !Number.isNaN(Date.parse(value));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Response shapes
+
+export type Product = { id: string; sku: string; name: string };
+
+export type StockBalance = {
+  product: Product;
+  onHand: number;
+  reserved: number;
+  available: number;
+  updatedAt: string;
+};
+
+export type MovementType = "RECEIPT" | "RESERVE" | "SHIP";
+
+export type MovementSource =
+  | { type: "RECEIPT"; receiptId: string; receiptNo: string }
+  | { type: "SALES_ORDER"; orderId: string; orderLineId: string; orderNo: string };
+
+export type StockMovement = {
+  id: string;
+  product: Product;
+  type: MovementType;
+  onHandDelta: number;
+  reservedDelta: number;
+  actor: { userId: string; displayName: string };
+  occurredAt: string;
+  source: MovementSource;
+};
+
+export type Receipt = {
+  id: string;
+  // null: a receipt stored before receipt numbers existed, replayed by an idempotent retry. The screen shows no number.
+  receiptNo: string | null;
+  product: Product;
+  quantity: number;
+  balance: { onHand: number; reserved: number; available: number };
+  movementId: string;
+  createdAt: string;
+};
+
+export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED";
+
+export type OrderSummary = {
+  id: string;
+  orderNo: string;
+  status: OrderStatus;
+  updatedAt: string;
+  lineCount: number;
+  firstProductName: string | null;
+  totalQuantity: number;
+};
+
+export type OrderLine = { id: string; product: Product; quantity: number };
+
+export type OrderDetail = {
+  id: string;
+  orderNo: string;
+  status: OrderStatus;
+  version: number;
+  lines: OrderLine[];
+  createdAt: string;
+  updatedAt: string;
+  confirmedAt: string | null;
+  shippedAt: string | null;
+  movementsUrl: string;
+};
+
+export type Page<T> = {
+  count: number;
+  // next and previous are absolute URLs the server built. The screens do not follow them: they
+  // ask for the page number again (G12). They are kept only to tell whether a page exists.
+  next: string | null;
+  previous: string | null;
+  results: T[];
+};
+
+const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "SHIPPED"];
+const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP"];
+
+export function isOrderStatus(value: unknown): value is OrderStatus {
+  return typeof value === "string" && orderStatuses.includes(value);
+}
+
+export function parseProduct(data: unknown): Product | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.sku) || typeof data.name !== "string") return null;
+  return { id: data.id, sku: data.sku, name: data.name };
+}
+
+// The list envelope shared by every list endpoint. parseRow decides what a row is.
+export function parsePage<T>(data: unknown, parseRow: (row: unknown) => T | null): Page<T> | null {
+  if (!isRecord(data) || !isCount(data.count) || !Array.isArray(data.results)) return null;
+  if (data.next !== null && typeof data.next !== "string") return null;
+  if (data.previous !== null && typeof data.previous !== "string") return null;
+  const results: T[] = [];
+  for (const row of data.results) {
+    const parsed = parseRow(row);
+    if (parsed === null) return null;
+    results.push(parsed);
+  }
+  return { count: data.count, next: data.next, previous: data.previous, results };
+}
+
+export function parseStockBalance(data: unknown): StockBalance | null {
+  if (!isRecord(data)) return null;
+  const product = parseProduct(data.product);
+  if (!product || !isCount(data.on_hand) || !isCount(data.reserved) || !isCount(data.available) ||
+      !isTimestamp(data.updated_at)) {
+    return null;
+  }
+  return { product, onHand: data.on_hand, reserved: data.reserved, available: data.available, updatedAt: data.updated_at };
+}
+
+function parseMovementSource(data: unknown): MovementSource | null {
+  if (!isRecord(data)) return null;
+  if (data.type === "RECEIPT") {
+    if (!isText(data.receipt_id) || !isText(data.receipt_no)) return null;
+    return { type: "RECEIPT", receiptId: data.receipt_id, receiptNo: data.receipt_no };
+  }
+  if (data.type === "SALES_ORDER") {
+    if (!isText(data.order_id) || !isText(data.order_line_id) || !isText(data.order_no)) return null;
+    return { type: "SALES_ORDER", orderId: data.order_id, orderLineId: data.order_line_id, orderNo: data.order_no };
+  }
+  return null;
+}
+
+export function parseStockMovement(data: unknown): StockMovement | null {
+  if (!isRecord(data) || !isText(data.id)) return null;
+  const product = parseProduct(data.product);
+  const source = parseMovementSource(data.source);
+  const actor = data.actor;
+  if (!product || !source || typeof data.type !== "string" || !movementTypes.includes(data.type) ||
+      !isInteger(data.on_hand_delta) || !isInteger(data.reserved_delta) || !isTimestamp(data.occurred_at) ||
+      !isRecord(actor) || !isText(actor.user_id) || typeof actor.display_name !== "string") {
+    return null;
+  }
+  return {
+    id: data.id,
+    product,
+    type: data.type as MovementType,
+    onHandDelta: data.on_hand_delta,
+    reservedDelta: data.reserved_delta,
+    actor: { userId: actor.user_id, displayName: actor.display_name },
+    occurredAt: data.occurred_at,
+    source,
+  };
+}
+
+export function parseReceipt(data: unknown): Receipt | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.movement_id)) return null;
+  // receipt_no may be missing or null in a replay of a response stored before the migration. A present value must be text.
+  const receiptNo = data.receipt_no ?? null;
+  if (receiptNo !== null && !isText(receiptNo)) return null;
+  const product = parseProduct(data.product);
+  const balance = data.balance;
+  if (!product || !isCount(data.quantity) || !isTimestamp(data.created_at) || !isRecord(balance) ||
+      !isCount(balance.on_hand) || !isCount(balance.reserved) || !isCount(balance.available)) {
+    return null;
+  }
+  return {
+    id: data.id,
+    receiptNo,
+    product,
+    quantity: data.quantity,
+    balance: { onHand: balance.on_hand, reserved: balance.reserved, available: balance.available },
+    movementId: data.movement_id,
+    createdAt: data.created_at,
+  };
+}
+
+export function parseOrderSummary(data: unknown): OrderSummary | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.order_no) || !isOrderStatus(data.status) ||
+      !isTimestamp(data.updated_at) || !isCount(data.line_count) || !isCount(data.total_quantity) ||
+      (data.first_product_name !== null && typeof data.first_product_name !== "string")) {
+    return null;
+  }
+  return {
+    id: data.id,
+    orderNo: data.order_no,
+    status: data.status,
+    updatedAt: data.updated_at,
+    lineCount: data.line_count,
+    firstProductName: data.first_product_name,
+    totalQuantity: data.total_quantity,
+  };
+}
+
+function parseOrderLine(data: unknown): OrderLine | null {
+  if (!isRecord(data) || !isText(data.id) || !isCount(data.quantity)) return null;
+  const product = parseProduct(data.product);
+  return product ? { id: data.id, product, quantity: data.quantity } : null;
+}
+
+function nullableTimestamp(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return isTimestamp(value) ? value : undefined;
+}
+
+export function parseOrderDetail(data: unknown): OrderDetail | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.order_no) || !isOrderStatus(data.status) ||
+      !isCount(data.version) || !Array.isArray(data.lines) || !isTimestamp(data.created_at) ||
+      !isTimestamp(data.updated_at) || !isText(data.movements_url)) {
+    return null;
+  }
+  const confirmedAt = nullableTimestamp(data.confirmed_at);
+  const shippedAt = nullableTimestamp(data.shipped_at);
+  if (confirmedAt === undefined || shippedAt === undefined) return null;
+  const lines: OrderLine[] = [];
+  for (const row of data.lines) {
+    const line = parseOrderLine(row);
+    if (!line) return null;
+    lines.push(line);
+  }
+  return {
+    id: data.id,
+    orderNo: data.order_no,
+    status: data.status,
+    version: data.version,
+    lines,
+    createdAt: data.created_at,
+    updatedAt: data.updated_at,
+    confirmedAt,
+    shippedAt,
+    movementsUrl: data.movements_url,
+  };
+}
+
+// The 200 body of POST orders/ship-batch/: the orders that were shipped, with their new versions.
+export function parseShipBatch(data: unknown): { id: string; version: number }[] | null {
+  if (!isRecord(data) || !Array.isArray(data.orders)) return null;
+  const orders: { id: string; version: number }[] = [];
+  for (const row of data.orders) {
+    if (!isRecord(row) || !isText(row.id) || !isCount(row.version)) return null;
+    orders.push({ id: row.id, version: row.version });
+  }
+  return orders;
+}
+
+export const parseProductPage = (data: unknown) => parsePage(data, parseProduct);
+export const parseStockBalancePage = (data: unknown) => parsePage(data, parseStockBalance);
+export const parseStockMovementPage = (data: unknown) => parsePage(data, parseStockMovement);
+export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSummary);
+
+// ---------------------------------------------------------------------------------------------
+// Write actions
+
+export type WriteActionName = "receipt" | "draft-create" | "draft-update" | "confirm" | "ship" | "ship-batch";
+
+// Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
+// (D16): the stock screen, the order list, or the order's own detail.
+export type ConflictDestination = "stock" | "orders" | "order-detail";
+
+export type WriteAction = {
+  // The word in the alert titles: "{label} 요청을 보내지 못했습니다" and so on (DESIGN write table).
+  label: string;
+  method: "POST" | "PATCH";
+  // The path below /api/v1/organizations/{orgId}/ and the key part that says what is written.
+  // Creations use "collection". The others use the order id.
+  path: (target: string) => string;
+  // "read-order": look the order up first and decide from its status (confirm and ship, D18).
+  // "resend": send the stored key and body once more (the rest; an order edit is never decided
+  // by reading, D18).
+  recheck: "read-order" | "resend";
+  // For read-order: the statuses that mean the write took effect.
+  doneStatuses?: readonly OrderStatus[];
+  // A request that is lost without a result leaves a bodyless mark for 7 days (D11).
+  leaveMarker: boolean;
+  conflictDestination: ConflictDestination;
+};
+
+export const writeActions: Record<WriteActionName, WriteAction> = {
+  receipt: {
+    label: "입고", method: "POST", path: () => "receipts/", recheck: "resend",
+    leaveMarker: true, conflictDestination: "stock",
+  },
+  "draft-create": {
+    label: "초안 저장", method: "POST", path: () => "orders/", recheck: "resend",
+    leaveMarker: true, conflictDestination: "orders",
+  },
+  "draft-update": {
+    label: "초안 저장", method: "PATCH", path: (target) => `orders/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "order-detail",
+  },
+  confirm: {
+    label: "주문 확정", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/confirm/`,
+    recheck: "read-order", doneStatuses: ["CONFIRMED", "SHIPPED"], leaveMarker: false, conflictDestination: "order-detail",
+  },
+  ship: {
+    label: "출고", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/ship/`,
+    recheck: "read-order", doneStatuses: ["SHIPPED"], leaveMarker: false, conflictDestination: "order-detail",
+  },
+  // Not in the brief's five. Added so the batch ship dialog (T6 of the design plan) uses the
+  // same hook. There is no single order to read, so the check resends once.
+  "ship-batch": {
+    label: "출고", method: "POST", path: () => "orders/ship-batch/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "orders",
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// Write result classification: the table in open-items.md ("쓰기 훅 상태 표")
+
+export type WritePhase = "first" | "recheck";
+
+export type WriteKind =
+  | "success"
+  | "invalid-input"
+  | "business-conflict"
+  | "key-conflict"
+  | "session-expired"
+  | "csrf-failed"
+  | "access-denied"
+  | "storage-busy"
+  | "unconfirmed"
+  | "not-sent"
+  // A 4xx the table does not know, with a known problem body (Q5): "요청을 처리하지 못했습니다".
+  | "rejected";
+
+// What the screen or the hook does next.
+//   none       finished
+//   edit       the input is kept; a corrected request is a new request with a new key
+//   reread     read the stock or the order again, then decide
+//   resubmit   the same screen may send again (a new request, except after a first 503)
+//   recheck    [결과 확인] is offered once
+//   blocked    no more check; new writes of this action stay blocked; the request id is shown
+//   navigate   [원래 요청 결과 보기] leads to the destination without sending again
+//   login      the session has ended
+//   access     the access screen replaces the page
+export type WriteNext =
+  | "none" | "edit" | "reread" | "resubmit" | "recheck" | "blocked" | "navigate" | "login" | "access";
+
+export type WriteClassification = {
+  kind: WriteKind;
+  phase: WritePhase;
+  // The server's decision on whether the write took effect is known.
+  settled: boolean;
+  // The stored key and body are deleted. False keeps them for a later check.
+  clearStore: boolean;
+  // The form's inputs are readonly and new writes of the action are blocked.
+  lock: boolean;
+  // The user's input stays on the form.
+  keepInput: boolean;
+  next: WriteNext;
+  // The attempt uses up the one [결과 확인].
+  consumesRecheck: boolean;
+  // After a first 503 STORAGE_BUSY the hook remembers the key for the same input (D19).
+  reuseKey: boolean;
+  // A bodyless mark is left when the action leaves one (D16).
+  leaveMarker: boolean;
+};
+
+type Cell = Omit<WriteClassification, "phase">;
+
+const done: Cell = {
+  kind: "success", settled: true, clearStore: true, lock: false, keepInput: false, next: "none",
+  consumesRecheck: false, reuseKey: false, leaveMarker: false,
+};
+
+function settled(kind: WriteKind, next: WriteNext, keepInput = true): Cell {
+  return { ...done, kind, keepInput, next };
+}
+
+// Held: the request may or may not have been applied, or this attempt was only refused.
+function held(kind: WriteKind, next: WriteNext, consumesRecheck: boolean, keepInput = true): Cell {
+  return { ...done, kind, settled: false, clearStore: false, lock: true, keepInput, next, consumesRecheck };
+}
+
+// The status is part of the match: a code with a status the backend never pairs it with is not
+// the documented response, so it falls to the unknown rows.
+function matches(problem: Problem, status: number, ...codes: Problem["code"][]): boolean {
+  return problem.status === status && codes.includes(problem.code);
+}
+
+function classifyFirst(result: ApiResult): Cell {
+  switch (result.kind) {
+    case "success":
+      return done;
+    case "not-sent":
+    case "aborted":
+      // Nothing reached the write endpoint, so it cannot have been applied (R6, D17).
+      return settled("not-sent", "resubmit");
+    case "unavailable":
+      // No response, or a response that is not a known problem.
+      return held("unconfirmed", "recheck", false);
+    case "problem": {
+      const { problem } = result;
+      if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit");
+      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT")) return settled("business-conflict", "reread");
+      // The record of the key is on the server, so the original request exists. Keep ours until
+      // the user has seen its result (75번).
+      if (matches(problem, 409, "IDEMPOTENCY_KEY_CONFLICT")) return held("key-conflict", "recheck", false);
+      if (matches(problem, 403, "AUTH_REQUIRED")) return settled("session-expired", "login", false);
+      if (matches(problem, 403, "CSRF_FAILED")) return settled("csrf-failed", "resubmit");
+      if (matches(problem, 403, "ROLE_REQUIRED") || matches(problem, 404, "NOT_FOUND")) {
+        return settled("access-denied", "access", false);
+      }
+      // Only a 503 that carries the code and a request id is the server's "rolled back" (R8).
+      if (matches(problem, 503, "STORAGE_BUSY") && problem.requestId) {
+        return { ...settled("storage-busy", "resubmit"), reuseKey: true };
+      }
+      // INTERNAL_ERROR, STORAGE_INTEGRITY_ERROR, a 503 without a request id, any other 5xx (Q5).
+      if (problem.status >= 500) return held("unconfirmed", "recheck", false);
+      // A 4xx the table does not list. The server answered before doing the work (Q5).
+      return settled("rejected", "resubmit");
+    }
+  }
+}
+
+function classifyRecheck(result: ApiResult): Cell {
+  switch (result.kind) {
+    case "success":
+      return done;
+    case "not-sent":
+    case "aborted":
+      // The check did not go out, so it does not count (D17). The first request stays unknown.
+      return held("not-sent", "recheck", false);
+    case "unavailable":
+      return held("unconfirmed", "blocked", true);
+    case "problem": {
+      const { problem } = result;
+      if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit"); // D15
+      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT")) return settled("business-conflict", "reread");
+      // D16: the original request is on the server with another body. Show where it can be seen.
+      if (matches(problem, 409, "IDEMPOTENCY_KEY_CONFLICT")) {
+        return { ...settled("key-conflict", "navigate"), leaveMarker: true };
+      }
+      // Only this attempt was refused. Whether the first request took effect is still unknown, so
+      // the stored request stays. After logging in again as the same user the check is still
+      // open (R7), so the attempt is not counted.
+      if (matches(problem, 403, "AUTH_REQUIRED")) return held("session-expired", "login", false, false);
+      if (matches(problem, 403, "CSRF_FAILED")) return held("csrf-failed", "blocked", true);
+      if (matches(problem, 403, "ROLE_REQUIRED") || matches(problem, 404, "NOT_FOUND")) {
+        return held("access-denied", "access", false, false);
+      }
+      // 503 STORAGE_BUSY while checking is not a rollback proof (R8), nor is any other answer.
+      return held("unconfirmed", "blocked", true);
+    }
+  }
+}
+
+// Reads one write response into what to do with it. Pure: the same result and phase give the
+// same classification. "first" is the original send, "recheck" the one check with the same key
+// and body.
+export function classifyWrite(result: ApiResult, phase: WritePhase): WriteClassification {
+  return { ...(phase === "first" ? classifyFirst(result) : classifyRecheck(result)), phase };
+}
+
+function stable(value: unknown): string | undefined {
+  if (Array.isArray(value)) return `[${value.map((item) => stable(item) ?? "null").join(",")}]`;
+  if (isRecord(value)) {
+    const entries = Object.keys(value)
+      .sort()
+      .flatMap((key) => {
+        const encoded = stable(value[key]);
+        return encoded === undefined ? [] : [`${JSON.stringify(key)}:${encoded}`];
+      });
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+// The stable form of a request body, for telling whether the input is the same as before. Object
+// keys are sorted (their order means nothing to the server), array order is kept (a line's
+// position is part of the request, API spec section 5).
+export function stableStringify(value: unknown): string {
+  return stable(value) ?? "null";
+}

@@ -391,6 +391,139 @@
   animation: motion-enter var(--dur-control) var(--ease-enter);
 }
 
+/* 앱 셸의 폭별 모양(DESIGN Layout, SB-04, Decisions 44, 64, Rulings G21). 내비게이션 세 가지(240px 내비, 64px 레일,
+   768px 미만 상단 띠)를 모두 DOM에 두고 폭으로 하나만 보인다. display: none인 것은 접근성 트리와 Tab 순서에서 빠진다.
+   셸의 바깥 요소에는 data-shell을 단다. 이력 패널(Task 4)은 열려 있는 동안 자기 요소에 data-history-open을 달면 되고,
+   1024~1279px에서 내비가 레일로 접힌다. 1280px 이상은 패널이 도킹해도 240px 내비가 그대로다. */
+@utility shell-nav {
+  display: none;
+
+  @media (min-width: 1024px) {
+    display: flex;
+  }
+
+  @media (min-width: 1024px) and (max-width: 1279px) {
+    [data-shell]:has([data-history-open]) & {
+      display: none;
+    }
+  }
+}
+
+@utility shell-rail {
+  display: none;
+
+  @media (min-width: 768px) and (max-width: 1023px) {
+    display: flex;
+  }
+
+  @media (min-width: 1024px) and (max-width: 1279px) {
+    [data-shell]:has([data-history-open]) & {
+      display: flex;
+    }
+  }
+}
+
+@utility shell-topbar {
+  display: flex;
+
+  @media (min-width: 768px) {
+    display: none;
+  }
+}
+
+/* forced-colors에서는 배경색이 지워져 현재 항목(aria-current)의 bg-surface-3가 사라진다. 시스템 색 윤곽으로 구분한다. */
+@utility current-mark {
+  @media (forced-colors: active) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+
+/* 토스트 자리(DESIGN Toast, SB-09-5). 768px 이상은 아래에서 space-6, 768px 미만은 하단 고정 바 위 space-4다.
+   하단 고정 바가 있는 화면은 바의 높이(안전 영역 포함)를 --bottom-bar-height에 정한다. 바가 없으면 안전 영역만 더한다.
+   가운데 정렬은 본문 열 기준이다(T4 Task 3, 컨트롤러 결정). 자리는 내비게이션(240px) 또는 레일(64px) 오른쪽에서 시작하고,
+   폭은 본문(main)과 같이 content-max까지다. 768px 미만에는 내비게이션 열이 없어 화면 전체의 가운데다.
+   내비게이션 폭은 shell-nav, shell-rail과 같은 규칙을 따른다: 768~1023px 레일, 1024px 이상 내비게이션,
+   1024~1279px에서 이력 패널이 열려 있으면 레일. 포인터는 토스트 자신만 받는다(자식이 pointer-events를 켠다). */
+@utility toast-viewport {
+  --toast-inset: 0px;
+  position: fixed;
+  inset-inline-start: var(--toast-inset);
+  width: min(calc(100% - var(--toast-inset)), var(--content-max));
+  bottom: calc(var(--bottom-bar-height, env(safe-area-inset-bottom, 0px)) + var(--space-4));
+  z-index: var(--z-toast);
+  display: flex;
+  justify-content: center;
+  padding-inline: var(--space-4);
+  pointer-events: none;
+
+  @media (min-width: 768px) {
+    bottom: var(--space-6);
+    --toast-inset: var(--rail-width);
+  }
+
+  @media (min-width: 1024px) {
+    --toast-inset: var(--nav-width);
+  }
+
+  @media (min-width: 1024px) and (max-width: 1279px) {
+    :root:has([data-shell] [data-history-open]) & {
+      --toast-inset: var(--rail-width);
+    }
+  }
+}
+
+/* 토스트: 아래 shift-dialog(8px)에서 투명도와 함께 들어오고 같은 방향으로 나간다. 진입과 퇴장 모두 dur-control이다(5-6). */
+@utility motion-toast {
+  --motion-y: var(--shift-dialog);
+
+  &:not([data-state="closed"]) {
+    animation: motion-enter var(--dur-control) var(--ease-enter);
+  }
+
+  &[data-state="closed"] {
+    animation: motion-exit var(--dur-control) var(--ease-enter) forwards;
+  }
+}
+
+/* 방금 바뀐 행 표시(DESIGN Motion, Decisions 93, 95, 96). 서버가 성공을 확인한 내 쓰기의 행에 success-bg 틴트를 한 번 깔고
+   fade-row-mark(1600ms) 동안 ease-move로 빼 낸다. 최대 300ms 규칙의 하나뿐인 예외다. 숫자는 애니메이션하지 않는다.
+   틴트는 배경색이 아니라 배경 이미지 층이다. 그래서 hover(bg-surface-2)와 선택(bg-surface-3)의 면은 그대로 두고
+   그 위에 틴트가 얹히며, hover와 선택, 그리고 미확정·오류 행(data-row-state)에서는 층을 빼서 그 면이 먼저 보인다.
+   틴트가 가려진 동안에도 시계는 계속 간다(animation은 그대로 돌고 보이는 층만 빠진다).
+   reduced-motion에서는 틴트가 같은 시간 동안 그대로 있다가 한 번에 사라진다(steps(1, end)).
+   --row-mark는 색으로 등록해야 keyframes가 색을 보간한다. 색은 불투명도 0으로 끝나므로 어두워지지 않는다. */
+@property --row-mark {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
+@keyframes row-mark-fade {
+  from {
+    --row-mark: var(--success-bg);
+  }
+
+  to {
+    --row-mark: transparent;
+  }
+}
+
+@utility row-mark {
+  background-image: linear-gradient(var(--row-mark), var(--row-mark));
+  animation: row-mark-fade var(--fade-row-mark) var(--ease-move) both;
+
+  &:hover,
+  &[aria-selected="true"],
+  &[data-row-state] {
+    background-image: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    animation-timing-function: steps(1, end);
+  }
+}
+
 /* 세그먼트(ToggleGroup)의 선택 알약(DESIGN Decisions 91, 98). 알약의 자리 --seg-x, --seg-w는 길이로 등록해야
    transition이 된다. 자식 칸이 clip-path 계산에서 읽으므로 상속한다. 처음 값 0px는 알약이 없는 상태다. */
 @property --seg-x {
@@ -497,118 +630,9 @@
   }
 }
 
-/* 아래는 Tailwind 도입 전에 만든 화면의 클래스다. 값만 토큰으로 바꿨다.
-   컴포넌트를 shadcn 기반으로 옮기면서 지운다. 새 화면에서는 쓰지 않는다. */
+/* 아래는 Tailwind 도입 전에 만든 화면 본문의 클래스다(재고와 주문의 준비 중 화면). 값만 토큰으로 바꿨다.
+   두 화면이 실제 목록으로 바뀌면 지운다. 새 화면에서는 쓰지 않는다. 앱 셸은 components/app-shell/이 그린다. */
 @layer components {
-  .skip-link:not(:focus) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    white-space: nowrap;
-    clip-path: inset(50%);
-  }
-
-  .skip-link:focus {
-    position: absolute;
-    z-index: var(--z-nav);
-    top: 8px;
-    left: 8px;
-    padding: 12px 16px;
-    border: 1px solid var(--border-panel);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface-3);
-  }
-
-  .top-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    min-height: 64px;
-    padding: 8px 32px;
-    border-bottom: 1px solid var(--border-hairline);
-    background: var(--bg-surface-1);
-  }
-
-  .role-label {
-    color: var(--text-muted);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-  }
-
-  .workspace-layout {
-    display: grid;
-    grid-template-columns: var(--nav-width) minmax(0, 1fr);
-    min-height: calc(100vh - 64px);
-  }
-
-  .workspace-sidebar {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    padding: 24px 16px;
-    border-right: 1px solid var(--border-panel);
-    background: var(--bg-surface-1);
-  }
-
-  .current-organization {
-    display: grid;
-    gap: 4px;
-    padding: 0 12px 16px;
-    border-bottom: 1px solid var(--border-hairline);
-  }
-
-  .current-organization p {
-    color: var(--text-strong);
-    font-weight: var(--fw-body-strong);
-  }
-
-  .workspace-navigation {
-    display: grid;
-    gap: 4px;
-  }
-
-  .workspace-navigation a {
-    display: flex;
-    align-items: center;
-    min-height: var(--control-height);
-    padding: 6px 12px;
-    border-radius: var(--radius-sm);
-    color: var(--text-muted);
-    text-decoration-line: none;
-  }
-
-  .workspace-navigation a:hover {
-    background: var(--bg-surface-2);
-  }
-
-  .workspace-navigation a[aria-current="page"] {
-    background: var(--bg-surface-3);
-    color: var(--text-strong);
-  }
-
-  .workspace-content {
-    display: grid;
-    align-content: start;
-    gap: 24px;
-    width: min(100%, var(--content-max));
-    padding: var(--space-6);
-  }
-
-  .workspace-heading {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 16px;
-  }
-
-  .workspace-heading p {
-    color: var(--text-muted);
-  }
-
   .work-panel {
     overflow-wrap: anywhere;
     border: 1px solid var(--border-panel);
@@ -662,63 +686,9 @@
     color: var(--text-muted);
   }
 
-  .mobile-navigation {
-    display: none;
-  }
-
-  @media (pointer: coarse), (max-width: 767px) {
-    .workspace-navigation a {
-      min-height: var(--touch-target);
-    }
-  }
-
-  @media (max-width: 1023px) {
-    .workspace-layout {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .workspace-sidebar {
-      display: none;
-    }
-
-    .mobile-navigation {
-      display: block;
-    }
-
-    .workspace .top-bar {
-      position: relative;
-    }
-
-    .mobile-panel {
-      position: absolute;
-      z-index: var(--z-nav);
-      top: 100%;
-      right: 0;
-      display: grid;
-      gap: 16px;
-      width: min(100%, 320px);
-      padding: 16px;
-      border: 1px solid var(--border-panel);
-      border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-      background: var(--bg-surface-1);
-      box-shadow: var(--shadow-popover);
-    }
-  }
-
   @media (max-width: 767px) {
-    .top-bar {
-      padding-inline: 16px;
-    }
-
-    .workspace-content,
     .readiness {
       padding: var(--space-6) var(--space-4);
-    }
-  }
-
-  @media (forced-colors: active) {
-    .workspace-navigation a[aria-current="page"] {
-      outline: 1px solid LinkText;
     }
   }
 }

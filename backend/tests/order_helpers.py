@@ -4,11 +4,19 @@ import datetime
 import uuid
 
 from catalog.models import Product
+from django.utils import timezone
+
 from inventory.models import MovementType, StockBalance, StockMovement
+from inventory.services import next_receipt_no
 from organizations.models import Membership, Role
 from sales.models import OrderLine, OrderStatus, SalesOrder
 
 T_ORDER = datetime.datetime(2026, 12, 2, 9, 0, 0, tzinfo=datetime.timezone.utc)
+
+
+def direct_receipt_no(org_id, at=None):
+    """ORM으로 입고를 직접 만드는 테스트가 쓰는 다음 입고 번호(서비스와 같은 규칙, 잠금 없음)."""
+    return next_receipt_no(org_id, at or timezone.now())
 
 
 def make_order(

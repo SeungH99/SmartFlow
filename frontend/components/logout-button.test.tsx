@@ -26,7 +26,7 @@ test("로그아웃 버튼은 진행 라벨을 겹쳐 두어 폭이 바뀌지 않
 test("로그아웃에 실패하면 알림을 알리고 버튼을 다시 쓸 수 있다", async () => {
   const user = userEvent.setup();
   auth.logout.mockResolvedValue("csrf");
-  auth.readSession.mockResolvedValue({ status: "active", organizations: [] });
+  auth.readSession.mockResolvedValue({ status: "active", userId: "user-1", organizations: [] });
   render(<LogoutButton />);
   await user.click(screen.getByRole("button", { name: "로그아웃" }));
 
@@ -40,7 +40,7 @@ test("로그아웃에 실패하면 알림을 알리고 버튼을 다시 쓸 수 
 test("머리글에서는 오류 알림이 버튼 아래 오른쪽 끝에 떠서 레이아웃을 밀지 않는다", async () => {
   const user = userEvent.setup();
   auth.logout.mockResolvedValue("unavailable");
-  auth.readSession.mockResolvedValue({ status: "active", organizations: [] });
+  auth.readSession.mockResolvedValue({ status: "active", userId: "user-1", organizations: [] });
   render(<LogoutButton floatingAlert />);
   const button = screen.getByRole("button", { name: "로그아웃" });
   expect(button.parentElement!.className).toContain("relative");

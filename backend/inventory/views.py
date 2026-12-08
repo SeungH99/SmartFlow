@@ -57,7 +57,7 @@ class StockMovementList(OrganizationScopedMixin, ListAPIView):
             )
 
         queryset = StockMovement.objects.filter(org_id=self.organization_id).select_related(
-            "product", "actor_user", "order_line__order"
+            "product", "actor_user", "order_line__order", "receipt"
         )
         # 형식이 맞아도 현재 조직에 없는 ID는 404다. 다른 조직의 것인지 없는 것인지 구분하지 않는다.
         if "product_id" in filters:

@@ -61,7 +61,9 @@ def world():
     product_a1 = Product.objects.create(org=org_a, sku="AAA-1", name="A 상품 1")
     product_a2 = Product.objects.create(org=org_a, sku="AAA-2", name="A 상품 2")
     product_b1 = Product.objects.create(org=org_b, sku="AAA-1", name="B 상품 1")
-    receipt_a1 = Receipt.objects.create(org=org_a, product=product_a1, quantity=5, received_by_user=user_a)
+    receipt_a1 = Receipt.objects.create(
+        org=org_a, receipt_no="RC-2026-000001", product=product_a1, quantity=5, received_by_user=user_a
+    )
     return SimpleNamespace(
         org_a=org_a,
         org_b=org_b,
@@ -79,7 +81,14 @@ def balance_columns(org, product, on_hand=0, reserved=0):
 
 
 def receipt_columns(org, product, user, quantity=1):
-    return dict(id=new_id(), org_id=org.id, product_id=product.id, quantity=quantity, received_by_user_id=user.id)
+    return dict(
+        id=new_id(),
+        org_id=org.id,
+        receipt_no=f"RC-2026-{uuid.uuid4().int % 900000 + 100000}",
+        product_id=product.id,
+        quantity=quantity,
+        received_by_user_id=user.id,
+    )
 
 
 def movement_columns(org, product, user, type, on_hand_delta, reserved_delta, receipt_id=None, order_line_id=None):
@@ -291,7 +300,7 @@ def test_movement_rejects_receipt_of_a_different_sku_in_the_same_organization(wo
 
 def test_movement_rejects_receipt_of_another_organization(world):
     receipt_b = Receipt.objects.create(
-        org=world.org_b, product=world.product_b1, quantity=2, received_by_user=world.user_b
+        org=world.org_b, receipt_no="RC-2026-000001", product=world.product_b1, quantity=2, received_by_user=world.user_b
     )
     assert_rejected(
         "inventory_stockmovement",

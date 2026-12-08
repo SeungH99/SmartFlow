@@ -129,6 +129,47 @@ test("parseProblem keeps only well-formed field errors on INVALID_INPUT and drop
   assert.equal(parseProblem(404, { code: "toString" }), null);
 });
 
+// Value: protects=the shortage table and the state-conflict panel have their numbers;
+// fails_when=a backend field name or shape is read wrongly. The bodies are the backend's own
+// (API spec section 6 and backend/tests/test_order_confirm.py), not made up here.
+test("409 problems keep the shortages and the state-conflict fields, and drop a field of the wrong shape", () => {
+  const stock = {
+    type: "urn:smartflow:problem:insufficient-stock", title: "재고가 부족합니다", status: 409, code: "INSUFFICIENT_STOCK",
+    request_id: "req-example-1",
+    shortages: [{ sku: "A-01", requested_quantity: 2, available: 1 }, { sku: "B-02", requested_quantity: 5, available: 0 }],
+  };
+  assert.deepEqual(parseProblem(409, stock), {
+    code: "INSUFFICIENT_STOCK", status: 409, title: "재고가 부족합니다", requestId: "req-example-1",
+    shortages: [{ sku: "A-01", requestedQuantity: 2, available: 1 }, { sku: "B-02", requestedQuantity: 5, available: 0 }],
+  });
+  for (const shortages of [undefined, null, "A-01", [{ sku: "A-01", requested_quantity: "2", available: 1 }], [{ sku: "A-01", requested_quantity: 2, available: 1 }, null], [{ sku: "A-01", requested_quantity: 1.5, available: 1 }]]) {
+    assert.deepEqual(parseProblem(409, { ...stock, shortages }), {
+      code: "INSUFFICIENT_STOCK", status: 409, title: "재고가 부족합니다", requestId: "req-example-1",
+    });
+  }
+
+  const state = { code: "ORDER_STATE_CONFLICT", expected_status: "DRAFT", current_status: "CONFIRMED", provided_version: 1, current_version: 2 };
+  assert.deepEqual(parseProblem(409, state), {
+    code: "ORDER_STATE_CONFLICT", status: 409,
+    stateConflict: { expectedStatus: "DRAFT", currentStatus: "CONFIRMED", providedVersion: 1, currentVersion: 2 },
+  });
+  for (const broken of [{ current_version: "2" }, { expected_status: 7 }, { provided_version: undefined }]) {
+    assert.deepEqual(parseProblem(409, { ...state, ...broken }), { code: "ORDER_STATE_CONFLICT", status: 409 });
+  }
+
+  // ship-batch: only a top-level `conflicts` array, one entry per order that did not match.
+  const batch = { code: "ORDER_STATE_CONFLICT", conflicts: [{ id: "o-1", expected_status: "CONFIRMED", current_status: "SHIPPED", provided_version: 3, current_version: 4 }] };
+  assert.deepEqual(parseProblem(409, batch), {
+    code: "ORDER_STATE_CONFLICT", status: 409,
+    conflicts: [{ id: "o-1", expectedStatus: "CONFIRMED", currentStatus: "SHIPPED", providedVersion: 3, currentVersion: 4 }],
+  });
+  assert.deepEqual(parseProblem(409, { code: "ORDER_STATE_CONFLICT", conflicts: [{ id: "o-1" }] }), { code: "ORDER_STATE_CONFLICT", status: 409 });
+  // Extension fields of one code are not read for another.
+  assert.deepEqual(parseProblem(409, { ...stock, code: "IDEMPOTENCY_KEY_CONFLICT" }), {
+    code: "IDEMPOTENCY_KEY_CONFLICT", status: 409, title: "재고가 부족합니다", requestId: "req-example-1",
+  });
+});
+
 test("a request cancelled through the caller's signal reports aborted, not unavailable", async (t) => {
   const timeouts = t.mock.method(AbortSignal, "timeout");
 
@@ -219,6 +260,16 @@ test("apiWrite posts JSON with a fresh CSRF token and the idempotency key when o
   assert.equal(bare.body, "");
 });
 
+// Value: protects=a draft save goes out as PATCH and every other write stays a POST;
+// fails_when=the method option is ignored or the default changes.
+test("apiWrite sends PATCH when asked and POST otherwise", async () => {
+  serve(json(200, { id: "order-1" }));
+  await apiWrite("/api/v1/orders/order-1/", { origin: serverUrl, method: "PATCH", body: { version: 1 }, idempotencyKey: "virtual-key-3" });
+  await apiWrite("/api/v1/orders/", { origin: serverUrl, body: {} });
+  assert.deepEqual(received.filter(({ url }) => !url.includes("csrf")).map(({ method }) => method), ["PATCH", "POST"]);
+  assert.equal(received[1].headers["idempotency-key"], "virtual-key-3");
+});
+
 test("apiWrite never posts when the CSRF token cannot be obtained", async () => {
   for (const csrf of [
     (response) => response.writeHead(503).end(),
@@ -228,7 +279,7 @@ test("apiWrite never posts when the CSRF token cannot be obtained", async () => 
     (response) => response.writeHead(200).end("<html>not json</html>"),
   ]) {
     serve(json(201, {}), csrf);
-    assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, body: {} }), { kind: "unavailable" });
+    assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, body: {} }), { kind: "not-sent" });
     assert.deepEqual(received.map(({ url }) => url), ["/api/v1/auth/csrf/"]);
   }
 
@@ -257,10 +308,10 @@ test("apiWrite reports unavailable, not aborted, when cancelled after the POST w
   assert.deepEqual(await pending, { kind: "unavailable" });
 });
 
-test("apiWrite resolves to unavailable instead of throwing when the request cannot be built", async () => {
+test("apiWrite resolves to not-sent instead of throwing when the request cannot be built", async () => {
   serve(json(201, {}));
-  assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, body: { quantity: 10n } }), { kind: "unavailable" });
-  assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, headers: { "Bad Header": "x" } }), { kind: "unavailable" });
+  assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, body: { quantity: 10n } }), { kind: "not-sent" });
+  assert.deepEqual(await apiWrite("/api/v1/orders/", { origin: serverUrl, headers: { "Bad Header": "x" } }), { kind: "not-sent" });
   assert.ok(received.every(({ method }) => method !== "POST"), "a request that could not be built was posted");
 });
 

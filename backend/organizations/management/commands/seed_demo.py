@@ -21,6 +21,15 @@ DEMO_ACCOUNTS = {
     "multi": {"a": Role.SALES, "b": Role.WAREHOUSE},
     "no-org": {},
 }
+# 가상 사용자 이름(User.first_name에 성과 이름을 함께 둔다. get_full_name()이 그대로 표시 이름이 된다).
+DEMO_NAMES = {
+    "admin-a": "김서연",
+    "sales-a": "박도윤",
+    "warehouse-a": "이하준",
+    "admin-b": "최지우",
+    "multi": "정민서",
+    "no-org": "오유진",
+}
 # 가상 상품(SKU, 이름). 화면설계서와 같은 SKU를 쓴다.
 DEMO_PRODUCTS = {
     "a": (
@@ -54,8 +63,13 @@ class Command(BaseCommand):
         }
         for username, roles in DEMO_ACCOUNTS.items():
             user, _ = User.objects.get_or_create(
-                username=username, defaults={"password": lambda: make_password(password)}
+                username=username,
+                defaults={"password": lambda: make_password(password), "first_name": DEMO_NAMES[username]},
             )
+            # 이름이 없던 기존 계정에만 이름을 채운다. 이미 이름이 있으면(고쳤으면) 바꾸지 않는다.
+            if not user.get_full_name():
+                user.first_name = DEMO_NAMES[username]
+                user.save(update_fields=["first_name"])
             for org, role in roles.items():
                 Membership.objects.get_or_create(
                     org=organizations[org], user=user, defaults={"role": role}

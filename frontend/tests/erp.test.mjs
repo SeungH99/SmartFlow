@@ -1,0 +1,355 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  classifyWrite,
+  parseOrderDetail,
+  parseOrderPage,
+  parseProductPage,
+  parseReceipt,
+  parseShipBatch,
+  parseStockBalancePage,
+  parseStockMovementPage,
+  stableStringify,
+  writeActions,
+} from "../lib/erp.ts";
+
+// The bodies below are the backend's own shapes: the stock example in API spec section 3, and
+// the serializers in backend/inventory/serializers.py and backend/sales/serializers.py.
+
+const product = { id: "11111111-1111-4111-8111-111111111111", sku: "A-01", name: "가상 상품" };
+
+const balancePage = {
+  count: 1, next: null, previous: null,
+  results: [{ product, on_hand: 1, reserved: 0, available: 1, updated_at: "2026-12-02T09:00:00Z" }],
+};
+
+const movementRow = {
+  id: "22222222-2222-4222-8222-222222222222",
+  product,
+  type: "RECEIPT",
+  on_hand_delta: 120,
+  reserved_delta: 0,
+  actor: { user_id: "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11", display_name: "이하준" },
+  occurred_at: "2026-12-02T09:00:00Z",
+  source: { type: "RECEIPT", receipt_id: "33333333-3333-4333-8333-333333333333", receipt_no: "RC-2026-000001" },
+};
+const orderMovementRow = {
+  ...movementRow,
+  id: "44444444-4444-4444-8444-444444444444",
+  type: "RESERVE",
+  on_hand_delta: 0,
+  reserved_delta: 3,
+  source: {
+    type: "SALES_ORDER",
+    order_id: "55555555-5555-4555-8555-555555555555",
+    order_line_id: "66666666-6666-4666-8666-666666666666",
+    order_no: "SO-2026-000001",
+  },
+};
+const movementPage = { count: 2, next: "http://testserver/api/v1/organizations/o/stock-movements/?page=2", previous: null, results: [movementRow, orderMovementRow] };
+
+const receipt = {
+  id: "33333333-3333-4333-8333-333333333333",
+  receipt_no: "RC-2026-000001",
+  product,
+  quantity: 120,
+  balance: { on_hand: 120, reserved: 0, available: 120 },
+  movement_id: "22222222-2222-4222-8222-222222222222",
+  created_at: "2026-12-02T09:00:00Z",
+};
+
+const orderRow = {
+  id: "55555555-5555-4555-8555-555555555555",
+  order_no: "SO-2026-000001",
+  status: "CONFIRMED",
+  updated_at: "2026-12-02T10:00:00Z",
+  line_count: 2,
+  first_product_name: "가상 상품",
+  total_quantity: 7,
+};
+const orderPage = { count: 1, next: null, previous: null, results: [orderRow] };
+
+const orderDetail = {
+  id: "55555555-5555-4555-8555-555555555555",
+  order_no: "SO-2026-000001",
+  status: "CONFIRMED",
+  version: 2,
+  lines: [{ id: "66666666-6666-4666-8666-666666666666", product, quantity: 3 }],
+  created_at: "2026-12-02T09:30:00Z",
+  updated_at: "2026-12-02T10:00:00Z",
+  confirmed_at: "2026-12-02T10:00:00Z",
+  shipped_at: null,
+  movements_url: "/api/v1/organizations/o/stock-movements/?order_id=55555555-5555-4555-8555-555555555555",
+};
+
+const clone = (value) => structuredClone(value);
+
+// Walks every key of every object in the value (objects only, not arrays) and calls fn with a
+// fresh copy that has that key removed, then with the key set to a value of the wrong type.
+function* mutations(value, path = []) {
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) yield* mutations(item, [...path, index]);
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  for (const key of Object.keys(value)) {
+    yield { path: [...path, key], kind: "missing", change: (root) => { delete at(root, path)[key]; } };
+    // A null (a nullable field) must not be swapped for a string: a string is valid for some of them.
+    const wrong = typeof value[key] === "string" || value[key] === null ? 7 : "x";
+    yield { path: [...path, key], kind: "wrong type", change: (root) => { at(root, path)[key] = wrong; } };
+    yield* mutations(value[key], [...path, key]);
+  }
+}
+const at = (root, path) => path.reduce((node, step) => node[step], root);
+
+// optional: dotted paths that may be absent (a response stored before the field existed); only their absence is allowed.
+function everyBreakIsRejected(parse, valid, label, optional = []) {
+  assert.notEqual(parse(clone(valid)), null, `${label}: the valid body must parse`);
+  let checked = 0;
+  for (const { path, kind, change } of mutations(valid)) {
+    const broken = clone(valid);
+    change(broken);
+    if (kind === "missing" && optional.includes(path.join("."))) {
+      assert.notEqual(parse(broken), null, `${label}: ${path.join(".")} may be absent`);
+      continue;
+    }
+    assert.equal(parse(broken), null, `${label}: ${kind} at ${path.join(".")} was accepted`);
+    checked += 1;
+  }
+  assert.ok(checked > 5, `${label}: too few mutations ran`);
+}
+
+// Value: protects=a number the server did not send is never drawn; fails_when=a parser skips a
+// field or accepts another type; no_claim=the real backend (the shapes are copied from it).
+test("a response with every field of the documented shape parses, and any missing or mistyped field makes it unknown", () => {
+  everyBreakIsRejected(parseStockBalancePage, balancePage, "stock balances");
+  everyBreakIsRejected(parseStockMovementPage, movementPage, "stock movements");
+  everyBreakIsRejected(parseReceipt, receipt, "receipt", ["receipt_no"]);
+  everyBreakIsRejected(parseOrderPage, orderPage, "order list");
+  everyBreakIsRejected(parseOrderDetail, orderDetail, "order detail");
+  everyBreakIsRejected(parseProductPage, { count: 1, next: null, previous: null, results: [product] }, "products");
+  everyBreakIsRejected(parseShipBatch, { orders: [{ id: "o-1", version: 4 }] }, "ship batch");
+});
+
+test("parsed values are camel-cased copies of the documented fields", () => {
+  assert.deepEqual(parseStockBalancePage(balancePage), {
+    count: 1, next: null, previous: null,
+    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z" }],
+  });
+  const movements = parseStockMovementPage(movementPage);
+  assert.equal(movements.next, movementPage.next);
+  assert.deepEqual(movements.results[0], {
+    id: movementRow.id, product, type: "RECEIPT", onHandDelta: 120, reservedDelta: 0,
+    actor: { userId: "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11", displayName: "이하준" },
+    occurredAt: "2026-12-02T09:00:00Z",
+    source: { type: "RECEIPT", receiptId: "33333333-3333-4333-8333-333333333333", receiptNo: "RC-2026-000001" },
+  });
+  assert.deepEqual(movements.results[1].source, {
+    type: "SALES_ORDER", orderId: orderMovementRow.source.order_id, orderLineId: orderMovementRow.source.order_line_id, orderNo: "SO-2026-000001",
+  });
+  assert.deepEqual(parseReceipt(receipt), {
+    id: receipt.id, receiptNo: "RC-2026-000001", product, quantity: 120,
+    balance: { onHand: 120, reserved: 0, available: 120 }, movementId: receipt.movement_id, createdAt: "2026-12-02T09:00:00Z",
+  });
+  assert.deepEqual(parseOrderPage(orderPage).results[0], {
+    id: orderRow.id, orderNo: "SO-2026-000001", status: "CONFIRMED", updatedAt: "2026-12-02T10:00:00Z",
+    lineCount: 2, firstProductName: "가상 상품", totalQuantity: 7,
+  });
+  const detail = parseOrderDetail(orderDetail);
+  assert.equal(detail.version, 2);
+  assert.equal(detail.shippedAt, null);
+  assert.equal(detail.confirmedAt, "2026-12-02T10:00:00Z");
+  assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3 }]);
+  assert.deepEqual(parseShipBatch({ orders: [{ id: "o-1", version: 4 }] }), [{ id: "o-1", version: 4 }]);
+});
+
+test("a list with one bad row is unknown as a whole, and an empty list is a valid page", () => {
+  const bad = clone(balancePage);
+  bad.results.push({ product, on_hand: 1, reserved: 0, available: "1", updated_at: "2026-12-02T09:00:00Z" });
+  assert.equal(parseStockBalancePage(bad), null);
+  assert.deepEqual(parseStockBalancePage({ count: 0, next: null, previous: null, results: [] }), {
+    count: 0, next: null, previous: null, results: [],
+  });
+  for (const body of [null, undefined, [], "x", 1, { results: [] }, { count: 0, next: null, previous: null }, { count: -1, next: null, previous: null, results: [] }]) {
+    assert.equal(parseStockBalancePage(body), null, JSON.stringify(body));
+  }
+});
+
+test("values the contract forbids are unknown: a non-integer or negative quantity, an unknown status or type, a bad time", () => {
+  const withRow = (page, patch) => ({ ...page, results: [{ ...page.results[0], ...patch }] });
+  for (const patch of [{ on_hand: 1.5 }, { reserved: -1 }, { available: null }, { updated_at: "yesterday" }, { updated_at: "" }]) {
+    assert.equal(parseStockBalancePage(withRow(balancePage, patch)), null, JSON.stringify(patch));
+  }
+  for (const patch of [{ type: "ADJUST" }, { on_hand_delta: 1.5 }, { source: null }, { source: { type: "TRANSFER" } }, { actor: null }, { source: { type: "RECEIPT", receipt_id: "r" } }]) {
+    assert.equal(parseStockMovementPage(withRow(movementPage, patch)), null, JSON.stringify(patch));
+  }
+  for (const patch of [{ status: "CANCELLED" }, { status: "confirmed" }, { line_count: -1 }, { first_product_name: 5 }]) {
+    assert.equal(parseOrderPage(withRow(orderPage, patch)), null, JSON.stringify(patch));
+  }
+  // first_product_name is null for an order with no lines, which the server may send.
+  assert.notEqual(parseOrderPage(withRow(orderPage, { first_product_name: null })), null);
+  for (const patch of [{ version: 0.5 }, { shipped_at: "x" }, { confirmed_at: undefined }, { lines: [{}] }, { lines: "x" }]) {
+    assert.equal(parseOrderDetail({ ...orderDetail, ...patch }), null, JSON.stringify(patch));
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The write state table (Design/open-items.md, "쓰기 훅 상태 표")
+
+const success = { kind: "success", status: 201, data: { id: "x" } };
+const problem = (status, code, extra = {}) => ({ kind: "problem", problem: { status, code, ...extra } });
+const busyWithId = problem(503, "STORAGE_BUSY", { requestId: "req-1" });
+
+// Each cell: kind, clearStore, lock, keepInput, next. consumesRecheck, reuseKey and leaveMarker
+// are listed only where they are true.
+const cell = (kind, clearStore, lock, keepInput, next, more = {}) => ({ kind, clearStore, lock, keepInput, next, ...more });
+
+const table = [
+  {
+    row: "2xx",
+    results: [success, { kind: "success", status: 200, data: null }],
+    first: cell("success", true, false, false, "none"),
+    recheck: cell("success", true, false, false, "none"),
+  },
+  {
+    row: "400 INVALID_INPUT",
+    results: [problem(400, "INVALID_INPUT", { errors: [] })],
+    first: cell("invalid-input", true, false, true, "edit"),
+    recheck: cell("invalid-input", true, false, true, "edit"), // D15
+  },
+  {
+    row: "409 INSUFFICIENT_STOCK and ORDER_STATE_CONFLICT",
+    results: [problem(409, "INSUFFICIENT_STOCK"), problem(409, "ORDER_STATE_CONFLICT")],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
+    row: "409 IDEMPOTENCY_KEY_CONFLICT",
+    results: [problem(409, "IDEMPOTENCY_KEY_CONFLICT")],
+    first: cell("key-conflict", false, true, true, "recheck"), // kept until the original result is seen
+    recheck: cell("key-conflict", true, false, true, "navigate", { leaveMarker: true }), // D16
+  },
+  {
+    row: "403 AUTH_REQUIRED",
+    results: [problem(403, "AUTH_REQUIRED")],
+    first: cell("session-expired", true, false, false, "login"),
+    recheck: cell("session-expired", false, true, false, "login"), // this attempt only; R7 keeps it open
+  },
+  {
+    row: "403 CSRF_FAILED",
+    results: [problem(403, "CSRF_FAILED")],
+    first: cell("csrf-failed", true, false, true, "resubmit"),
+    recheck: cell("csrf-failed", false, true, true, "blocked", { consumesRecheck: true }), // the limit does not grow
+  },
+  {
+    row: "403 ROLE_REQUIRED and 404 NOT_FOUND",
+    results: [problem(403, "ROLE_REQUIRED"), problem(404, "NOT_FOUND")],
+    first: cell("access-denied", true, false, false, "access"),
+    recheck: cell("access-denied", false, true, false, "access"), // no proof of a rollback: stored request stays
+  },
+  {
+    row: "503 STORAGE_BUSY with code and request id",
+    results: [busyWithId],
+    first: cell("storage-busy", true, false, true, "resubmit", { reuseKey: true }),
+    recheck: cell("unconfirmed", false, true, true, "blocked", { consumesRecheck: true }), // still unknown
+  },
+  {
+    row: "no response, unknown code, 5xx of unknown shape",
+    results: [
+      { kind: "unavailable" },
+      problem(500, "INTERNAL_ERROR"),
+      problem(500, "STORAGE_INTEGRITY_ERROR", { requestId: "req-2" }),
+      problem(503, "STORAGE_BUSY"), // no request id: not the documented rollback answer
+      problem(502, "NOT_ACCEPTABLE"),
+    ],
+    first: cell("unconfirmed", false, true, true, "recheck"),
+    recheck: cell("unconfirmed", false, true, true, "blocked", { consumesRecheck: true }),
+  },
+  {
+    row: "not sent",
+    results: [{ kind: "not-sent" }, { kind: "aborted" }],
+    first: cell("not-sent", true, false, true, "resubmit"),
+    recheck: cell("not-sent", false, true, true, "recheck"), // the check did not go out: not counted (D17)
+  },
+  {
+    // Q5: the 4xx the table does not list is shown as a danger alert, not as an unknown result.
+    row: "a 4xx outside the table",
+    results: [problem(405, "METHOD_NOT_ALLOWED"), problem(415, "UNSUPPORTED_MEDIA_TYPE"), problem(406, "NOT_ACCEPTABLE"), problem(400, "NOT_FOUND"), problem(403, "INVALID_INPUT")],
+    first: cell("rejected", true, false, true, "resubmit"),
+    recheck: cell("unconfirmed", false, true, true, "blocked", { consumesRecheck: true }),
+  },
+];
+
+const withDefaults = (expected, phase) => ({
+  phase, settled: false, consumesRecheck: false, reuseKey: false, leaveMarker: false, ...expected,
+});
+
+// Value: protects=a write with no known result is not retried under a new key, and a refused
+// check does not delete the stored request; fails_when=any cell of the table changes;
+// no_claim=the hook around it (lib/use-write.test.tsx runs the same cells end to end).
+test("every row of the write state table is classified cell by cell, for the first send and for the check", () => {
+  for (const { row, results, first, recheck } of table) {
+    for (const [index, result] of results.entries()) {
+      for (const [phase, expected] of [["first", first], ["recheck", recheck]]) {
+        const actual = classifyWrite(result, phase);
+        // settled is the server's known answer: every cell that frees the form or ends the check.
+        const { settled, ...rest } = actual;
+        assert.equal(settled, !actual.lock, `${row} #${index} ${phase}: settled`);
+        const { settled: _known, ...want } = withDefaults(expected, phase);
+        assert.deepEqual(rest, want, `${row} #${index} ${phase}`);
+      }
+    }
+  }
+});
+
+test("a code with a status the backend never pairs it with is not the documented answer", () => {
+  // 500 AUTH_REQUIRED is a 5xx of unknown shape; 403 STORAGE_BUSY is a 4xx outside the table.
+  assert.equal(classifyWrite(problem(500, "AUTH_REQUIRED"), "first").kind, "unconfirmed");
+  assert.equal(classifyWrite(problem(403, "STORAGE_BUSY", { requestId: "r" }), "first").kind, "rejected");
+  assert.equal(classifyWrite(problem(200, "INVALID_INPUT"), "first").kind, "rejected");
+});
+
+test("classification is a pure function of the result and the phase", () => {
+  const input = problem(409, "IDEMPOTENCY_KEY_CONFLICT");
+  const before = JSON.stringify(input);
+  assert.deepEqual(classifyWrite(input, "first"), classifyWrite(input, "first"));
+  assert.equal(JSON.stringify(input), before);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The action table
+
+test("the action table carries the titles, paths, check kind and marks of the five writes", () => {
+  const rows = Object.fromEntries(
+    Object.entries(writeActions).map(([name, action]) => [name, [action.label, action.method, action.path("o-1"), action.recheck, action.leaveMarker, action.conflictDestination]]),
+  );
+  assert.deepEqual(rows, {
+    receipt: ["입고", "POST", "receipts/", "resend", true, "stock"],
+    "draft-create": ["초안 저장", "POST", "orders/", "resend", true, "orders"],
+    "draft-update": ["초안 저장", "PATCH", "orders/o-1/", "resend", false, "order-detail"],
+    confirm: ["주문 확정", "POST", "orders/o-1/confirm/", "read-order", false, "order-detail"],
+    ship: ["출고", "POST", "orders/o-1/ship/", "read-order", false, "order-detail"],
+    "ship-batch": ["출고", "POST", "orders/ship-batch/", "resend", false, "orders"],
+  });
+  // D18: confirm is done at CONFIRMED or beyond, ship only at SHIPPED. An edit is never read.
+  assert.deepEqual(writeActions.confirm.doneStatuses, ["CONFIRMED", "SHIPPED"]);
+  assert.deepEqual(writeActions.ship.doneStatuses, ["SHIPPED"]);
+  assert.equal(writeActions["draft-update"].doneStatuses, undefined);
+  assert.equal(writeActions.ship.path("a/b"), "orders/a%2Fb/ship/");
+});
+
+test("stableStringify ignores object key order and keeps array order", () => {
+  assert.equal(stableStringify({ b: 1, a: { d: 2, c: [1, { z: 1, y: 2 }] } }), stableStringify({ a: { c: [1, { y: 2, z: 1 }], d: 2 }, b: 1 }));
+  assert.notEqual(stableStringify({ lines: [{ sku: "A" }, { sku: "B" }] }), stableStringify({ lines: [{ sku: "B" }, { sku: "A" }] }));
+  assert.notEqual(stableStringify({ quantity: 1 }), stableStringify({ quantity: 2 }));
+  assert.equal(stableStringify({ a: undefined, b: 1 }), stableStringify({ b: 1 }));
+});
+
+test("a receipt replayed from before receipt numbers has receiptNo null, and a wrong type is still refused", () => {
+  const { receipt_no: _omitted, ...withoutNumber } = receipt;
+  assert.equal(parseReceipt(withoutNumber).receiptNo, null);
+  assert.equal(parseReceipt({ ...receipt, receipt_no: null }).receiptNo, null);
+  assert.equal(parseReceipt(receipt).receiptNo, "RC-2026-000001");
+  assert.equal(parseReceipt({ ...receipt, receipt_no: 7 }), null);
+  assert.equal(parseReceipt({ ...receipt, receipt_no: "" }), null);
+});

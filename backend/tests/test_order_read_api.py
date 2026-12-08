@@ -445,7 +445,7 @@ def test_receipt_rows_keep_receipt_source_next_to_order_rows(browser, seeded):
     order = make_order(ORG_A_ID, [(TWL, 1)], status="CONFIRMED")
     sign_in(browser, "admin-a")
     rows = {row["id"]: row for row in movements(browser)}
-    assert rows[str(movement.id)]["source"] == {"type": "RECEIPT", "receipt_id": str(receipt.id)}
+    assert rows[str(movement.id)]["source"] == {"type": "RECEIPT", "receipt_id": str(receipt.id), "receipt_no": receipt.receipt_no}
     reserve = next(row for row in rows.values() if row["type"] == "RESERVE")
     assert reserve["source"]["type"] == "SALES_ORDER" and reserve["source"]["order_id"] == str(order.id)
     # 입고 필터는 주문 행을 섞지 않는다.

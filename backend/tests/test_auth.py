@@ -6,6 +6,8 @@ from django.conf import settings
 from django.core.management import call_command
 from django.test import Client
 
+from organizations.management.commands.seed_demo import DEMO_NAMES
+
 pytestmark = pytest.mark.django_db
 
 AUTH = "/api/v1/auth/"
@@ -182,11 +184,12 @@ def test_login_and_session_show_only_active_memberships(
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
     user_id = str(User.objects.get(username=username).id)
-    assert response.json() == {"user_id": user_id, "organizations": expected}
+    display_name = DEMO_NAMES[username]
+    assert response.json() == {"user_id": user_id, "user": {"display_name": display_name}, "organizations": expected}
     session = browser.get(f"{AUTH}session/")
     assert session.status_code == 200
     assert session.headers["Cache-Control"] == "no-store"
-    assert session.json() == {"user_id": user_id, "organizations": expected}
+    assert session.json() == {"user_id": user_id, "user": {"display_name": display_name}, "organizations": expected}
     outside = [
         org
         for answer in (response, session)
@@ -211,6 +214,7 @@ def test_revoked_membership_disappears_during_an_existing_session(browser, seede
     assert response.status_code == 200
     assert response.json() == {
         "user_id": signed_in.json()["user_id"],
+        "user": {"display_name": "정민서"},
         "organizations": [{"id": ORG_A_ID, "name": "새봄유통", "role": "SALES"}],
     }
     evidence(
@@ -292,6 +296,7 @@ def test_seed_rerun_preserves_existing_accounts_and_roles(browser, seeded, monke
     assert response.status_code == 200
     assert response.json() == {
         "user_id": str(User.objects.get(username="multi").id),
+        "user": {"display_name": "정민서"},
         "organizations": [{"id": ORG_A_ID, "name": "편집한 회사 이름", "role": "ADMIN"}],
     }
 
@@ -420,3 +425,34 @@ def test_database_rejects_unknown_role_and_deleting_rows_with_memberships(seeded
     assert Organization.objects.count() == 2
     assert Membership.objects.count() == 6
     assert not Membership.objects.filter(role="OWNER").exists()
+
+
+def test_session_display_name_is_the_full_name_or_the_username_when_the_name_is_empty(browser, seeded):
+    from organizations.models import User
+
+    login(browser, "admin-a")
+    assert browser.get(f"{AUTH}session/").json()["user"] == {"display_name": "김서연"}
+
+    # get_full_name()은 이름과 성을 공백으로 잇는다. 한쪽만 있어도 앞뒤 공백 없이 나온다.
+    User.objects.filter(username="admin-a").update(first_name="Seoyeon", last_name="Kim")
+    assert browser.get(f"{AUTH}session/").json()["user"] == {"display_name": "Seoyeon Kim"}
+    User.objects.filter(username="admin-a").update(first_name="", last_name="Kim")
+    assert browser.get(f"{AUTH}session/").json()["user"] == {"display_name": "Kim"}
+
+    # 이름이 비어 있거나 공백뿐이면 username이다. 로그인 응답도 같은 값을 쓴다.
+    User.objects.filter(username="admin-a").update(first_name="", last_name="")
+    assert browser.get(f"{AUTH}session/").json()["user"] == {"display_name": "admin-a"}
+    User.objects.filter(username="admin-a").update(first_name="  ", last_name=" ")
+    assert browser.get(f"{AUTH}session/").json()["user"] == {"display_name": "admin-a"}
+    again = Client(enforce_csrf_checks=True)
+    assert login(again, "admin-a").json()["user"] == {"display_name": "admin-a"}
+
+
+def test_seed_fills_names_only_for_accounts_without_one(seeded):
+    from organizations.models import User
+
+    User.objects.filter(username="sales-a").update(first_name="", last_name="")
+    User.objects.filter(username="admin-a").update(first_name="고친이름")
+    call_command("seed_demo", stdout=StringIO())
+    assert User.objects.get(username="sales-a").get_full_name() == DEMO_NAMES["sales-a"]
+    assert User.objects.get(username="admin-a").get_full_name() == "고친이름"

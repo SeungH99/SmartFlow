@@ -19,8 +19,10 @@ def organization_projection(user):
         .values_list("org_id", "org__name", "role")
     )
     # user_id는 User.id(bigint)를 문자열로 직렬화한다(R1).
+    # user.display_name은 이름이 있으면 get_full_name(), 비어 있으면 username이다(ActorSerializer와 같은 규칙, R8).
     return {
         "user_id": str(user.id),
+        "user": {"display_name": user.get_full_name() or user.username},
         "organizations": [{"id": org_id, "name": name, "role": role} for org_id, name, role in memberships],
     }
 

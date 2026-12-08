@@ -33,6 +33,8 @@ class StockBalance(models.Model):
 class Receipt(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     org = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    # RC-{UTC 연도}-{6자리}. 조직별, 해마다 1부터(inventory.services.next_receipt_no).
+    receipt_no = models.CharField(max_length=32)
     product = models.ForeignKey(Product, on_delete=models.PROTECT)
     quantity = models.IntegerField()
     received_by_user = models.ForeignKey(User, on_delete=models.PROTECT)
@@ -41,6 +43,7 @@ class Receipt(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(condition=models.Q(quantity__gte=1), name="receipt_quantity_positive"),
+            models.UniqueConstraint(fields=["org", "receipt_no"], name="receipt_org_receipt_no_uniq"),
             # StockMovement의 (org_id, product_id, receipt_id) 복합 FK가 참조한다.
             models.UniqueConstraint(fields=["org", "product", "id"], name="receipt_org_product_id_uniq"),
         ]

@@ -9,7 +9,9 @@ export type Organization = {
 };
 
 export type SessionResult =
-  | { status: "active"; organizations: Organization[] }
+  // userId is the server's stable user identifier (user_id). It scopes the stored write requests.
+  // displayName is user.display_name, the name the user menu shows.
+  | { status: "active"; userId: string; displayName: string; organizations: Organization[] }
   | { status: "signed-out" }
   // requestId는 서버가 오류 본문에 담아 준 값이다. 연결 실패처럼 서버가 답하지 못한 경우에는 없다.
   | { status: "unavailable"; requestId?: string };
@@ -22,6 +24,11 @@ export const roleLabels: Record<Role, string> = {
   SALES: "영업 담당",
   WAREHOUSE: "창고 담당",
 };
+
+// 입고 등록은 관리자와 창고 담당만 한다(화면정의서, SB-09-3 403 ROLE_REQUIRED).
+export function canRegisterReceipt(role: Role): boolean {
+  return role === "ADMIN" || role === "WAREHOUSE";
+}
 
 export function ordersPath(organization: Organization): string {
   const path = `/o/${encodeURIComponent(organization.id)}/orders`;
@@ -63,9 +70,13 @@ export async function readSession({ origin, cookie }: AuthOptions = {}): Promise
   });
   if (result.kind === "success") {
     const { status, data } = result;
-    if (status === 200 && isRecord(data) && Array.isArray(data.organizations) && data.organizations.every(isOrganization)) {
+    // A session without a usable user_id cannot scope stored writes, and one without user.display_name
+    // has no name for the user menu. Both count as unavailable.
+    if (status === 200 && isRecord(data) && typeof data.user_id === "string" && data.user_id !== "" &&
+        isRecord(data.user) && typeof data.user.display_name === "string" && data.user.display_name !== "" &&
+        Array.isArray(data.organizations) && data.organizations.every(isOrganization)) {
       const organizations = data.organizations.map(({ id, name, role }) => ({ id, name, role }));
-      return { status: "active", organizations };
+      return { status: "active", userId: data.user_id, displayName: data.user.display_name, organizations };
     }
   } else if (authProblem(result) === "signed-out") {
     return { status: "signed-out" };

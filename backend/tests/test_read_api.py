@@ -15,7 +15,7 @@ from catalog.models import Product
 from config.serializer_fields import UtcDateTimeField
 from inventory.models import MovementType, Receipt, StockBalance, StockMovement
 from organizations.models import Membership, User
-from order_helpers import make_order
+from order_helpers import direct_receipt_no, make_order
 
 # 이 모듈의 fixture와 보조 함수는 인증 테스트와 같은 것을 쓴다.
 from test_auth import (  # noqa: F401
@@ -57,7 +57,12 @@ def make_receipt(org_id, sku, username, quantity=5, at=T0, movement_id=None):
     product = product_of(org_id, sku)
     user = User.objects.get(username=username)
     receipt = Receipt.objects.create(
-        org_id=org_id, product=product, quantity=quantity, received_by_user=user, received_at=at
+        org_id=org_id,
+        receipt_no=direct_receipt_no(org_id, at),
+        product=product,
+        quantity=quantity,
+        received_by_user=user,
+        received_at=at,
     )
     movement = StockMovement.objects.create(
         id=movement_id or uuid.uuid4(),
@@ -309,6 +314,7 @@ def test_balances_query_count_does_not_grow_with_page_size(browser, seeded, djan
 
 def test_movement_row_fields_receipt_source_and_actor(browser, seeded):
     User.objects.filter(username="warehouse-a").update(first_name="가상", last_name="창고")
+    User.objects.filter(username="admin-a").update(first_name="", last_name="")
     receipt, movement = make_receipt(ORG_A_ID, "MUG-350-CR", "warehouse-a", quantity=12)
     make_receipt(ORG_A_ID, "RUG-120-NV", "admin-a", quantity=3, at=T0 + datetime.timedelta(hours=1))
     sign_in(browser, "sales-a")
@@ -333,7 +339,7 @@ def test_movement_row_fields_receipt_source_and_actor(browser, seeded):
     assert (row["type"], row["on_hand_delta"], row["reserved_delta"]) == ("RECEIPT", 12, 0)
     assert row["actor"] == {"user_id": str(User.objects.get(username="warehouse-a").id), "display_name": "가상 창고"}
     assert row["occurred_at"] == "2026-12-01T09:00:00Z"
-    assert row["source"] == {"type": "RECEIPT", "receipt_id": str(receipt.id)}
+    assert row["source"] == {"type": "RECEIPT", "receipt_id": str(receipt.id), "receipt_no": receipt.receipt_no}
     other = next(item for item in data["results"] if item["id"] != str(movement.id))
     assert other["actor"]["display_name"] == "admin-a"  # R8: 이름이 비면 username
 
