@@ -19,8 +19,8 @@ type AuthOptions = { origin?: string; cookie?: string };
 
 export const roleLabels: Record<Role, string> = {
   ADMIN: "관리자",
-  SALES: "영업",
-  WAREHOUSE: "창고",
+  SALES: "영업 담당",
+  WAREHOUSE: "창고 담당",
 };
 
 export function ordersPath(organization: Organization): string {

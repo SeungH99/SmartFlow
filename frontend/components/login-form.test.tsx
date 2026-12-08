@@ -112,10 +112,15 @@ test("인증에 실패하면 시안의 알림(제목과 본문)과 비밀번호 
   expect(alert.compareDocumentPosition(document.querySelector("form")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   const help = screen.getByText("보안을 위해 비밀번호를 지웠습니다.");
   expect(help.className).toContain("text-subtle");
-  expect(password().getAttribute("aria-describedby")).toBe("login-error password-help");
+  expect(password().getAttribute("aria-describedby")).toBe("password-help");
   expect(help.id).toBe("password-help");
-  // 인증 실패에서는 지금처럼 비워 둔 비밀번호에 포커스를 돌려준다(시안은 알림이라고 적는다, 보고서 열린 질문).
-  expect(document.activeElement).toBe(password());
+  // 인증 실패에서는 알림이 포커스를 받는다(DESIGN InlineAlert, 시안 7번). 비밀번호는 지워지고 입력 테두리는 중립이다.
+  expect(alert.getAttribute("tabindex")).toBe("-1");
+  expect(document.activeElement).toBe(alert);
+  expect(password().value).toBe("");
+  expect(account().hasAttribute("aria-invalid")).toBe(false);
+  expect(password().hasAttribute("aria-invalid")).toBe(false);
+  expect(account().getAttribute("aria-describedby")).toBeNull();
 });
 
 test("연결 실패에는 본문과 도움말이 없다", async () => {
@@ -213,4 +218,31 @@ test("탭은 계정, 비밀번호, 보기 토글, 로그인 순서로 간다", a
   expect(document.activeElement).toBe(toggle());
   await user.tab();
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "로그인" }));
+});
+
+test("빈 필드 검증은 그 입력을 오류로 표시하고 포커스를 준다", async () => {
+  const user = userEvent.setup();
+  render(<LoginForm />);
+
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  expect(account().getAttribute("aria-invalid")).toBe("true");
+  expect(account().getAttribute("aria-describedby")).toBe("login-error");
+  expect(document.activeElement).toBe(account());
+  expect(auth.login).not.toHaveBeenCalled();
+
+  await user.type(account(), "admin");
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  expect(password().getAttribute("aria-invalid")).toBe("true");
+  expect(account().hasAttribute("aria-invalid")).toBe(false);
+  expect(document.activeElement).toBe(password());
+});
+
+test("연결 실패도 알림이 포커스를 받는다", async () => {
+  const user = userEvent.setup();
+  auth.login.mockResolvedValue("network");
+  render(<LoginForm />);
+  await fill(user);
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+
+  expect(document.activeElement).toBe(await screen.findByRole("alert"));
 });

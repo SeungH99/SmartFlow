@@ -44,7 +44,8 @@ export function LoginForm() {
 
   useEffect(() => {
     if (error === "username") username.current?.focus();
-    else if (error === "password" || error === "credentials") password.current?.focus();
+    else if (error === "password") password.current?.focus();
+    // 인증 실패를 포함해 제출이 실패하면 알림이 포커스를 받는다(DESIGN InlineAlert, 시안 ERP-S01 7번).
     else if (error) feedback.current?.focus();
   }, [error]);
 
@@ -108,8 +109,9 @@ export function LoginForm() {
     void finishSession();
   }
 
-  const usernameInvalid = error === "username" || error === "credentials";
-  const passwordInvalid = error === "password" || error === "credentials";
+  // 필드 검증(빈 값)만 입력을 오류로 표시한다. 인증 실패는 알림이 전하고 입력 테두리는 중립이다(시안 7번).
+  const usernameInvalid = error === "username";
+  const passwordInvalid = error === "password";
   // 인증에 실패해 비밀번호를 지웠을 때만 도움말을 보인다(시안 8번).
   const wiped = error === "credentials";
 

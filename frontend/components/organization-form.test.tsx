@@ -29,11 +29,11 @@ test("조직마다 이름과 역할이 있는 행 버튼이고 라디오와 [조
   expect(screen.queryAllByRole("radio")).toEqual([]);
   expect(screen.queryByRole("button", { name: "조직 열기" })).toBeNull();
   expect(rows().map((row) => row.textContent)).toEqual([
-    "한빛리빙(가상) 창고",
+    "한빛리빙(가상) 창고 담당",
     "누리생활상사(가상) 관리자",
-    "다온주방(가상) 영업",
+    "다온주방(가상) 영업 담당",
   ]);
-  expect(screen.getByRole("button", { name: "한빛리빙(가상) 창고" })).toBe(rows()[0]);
+  expect(screen.getByRole("button", { name: "한빛리빙(가상) 창고 담당" })).toBe(rows()[0]);
   expect(screen.getByText("작업할 조직을 고르세요.").className).toContain("text-muted");
 });
 
