@@ -23,5 +23,5 @@ test("깜빡임은 motion-safe에서만 켠다", () => {
   const names = container.firstElementChild!.className.split(/\s+/);
   // 맥박은 motion-safe 변형으로만 붙는다.
   expect(names.filter((name) => name.includes("pulse"))).toEqual(["motion-safe:animate-pulse"]);
-  expect(names).toEqual(expect.arrayContaining(["bg-surface-3", "rounded-xs"]));
+  expect(names).toEqual(expect.arrayContaining(["bg-surface-3", "rounded-xs", "h-3"]));
 });

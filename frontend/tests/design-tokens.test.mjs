@@ -298,6 +298,15 @@ test("focus-ring은 불투명한 2px outline이다", () => {
   assert.equal(semantic["--focus-ring"], "var(--sky-500)");
 });
 
+test("border-invalid는 오류 입력 테두리를 danger-text로 칠한다", () => {
+  // 사용자 결정(D76): 오류 입력의 테두리는 danger-text다. border-danger-text는 역할 검사가 막으므로 이름을 따로 둔다.
+  const [invalid] = atRules(globals, "utility").filter(({ name }) => name === "border-invalid");
+  assert.ok(invalid, "border-invalid 유틸리티가 없다");
+  assert.equal(squash(invalid.body), "border-color: var(--danger-text);");
+  assert.equal(semantic["--danger-text"], "var(--red-400)");
+  assert.match(ruleOf("aria-invalid:border-invalid"), /border-color: var\(--danger-text\)/);
+});
+
 test("press-motion은 정밀 포인터와 no-preference에서만 shift-btn과 scale-btn-press로 움직인다", () => {
   const [pressMotion] = atRules(globals, "utility").filter(({ name }) => name === "press-motion");
   assert.ok(pressMotion, "press-motion 유틸리티가 없다");
@@ -578,7 +587,7 @@ test("허용한 토큰 클래스는 실제로 CSS를 만든다", () => {
     "text-on-accent", "text-success-text", "bg-success-bg", "border-success-border", "border-b-hairline", "divide-hairline",
     "bg-surface-4", "bg-inverse", "text-on-inverse", "rounded-btn", "max-w-form", "duration-hover", "press-motion",
     "text-mono-title", "rounded-xs", "rounded-md", "rounded-t-lg", "shadow-popover", "shadow-overlay", "z-dialog", "z-sticky",
-    "focus-visible:focus-ring", "motion-dialog", "motion-scrim", "motion-drawer-left", "motion-drawer-right",
+    "focus-visible:focus-ring", "border-invalid", "motion-dialog", "motion-scrim", "motion-drawer-left", "motion-drawer-right",
     "motion-sheet", "motion-popover", "duration-press", "duration-control", "duration-overlay", "ease-enter", "ease-move",
     "transition-colors", "motion-safe:animate-spin", "motion-safe:animate-pulse", "placeholder:text-subtle", "bg-scrim",
     "font-sans", "font-mono", "font-medium", "num", "p-4",

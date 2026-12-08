@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 import { AvailableGlyph, ConfirmedGlyph, DraftGlyph, OutOfStockGlyph, ShippedGlyph } from "@/components/status-glyphs";
 
-const neutral = "border-control bg-surface-2 text-muted";
+const neutral = "border-panel bg-surface-2 text-muted";
 const info = "border-info-border bg-info-bg text-info-text";
 const success = "border-success-border bg-success-bg text-success-text";
 const warning = "border-warning-border bg-warning-bg text-warning-text";
@@ -22,7 +22,7 @@ function isStatus(value: string): value is Status {
   return Object.hasOwn(statuses, value);
 }
 
-// 높이 22px, radius-xs, 12px/500, 글리프 12px. 영어 API 값은 배지에 넣지 않는다.
+// 높이 24px, radius-xs(6px 둥근 사각형, 알약은 누를 수 있는 것에만 쓴다), label 13/18/500, 글리프 12px. 영어 API 값은 배지에 넣지 않는다.
 function StatusBadge({ status, className }: { status: Status; className?: string }) {
   // 서버가 모르는 값을 보내도 임의의 배지를 그리지 않는다.
   if (!isStatus(status)) return null;
@@ -32,7 +32,7 @@ function StatusBadge({ status, className }: { status: Status; className?: string
       data-slot="status-badge"
       data-status={status}
       className={cn(
-        "inline-flex h-5.5 items-center gap-1 rounded-xs border pr-2 pl-2 align-middle text-caption font-medium whitespace-nowrap",
+        "inline-flex h-6 items-center gap-1 rounded-xs border px-2 align-middle text-label whitespace-nowrap",
         tone,
         className,
       )}

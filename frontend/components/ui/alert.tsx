@@ -34,13 +34,16 @@ function InlineAlert({ tone, title, meta, actions, className, children, ...props
       role={urgent ? "alert" : "status"}
       tabIndex={urgent ? -1 : undefined}
       className={cn(
-        "grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 rounded-md border px-4 py-3 text-body text-default",
+        "grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 rounded-md border px-4 py-3 text-body text-default",
         box,
         className,
       )}
       {...props}
     >
-      <Icon icon={icon} className={cn("mt-1", ink)} />
+      {/* 아이콘은 첫 줄(22px)의 가운데에 놓는다. 시안의 margin-top 3px과 같다. */}
+      <span className="flex h-5.5 items-center">
+        <Icon icon={icon} className={ink} />
+      </span>
       <div className="grid min-w-0 gap-1">
         {title && <p className={cn("text-body-strong", ink)}>{title}</p>}
         {children && <div>{children}</div>}

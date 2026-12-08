@@ -4,34 +4,52 @@ import { Slot } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { Spinner } from "./spinner";
 
-// DESIGN Button: 높이 36px(터치 44px), 좌우 14px, button 14/20/500, radius-md.
-// 테두리는 네 변형 모두 1px이다. 색만 바뀌므로 상태가 바뀌어도 크기가 흔들리지 않는다.
+// DESIGN Button: 알약(rounded-btn), 높이 36px(터치 44px), 좌우 16px, button 14/20/500, 아이콘 16px, 간격 8px.
+// 테두리는 1px 투명이다. 변형마다 색을 칠하지 않으므로 면의 밝기만 바뀌고 크기는 흔들리지 않는다.
+// 움직임(press-motion)은 정밀 포인터에서만, 비활성과 제출 중과 글자 있는 ghost에는 없다(DESIGN Button).
+// press-motion은 색과 transform의 transition-property를 함께 정한다. transition-colors와 함께 쓰면 CSS에서 뒤에 오는
+// transition-colors가 이겨 transform이 전환되지 않으므로, 움직이는 버튼에는 transition-colors를 붙이지 않는다.
 const buttonVariants = cva(
   [
-    "inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-md border px-4",
-    "cursor-pointer text-button whitespace-nowrap no-underline transition-colors focus-visible:focus-ring",
+    "inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-btn border border-transparent px-4",
+    "cursor-pointer text-button whitespace-nowrap no-underline focus-visible:focus-ring",
     "pointer-coarse:min-h-11 max-md:min-h-11",
-    "disabled:cursor-not-allowed disabled:border-hairline disabled:bg-surface-1 disabled:text-disabled",
+    "disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-disabled",
     "aria-busy:cursor-progress",
   ],
   {
     variants: {
       variant: {
         primary:
-          "border-transparent bg-accent text-on-accent hover:bg-accent-hover hover:text-on-accent active:bg-accent-active aria-busy:bg-accent-active",
+          "press-motion bg-accent text-on-accent hover:bg-accent-hover hover:text-on-accent active:bg-accent-active aria-busy:bg-accent-active aria-busy:text-on-accent",
+        // tonal 버튼이다. 테두리 없이 면의 밝기로 보인다(V4, Decisions 77).
         secondary:
-          "border-control bg-surface-2 text-default hover:border-control-hover hover:bg-surface-3 hover:text-default active:bg-surface-1 aria-busy:border-control aria-busy:bg-surface-2 aria-busy:text-muted",
+          "press-motion bg-surface-3 text-strong hover:bg-surface-4 hover:text-strong active:bg-surface-2 aria-busy:bg-surface-3 aria-busy:text-muted",
+        // 라벨이 있으면 밑줄 있는 글자 버튼(면 없음, 움직임 없음), 아이콘만 있으면 compoundVariants가 둥근 조용한 버튼으로 바꾼다.
+        // 밑줄 색은 border 역할(border-control)을 decoration-*에 쓸 수 없어 text 역할의 decoration-subtle이다.
         ghost:
-          "border-transparent bg-transparent text-default hover:bg-surface-2 hover:text-default active:bg-surface-3 aria-busy:border-control aria-busy:bg-surface-2 aria-busy:text-muted",
+          "bg-transparent px-2 text-default underline decoration-1 decoration-subtle underline-offset-4 hover:text-strong hover:decoration-current disabled:bg-transparent disabled:decoration-transparent aria-busy:bg-surface-3 aria-busy:text-muted",
         danger:
-          "border-transparent bg-danger-solid text-on-accent hover:bg-danger-solid-hover hover:text-on-accent active:bg-danger-solid-active aria-busy:bg-danger-solid-active",
+          "press-motion bg-danger-solid text-on-accent hover:bg-danger-solid-hover hover:text-on-accent active:bg-danger-solid-active aria-busy:bg-danger-solid-active aria-busy:text-on-accent",
       },
       size: {
         default: "",
+        // 작은 버튼: 좌우 12px(ghost는 8px 그대로). 높이는 같다.
+        sm: "px-3",
         // 아이콘만 있는 버튼. aria-label을 꼭 붙인다.
         icon: "w-9 px-0 pointer-coarse:w-11 max-md:w-11",
       },
     },
+    compoundVariants: [
+      { variant: "ghost", size: "sm", class: "px-2" },
+      // 움직이지 않는 글자 버튼은 색만 전환한다.
+      { variant: "ghost", size: ["default", "sm"], class: "transition-colors" },
+      {
+        variant: "ghost",
+        size: "icon",
+        class: "press-motion no-underline hover:bg-surface-2 active:bg-surface-3 px-0",
+      },
+    ],
     defaultVariants: { variant: "secondary", size: "default" },
   },
 );

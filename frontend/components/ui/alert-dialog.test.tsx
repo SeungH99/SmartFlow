@@ -59,7 +59,7 @@ test("입력 버리기는 danger 버튼이고 누르면 동작을 실행한 뒤 
   await user.click(trigger());
   const action = screen.getByRole("button", { name: "입력 버리고 전환" });
   expect(action.className.split(/\s+/)).toContain("bg-danger-solid");
-  expect(screen.getByRole("button", { name: "계속 편집" }).className.split(/\s+/)).toContain("bg-surface-2");
+  expect(screen.getByRole("button", { name: "계속 편집" }).className.split(/\s+/)).toContain("bg-surface-3");
   await user.click(action);
   expect(onDiscard).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alertdialog")).toBeNull();
