@@ -1,7 +1,11 @@
+import logging
+
 from django.db import OperationalError
 from rest_framework import exceptions
 
 from config.problems import problem_response
+
+logger = logging.getLogger("smartflow.storage")
 
 
 class CsrfFailed(exceptions.PermissionDenied):
@@ -19,6 +23,13 @@ class InvalidInput(exceptions.APIException):
         self.errors = errors
 
 
+class StorageIntegrityError(Exception):
+    """유효한 요청인데 저장된 데이터가 거래 계약과 맞지 않을 때(예: 잔고 행 누락).
+
+    메시지는 운영 로그 전용이다. 응답에는 일반 문구와 요청 ID만 나간다.
+    """
+
+
 def handle_exception(exc, context):
     from rest_framework.views import exception_handler
 
@@ -29,7 +40,16 @@ def handle_exception(exc, context):
         return problem_response(request, "CSRF_FAILED")
     if isinstance(exc, (exceptions.NotAuthenticated, exceptions.AuthenticationFailed)):
         return problem_response(request, "AUTH_REQUIRED")
+    if isinstance(exc, StorageIntegrityError):
+        logger.error("거래 계약 위반 request_id=%s detail=%s", request.request_id, exc)
+        return problem_response(request, "STORAGE_INTEGRITY_ERROR")
     if isinstance(exc, OperationalError):
+        # 잠금 시간 초과(55P03)를 포함한다. 원본 예외 문구는 남기지 않고 SQLSTATE만 남긴다.
+        logger.error(
+            "저장소 오류로 요청을 되돌렸습니다 request_id=%s sqlstate=%s",
+            request.request_id,
+            getattr(exc.__cause__, "sqlstate", None),
+        )
         return problem_response(request, "STORAGE_BUSY")
 
     response = exception_handler(exc, context)

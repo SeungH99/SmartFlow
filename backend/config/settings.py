@@ -105,8 +105,13 @@ LOGGING = {
     "loggers": {
         "django": {"handlers": ["stderr"], "level": "INFO"},
         "django.server": {"handlers": ["django.server"], "level": "INFO", "propagate": False},
+        # 저장소 오류(잠금 시간 초과, 거래 계약 위반)의 요청 ID 로그.
+        "smartflow": {"handlers": ["stderr"], "level": "INFO"},
     },
 }
+
+# R4: 업무 쓰기 트랜잭션의 잠금 대기 제한(PostgreSQL lock_timeout 값). 넘으면 전체를 롤백하고 503 STORAGE_BUSY다.
+WRITE_LOCK_TIMEOUT = "3s"
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["organizations.authentication.SessionAuthentication"],

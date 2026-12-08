@@ -44,3 +44,22 @@ class StockMovementSerializer(serializers.Serializer):
             return {"type": "RECEIPT", "receipt_id": str(movement.receipt_id)}
         # 주문 출처(order_line_id)의 모양은 T3가 정한다. 그 전에는 이런 행이 생기지 않는다.
         return None
+
+
+class ReceiptSerializer(serializers.Serializer):
+    """POST receipts/의 201 본문. 입력은 inventory.services.ReceiveResult다."""
+
+    id = serializers.UUIDField(source="receipt.id", read_only=True)
+    product = ProductSerializer(read_only=True)
+    quantity = serializers.IntegerField(source="receipt.quantity", read_only=True)
+    balance = serializers.SerializerMethodField()
+    movement_id = serializers.UUIDField(source="movement.id", read_only=True)
+    created_at = UtcDateTimeField(source="receipt.received_at", read_only=True)
+
+    def get_balance(self, result):
+        balance = result.balance
+        return {
+            "on_hand": balance.on_hand,
+            "reserved": balance.reserved,
+            "available": balance.on_hand - balance.reserved,
+        }
