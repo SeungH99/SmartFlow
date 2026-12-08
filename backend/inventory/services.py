@@ -6,6 +6,8 @@ receive, reserve_order_lines, ship_order_lines는 호출한 쪽이 연 트랜잭
 import datetime
 from dataclasses import dataclass
 
+from django.db.models import IntegerField, Max
+from django.db.models.functions import Cast, Substr
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 
@@ -13,6 +15,11 @@ from catalog.models import Product
 from config.api_exceptions import InvalidInput, StorageIntegrityError
 from idempotency.service import DeterministicConflict
 from inventory.models import STOCK_LIMIT, MovementType, Receipt, StockBalance, StockMovement
+from organizations.models import Organization
+
+RECEIPT_NO_PREFIX = "RC"
+RECEIPT_NO_DIGITS = 6
+MAX_RECEIPT_SEQUENCE = 999999
 
 
 @dataclass
@@ -23,10 +30,32 @@ class ReceiveResult:
     movement: StockMovement
 
 
+def next_receipt_no(organization_id, now):
+    """조직별, UTC 연도별 순번으로 RC-{YYYY}-{6자리}를 만든다(주문 번호 sales.services.next_order_no와 같은 규칙).
+
+    호출하기 전에 Organization 행을 FOR NO KEY UPDATE로 잠가야 한다(같은 조직의 동시 입고를 직렬화한다).
+    최댓값은 문자열 정렬이 아니라 숫자로 바꿔 SQL에서 구한다. 형식이 맞지 않는 번호는 대상이 아니다.
+    """
+    year = now.astimezone(datetime.timezone.utc).year
+    prefix = f"{RECEIPT_NO_PREFIX}-{year:04d}-"
+    highest = (
+        Receipt.objects.filter(
+            org_id=organization_id, receipt_no__regex=rf"^{prefix}[0-9]{{{RECEIPT_NO_DIGITS}}}$"
+        )
+        .annotate(sequence=Cast(Substr("receipt_no", len(prefix) + 1), IntegerField()))
+        .aggregate(highest=Max("sequence"))["highest"]
+    )
+    sequence = (highest or 0) + 1
+    if sequence > MAX_RECEIPT_SEQUENCE:
+        raise StorageIntegrityError(f"receipt_no_sequence_exhausted org={organization_id} year={year}")
+    return f"{prefix}{sequence:0{RECEIPT_NO_DIGITS}d}"
+
+
 def receive(organization_id, membership, product_id, quantity):
     """입고 한 건: Receipt 1행, RECEIPT 원장 1행, 잔고 on_hand 증가를 한 트랜잭션에 쓴다.
 
     - 현재 조직에 없는 상품은 404(다른 조직의 상품도 같다).
+    - Organization 행을 FOR NO KEY UPDATE로 잠그고 입고 번호(RC-{YYYY}-{6자리})를 만든다. 잠금 순서는 조직 행, 잔고 행이다.
     - 잔고 행을 FOR UPDATE로 잠근다. 행이 없으면 거래 계약 위반이므로 500 STORAGE_INTEGRITY_ERROR다.
     - 결과 on_hand가 저장 상한을 넘으면 400 INVALID_INPUT(/quantity)이고 아무것도 바꾸지 않는다.
     """
@@ -37,6 +66,7 @@ def receive(organization_id, membership, product_id, quantity):
     if product is None:
         raise NotFound()
 
+    Organization.objects.select_for_update(no_key=True).get(id=organization_id)
     balance_rows = StockBalance.objects.filter(org_id=organization_id, product_id=product.id)
     balance = balance_rows.select_for_update().first()
     if balance is None:
@@ -52,6 +82,7 @@ def receive(organization_id, membership, product_id, quantity):
     now = timezone.now()
     receipt = Receipt.objects.create(
         org_id=organization_id,
+        receipt_no=next_receipt_no(organization_id, now),
         product=product,
         quantity=quantity,
         received_by_user_id=membership.user_id,

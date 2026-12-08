@@ -19,7 +19,7 @@ from catalog.models import Product
 from idempotency.models import IdempotencyRecord
 from inventory import services as inventory_services
 from inventory.models import MovementType, Receipt, StockBalance, StockMovement
-from order_helpers import make_order
+from order_helpers import direct_receipt_no, make_order
 from organizations.models import Membership, Role
 from sales.models import OrderLine, SalesOrder
 
@@ -78,7 +78,13 @@ def receive_direct(sku, quantity, org_id=ORG_A_ID):
     """입고를 원장과 함께 ORM으로 만든다(입고 API를 거치지 않는다). 잔고와 원장이 맞게 유지된다."""
     product = Product.objects.get(org_id=org_id, sku=sku)
     user = Membership.objects.filter(org_id=org_id, is_active=True).first().user
-    receipt = Receipt.objects.create(org_id=org_id, product=product, quantity=quantity, received_by_user=user)
+    receipt = Receipt.objects.create(
+        org_id=org_id,
+        receipt_no=direct_receipt_no(org_id),
+        product=product,
+        quantity=quantity,
+        received_by_user=user,
+    )
     StockMovement.objects.create(
         org_id=org_id,
         product=product,

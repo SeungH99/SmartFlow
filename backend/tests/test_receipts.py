@@ -5,19 +5,22 @@ transaction=True와 별도 DB 연결(스레드, psycopg)을 쓴다.
 """
 
 import copy
+import datetime
 import json
 import re
 import threading
 import uuid
+from types import SimpleNamespace
 
 import psycopg
 import pytest
-from django.db import connection, connections
+from django.db import IntegrityError, connection, connections, transaction
 from django.test import Client, RequestFactory
 
 from catalog.models import Product
 from idempotency.models import IdempotencyRecord
 from idempotency.service import DeterministicConflict, canonical_request_hash, run_idempotent
+from inventory import services
 from inventory.models import STOCK_LIMIT, MovementType, Receipt, StockBalance, StockMovement
 from organizations.models import Membership, Role, User
 
@@ -95,7 +98,7 @@ def test_receipt_increases_on_hand_keeps_reserved_and_writes_one_ledger_row(ware
     assert response.headers["Content-Type"] == "application/json"
     assert response.headers["Cache-Control"] == "no-store"
     body = response.json()
-    assert set(body) == {"id", "product", "quantity", "balance", "movement_id", "created_at"}
+    assert set(body) == {"id", "receipt_no", "product", "quantity", "balance", "movement_id", "created_at"}
     assert body["product"] == {"id": product_id, "sku": SKU, "name": "극세사 수건 40×80 그레이"}
     assert body["quantity"] == 5
     assert body["balance"] == {"on_hand": 12, "reserved": 3, "available": 9}
@@ -119,7 +122,7 @@ def test_receipt_increases_on_hand_keeps_reserved_and_writes_one_ledger_row(ware
     row = listed["results"][0]
     assert row["id"] == body["movement_id"] and row["type"] == "RECEIPT"
     assert row["on_hand_delta"] == 5 and row["actor"]["user_id"] == str(user.id)
-    assert row["source"] == {"type": "RECEIPT", "receipt_id": body["id"]}
+    assert row["source"] == {"type": "RECEIPT", "receipt_id": body["id"], "receipt_no": body["receipt_no"]}
     evidence(
         "A1",
         "입고 한 건이 실재고 +q, 예약 유지, 입고 1행, RECEIPT 원장 1행을 만든다",
@@ -656,7 +659,13 @@ def test_deterministic_conflict_rolls_back_the_work_and_stores_a_replayable_409(
 
     def conflicting_work():
         calls.append("first")
-        Receipt.objects.create(org_id=ORG_A_ID, product=product, quantity=1, received_by_user_id=membership.user_id)
+        Receipt.objects.create(
+            org_id=ORG_A_ID,
+            receipt_no="RC-2026-000001",
+            product=product,
+            quantity=1,
+            received_by_user_id=membership.user_id,
+        )
         raise DeterministicConflict("INSUFFICIENT_STOCK", {"shortages": shortages})
 
     def run(work):
@@ -703,3 +712,223 @@ def test_unexpected_error_inside_work_leaves_no_key_row(service_request):
             work=broken,
         )
     assert IdempotencyRecord.objects.count() == 0
+
+
+# ---------- 입고 번호 RC-{YYYY}-{6자리} ----------
+
+RECEIPT_NO = re.compile(r"^RC-\d{4}-\d{6}$")
+
+
+def utc(*args):
+    return datetime.datetime(*args, tzinfo=datetime.timezone.utc)
+
+
+def freeze(monkeypatch, moment):
+    """서비스가 쓰는 시계를 고정한다(전역 timezone.now는 건드리지 않는다)."""
+    monkeypatch.setattr(services, "timezone", SimpleNamespace(now=lambda: moment))
+
+
+def receive(browser, token, quantity=1, sku=SKU, org_id=ORG_A_ID, key=None):
+    url = URL_A if org_id == ORG_A_ID else URL_B
+    return post(browser, token, url, {"product_id": product_id_of(org_id, sku), "quantity": quantity}, key or new_key())
+
+
+def test_receipt_number_has_the_format_and_counts_up_from_one_in_the_response_row_and_ledger(warehouse, evidence):
+    browser, token = warehouse
+    first = receive(browser, token)
+    second = receive(browser, token, sku="MUG-350-CR")
+    assert first.status_code == second.status_code == 201
+    year = datetime.datetime.now(datetime.timezone.utc).year
+    assert first.json()["receipt_no"] == f"RC-{year}-000001"
+    assert second.json()["receipt_no"] == f"RC-{year}-000002"
+    assert RECEIPT_NO.match(first.json()["receipt_no"])
+    assert [r.receipt_no for r in Receipt.objects.order_by("received_at")] == [
+        first.json()["receipt_no"],
+        second.json()["receipt_no"],
+    ]
+
+    row = browser.get(f"/api/v1/organizations/{ORG_A_ID}/stock-movements/?receipt_id={first.json()['id']}").json()
+    assert row["results"][0]["source"] == {
+        "type": "RECEIPT",
+        "receipt_id": first.json()["id"],
+        "receipt_no": first.json()["receipt_no"],
+    }
+    evidence(
+        "A1",
+        "입고 번호는 RC-연도-6자리이고 응답과 원장 출처에 같은 값이 나온다",
+        "RC-연도-000001, RC-연도-000002, 원장 출처 일치",
+        f"RC-연도-{first.json()['receipt_no'][-6:]}, RC-연도-{second.json()['receipt_no'][-6:]}, "
+        f"원장 출처 {'일치' if row['results'][0]['source']['receipt_no'] == first.json()['receipt_no'] else '불일치'}",
+    )
+
+
+def test_receipt_numbers_are_counted_per_organization(warehouse):
+    browser, token = warehouse
+    assert receive(browser, token).json()["receipt_no"].endswith("-000001")
+    assert receive(browser, token, sku="MUG-350-CR").json()["receipt_no"].endswith("-000002")
+
+    # 조직 b의 번호는 1부터 따로 센다. multi는 b의 창고 담당이다.
+    other = Client(enforce_csrf_checks=True)
+    other_token = sign_in(other, "multi")
+    assert receive(other, other_token, org_id=ORG_B_ID).json()["receipt_no"].endswith("-000001")
+    assert receive(browser, token, sku="PLW-5070-BG").json()["receipt_no"].endswith("-000003")
+
+
+def test_receipt_number_year_is_the_utc_year_at_receipt_and_restarts_each_year(warehouse, monkeypatch):
+    browser, token = warehouse
+    freeze(monkeypatch, utc(2026, 12, 31, 23, 59, 59))
+    assert receive(browser, token).json()["receipt_no"] == "RC-2026-000001"
+    freeze(monkeypatch, utc(2027, 1, 1, 0, 0, 0))
+    assert receive(browser, token).json()["receipt_no"] == "RC-2027-000001"
+    # 한국 시간 2027-01-01 08:00은 UTC로는 아직 2026년이다.
+    kst = datetime.timezone(datetime.timedelta(hours=9))
+    freeze(monkeypatch, datetime.datetime(2027, 1, 1, 8, 0, 0, tzinfo=kst))
+    assert receive(browser, token).json()["receipt_no"] == "RC-2026-000002"
+    freeze(monkeypatch, utc(2027, 3, 1))
+    assert receive(browser, token).json()["receipt_no"] == "RC-2027-000002"
+
+
+def test_sequence_is_the_numeric_maximum_plus_one_and_ignores_other_formats_years_and_organizations(
+    warehouse, monkeypatch
+):
+    browser, token = warehouse
+    freeze(monkeypatch, utc(2026, 6, 1))
+
+    def direct(org_id, receipt_no, sku=SKU):
+        user = Membership.objects.filter(org_id=org_id, is_active=True).first().user
+        Receipt.objects.create(
+            org_id=org_id,
+            receipt_no=receipt_no,
+            product=Product.objects.get(org_id=org_id, sku=sku),
+            quantity=1,
+            received_by_user=user,
+        )
+
+    direct(ORG_A_ID, "RC-2026-000100")
+    direct(ORG_A_ID, "RC-2026-ABCDEF")
+    direct(ORG_A_ID, "RC-2026-0000999")
+    direct(ORG_A_ID, "RC-2025-000500")
+    direct(ORG_A_ID, "SO-2026-000700")
+    direct(ORG_B_ID, "RC-2026-000900", sku="CUP-200-WH")
+    assert receive(browser, token).json()["receipt_no"] == "RC-2026-000101"
+
+
+def test_sequence_above_999999_is_a_storage_integrity_error_and_changes_nothing(warehouse, monkeypatch):
+    browser, token = warehouse
+    freeze(monkeypatch, utc(2026, 6, 1))
+    Receipt.objects.create(
+        org_id=ORG_A_ID,
+        receipt_no="RC-2026-999999",
+        product=Product.objects.get(org_id=ORG_A_ID, sku=SKU),
+        quantity=1,
+        received_by_user=User.objects.get(username="warehouse-a"),
+    )
+    before = counts()
+    key = new_key()
+    assert_problem(receive(browser, token, key=key), 500, "STORAGE_INTEGRITY_ERROR")
+    assert counts() == before
+    assert balance_of(ORG_A_ID).on_hand == 0
+
+    # 다른 연도는 영향이 없다.
+    freeze(monkeypatch, utc(2027, 1, 1))
+    assert receive(browser, token, key=key).json()["receipt_no"] == "RC-2027-000001"
+
+
+def test_replay_returns_the_same_receipt_number_and_consumes_no_number(warehouse):
+    browser, token = warehouse
+    key = new_key()
+    first = receive(browser, token, quantity=3, key=key)
+    replay = receive(browser, token, quantity=3, key=key)
+    assert first.status_code == replay.status_code == 201
+    assert replay.json() == first.json() and "receipt_no" in replay.json()
+    assert receive(browser, token, quantity=1, sku="MUG-350-CR").json()["receipt_no"].endswith("-000002")
+    assert Receipt.objects.count() == 2
+
+
+def test_failed_receipt_does_not_use_a_number(warehouse):
+    browser, token = warehouse
+    StockBalance.objects.filter(org_id=ORG_A_ID, product__sku=SKU).update(on_hand=STOCK_LIMIT)
+    assert_problem(receive(browser, token), 400, "INVALID_INPUT")
+    assert receive(browser, token, sku="MUG-350-CR").json()["receipt_no"].endswith("-000001")
+
+
+def test_receipt_number_is_unique_per_organization_in_the_database(warehouse):
+    browser, token = warehouse
+    assert receive(browser, token).status_code == 201
+    existing = Receipt.objects.get()
+    other_org_user = Membership.objects.filter(org_id=ORG_B_ID).first().user
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Receipt.objects.create(
+            org_id=ORG_A_ID,
+            receipt_no=existing.receipt_no,
+            product=existing.product,
+            quantity=1,
+            received_by_user=existing.received_by_user,
+        )
+    # 같은 번호라도 다른 조직이면 만들 수 있다.
+    Receipt.objects.create(
+        org_id=ORG_B_ID,
+        receipt_no=existing.receipt_no,
+        product=Product.objects.get(org_id=ORG_B_ID, sku="CUP-200-WH"),
+        quantity=1,
+        received_by_user=other_org_user,
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_receipts_of_different_products_get_different_numbers(browser, seeded, evidence):
+    token = sign_in(browser, "warehouse-a")
+    clients = [thread_client(browser) for _ in range(2)]
+    responses = run_in_threads(
+        [lambda c=c, sku=sku: receive(c, token, sku=sku) for c, sku in zip(clients, (SKU, "MUG-350-CR"))]
+    )
+    assert [r.status_code for r in responses] == [201, 201]
+    numbers = sorted(r.json()["receipt_no"][-6:] for r in responses)
+    assert numbers == ["000001", "000002"]
+    assert Receipt.objects.values("org_id", "receipt_no").distinct().count() == 2
+    evidence(
+        "A2",
+        "동시 입고 2건의 입고 번호는 겹치지 않는다",
+        "000001, 000002",
+        ", ".join(numbers),
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_receipts_of_one_product_get_different_numbers(browser, seeded):
+    token = sign_in(browser, "warehouse-a")
+    clients = [thread_client(browser) for _ in range(2)]
+    responses = run_in_threads([lambda c=c: receive(c, token) for c in clients])
+    assert [r.status_code for r in responses] == [201, 201]
+    assert sorted(r.json()["receipt_no"][-6:] for r in responses) == ["000001", "000002"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_organization_row_held_for_no_key_update_makes_receipt_503_and_leaves_no_rows(warehouse, settings):
+    browser, token = warehouse
+    settings.WRITE_LOCK_TIMEOUT = "300ms"
+    key = new_key()
+    holder = other_connection()
+    holder.execute("SELECT 1 FROM organizations_organization WHERE id = %s FOR NO KEY UPDATE", [ORG_A_ID])
+    try:
+        response = receive(browser, token, key=key)
+    finally:
+        holder.rollback()
+        holder.close()
+    assert_problem(response, 503, "STORAGE_BUSY")
+    assert counts() == (0, 0, 0)
+    assert receive(browser, token, key=key).status_code == 201
+
+
+@pytest.mark.django_db(transaction=True)
+def test_other_connection_holding_key_share_on_the_organization_does_not_block_receipt(warehouse):
+    browser, token = warehouse
+    # 다른 연결의 INSERT가 FK 검사로 조직 행에 잡는 잠금(FOR KEY SHARE)을 흉내 낸다.
+    holder = other_connection()
+    holder.execute("SELECT 1 FROM organizations_organization WHERE id = %s FOR KEY SHARE", [ORG_A_ID])
+    try:
+        response = receive(browser, token)
+    finally:
+        holder.rollback()
+        holder.close()
+    assert response.status_code == 201

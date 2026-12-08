@@ -447,5 +447,6 @@ def test_user_id_is_present_even_without_organizations(browser, seeded):
     response = login(browser, "no-org")
     assert response.json() == {
         "user_id": str(User.objects.get(username="no-org").id),
+        "user": {"display_name": "오유진"},
         "organizations": [],
     }

@@ -41,7 +41,12 @@ class StockMovementSerializer(serializers.Serializer):
 
     def get_source(self, movement):
         if movement.type == MovementType.RECEIPT:
-            return {"type": "RECEIPT", "receipt_id": str(movement.receipt_id)}
+            # 뷰가 receipt를 select_related로 읽어 오므로 행마다 쿼리가 늘지 않는다.
+            return {
+                "type": "RECEIPT",
+                "receipt_id": str(movement.receipt_id),
+                "receipt_no": movement.receipt.receipt_no,
+            }
         if movement.order_line_id is not None:
             # 뷰가 order_line__order를 select_related로 읽어 오므로 행마다 쿼리가 늘지 않는다.
             line = movement.order_line
@@ -59,6 +64,7 @@ class ReceiptSerializer(serializers.Serializer):
     """POST receipts/의 201 본문. 입력은 inventory.services.ReceiveResult다."""
 
     id = serializers.UUIDField(source="receipt.id", read_only=True)
+    receipt_no = serializers.CharField(source="receipt.receipt_no", read_only=True)
     product = ProductSerializer(read_only=True)
     quantity = serializers.IntegerField(source="receipt.quantity", read_only=True)
     balance = serializers.SerializerMethodField()
