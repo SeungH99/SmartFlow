@@ -62,8 +62,9 @@ class StockMovement(models.Model):
     actor_user = models.ForeignKey(User, on_delete=models.PROTECT)
     occurred_at = models.DateTimeField(db_default=Now())
     receipt = models.ForeignKey(Receipt, null=True, on_delete=models.PROTECT)
-    # T3가 OrderLine을 만들 때 FK(order_line)로 바꾼다. 열 이름과 부분 유일 인덱스는 지금 정해 둔다.
-    order_line_id = models.UUIDField(null=True)
+    # 열 이름은 order_line_id다. db_constraint=False라 Django는 단일 열 FK를 만들지 않고,
+    # 무결성은 복합 FK stock_movement_org_product_order_line_fk(inventory 0002의 RunSQL)가 맡는다.
+    order_line = models.ForeignKey("sales.OrderLine", null=True, on_delete=models.PROTECT, db_constraint=False)
 
     class Meta:
         constraints = [
@@ -73,21 +74,21 @@ class StockMovement(models.Model):
                     models.Q(
                         type="RECEIPT",
                         receipt__isnull=False,
-                        order_line_id__isnull=True,
+                        order_line__isnull=True,
                         on_hand_delta__gt=0,
                         reserved_delta=0,
                     )
                     | models.Q(
                         type="RESERVE",
                         receipt__isnull=True,
-                        order_line_id__isnull=False,
+                        order_line__isnull=False,
                         on_hand_delta=0,
                         reserved_delta__gt=0,
                     )
                     | models.Q(
                         type="SHIP",
                         receipt__isnull=True,
-                        order_line_id__isnull=False,
+                        order_line__isnull=False,
                         on_hand_delta__lt=0,
                         reserved_delta=models.F("on_hand_delta"),
                     )
@@ -100,8 +101,8 @@ class StockMovement(models.Model):
                 name="stock_movement_receipt_type_uniq",
             ),
             models.UniqueConstraint(
-                fields=["org", "order_line_id", "type"],
-                condition=models.Q(order_line_id__isnull=False),
+                fields=["org", "order_line", "type"],
+                condition=models.Q(order_line__isnull=False),
                 name="stock_movement_order_line_type_uniq",
             ),
         ]

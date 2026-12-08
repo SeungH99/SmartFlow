@@ -1,0 +1,94 @@
+import uuid
+
+from django.db import models
+from django.db.models.functions import Now
+
+from catalog.models import Product
+from organizations.models import Organization, User
+
+# 주문 한 건의 품목 수 상한과 품목 수량 상한(ERD 3절).
+MAX_LINES = 20
+MAX_LINE_QUANTITY = 1000000
+
+
+class OrderStatus(models.TextChoices):
+    DRAFT = "DRAFT"
+    CONFIRMED = "CONFIRMED"
+    SHIPPED = "SHIPPED"
+
+
+class SalesOrder(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    org = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    order_no = models.CharField(max_length=32)
+    status = models.CharField(max_length=9, choices=OrderStatus.choices)
+    version = models.IntegerField(default=1)
+    created_at = models.DateTimeField(db_default=Now())
+    updated_at = models.DateTimeField(db_default=Now())
+    confirmed_at = models.DateTimeField(null=True)
+    shipped_at = models.DateTimeField(null=True)
+    # (org_id, shipped_by_user_id) -> Membership 복합 FK는 마이그레이션의 RunSQL이 건다.
+    shipped_by_user = models.ForeignKey(User, null=True, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["org", "order_no"], name="sales_order_org_order_no_uniq"),
+            # OrderLine의 (org_id, order_id) 복합 FK가 참조한다.
+            models.UniqueConstraint(fields=["org", "id"], name="sales_order_org_id_uniq"),
+            models.CheckConstraint(condition=models.Q(status__in=OrderStatus.values), name="sales_order_status_valid"),
+            models.CheckConstraint(condition=models.Q(version__gte=1), name="sales_order_version_positive"),
+            # ERD 3절: 상태별 시각과 출고자 열의 조합. 모든 nullable 열에 IS NULL/IS NOT NULL을 적어 NULL이 검사를 통과시키지 않게 한다.
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        status="DRAFT",
+                        confirmed_at__isnull=True,
+                        shipped_at__isnull=True,
+                        shipped_by_user__isnull=True,
+                    )
+                    | models.Q(
+                        status="CONFIRMED",
+                        confirmed_at__isnull=False,
+                        shipped_at__isnull=True,
+                        shipped_by_user__isnull=True,
+                    )
+                    | models.Q(
+                        status="SHIPPED",
+                        confirmed_at__isnull=False,
+                        shipped_at__isnull=False,
+                        shipped_by_user__isnull=False,
+                    )
+                ),
+                name="sales_order_state_columns",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["org", "-updated_at", "-id"], name="sales_order_org_upd_idx"),
+            models.Index(fields=["org", "status", "-updated_at", "-id"], name="sales_order_org_st_upd_idx"),
+        ]
+
+
+class OrderLine(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    org = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    order = models.ForeignKey(SalesOrder, on_delete=models.PROTECT, related_name="lines")
+    product = models.ForeignKey(Product, on_delete=models.PROTECT)
+    quantity = models.IntegerField()
+    # 요청 lines 배열의 1부터 센 위치이고 표시 순서다(사용자 결정 2026-12-08). 수정 중 순서를 바꾸면
+    # 중간 상태에서 충돌하므로 유일 제약은 두지 않는다.
+    position = models.PositiveSmallIntegerField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1) & models.Q(quantity__lte=MAX_LINE_QUANTITY),
+                name="order_line_quantity_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(position__gte=1) & models.Q(position__lte=MAX_LINES),
+                name="order_line_position_range",
+            ),
+            models.UniqueConstraint(fields=["org", "order", "product"], name="order_line_order_product_uniq"),
+            # StockMovement의 (org_id, product_id, order_line_id) 복합 FK가 참조한다.
+            models.UniqueConstraint(fields=["org", "product", "id"], name="order_line_org_product_id_uniq"),
+        ]

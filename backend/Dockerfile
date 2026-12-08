@@ -26,6 +26,7 @@ COPY config ./config
 COPY organizations ./organizations
 COPY catalog ./catalog
 COPY inventory ./inventory
+COPY sales ./sales
 COPY idempotency ./idempotency
 USER app
 # 워커 수는 WEB_CONCURRENCY 환경 변수로 정한다(없으면 1).

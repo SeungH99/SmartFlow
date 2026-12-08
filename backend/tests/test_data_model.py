@@ -16,6 +16,7 @@ from catalog.models import Product, normalize_sku
 from idempotency.models import IdempotencyRecord
 from inventory.models import Receipt, StockBalance, StockMovement
 from organizations.models import Membership, Organization, Role, User
+from sales.models import OrderLine, OrderStatus, SalesOrder
 
 pytestmark = pytest.mark.django_db
 
@@ -93,6 +94,13 @@ def movement_columns(org, product, user, type, on_hand_delta, reserved_delta, re
         receipt_id=receipt_id,
         order_line_id=order_line_id,
     )
+
+
+def make_order_line(org, product, quantity=1, position=1, order=None):
+    """실제 주문(DRAFT)과 품목 한 행을 만든다. order를 주면 그 주문에 품목만 더한다. 원장 행이 가리킬 대상이다."""
+    if order is None:
+        order = SalesOrder.objects.create(org=org, order_no=f"SO-TEST-{new_id().hex[:12]}", status=OrderStatus.DRAFT)
+    return OrderLine.objects.create(org=org, order=order, product=product, quantity=quantity, position=position)
 
 
 def idempotency_columns(org, user, **overrides):
@@ -239,7 +247,8 @@ def test_receipt_keeps_working_after_membership_is_deactivated(world):
 
 
 def test_movement_accepts_each_valid_ledger_row(world):
-    line_a, line_b = new_id(), new_id()
+    line_a = make_order_line(world.org_a, world.product_a1, quantity=3).id
+    line_b = make_order_line(world.org_a, world.product_a1, quantity=1).id
     rows = [
         movement_columns(world.org_a, world.product_a1, world.user_a, "RECEIPT", 5, 0, receipt_id=world.receipt_a1.id),
         movement_columns(world.org_a, world.product_a1, world.user_a, "RESERVE", 0, 3, order_line_id=line_a),
@@ -355,7 +364,7 @@ def test_second_receipt_movement_for_the_same_receipt_is_rejected(world):
 
 
 def test_second_movement_of_the_same_type_for_one_order_line_is_rejected(world):
-    line = new_id()
+    line = make_order_line(world.org_a, world.product_a1, quantity=2).id
     for type, on_hand_delta, reserved_delta in [("RESERVE", 0, 2), ("SHIP", -2, -2)]:
         insert(
             "inventory_stockmovement",
@@ -496,6 +505,10 @@ EXPECTED_FOREIGN_KEYS = {
     "stock_movement_org_product_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
     "stock_movement_org_actor_membership_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, actor_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "stock_movement_org_product_receipt_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, product_id, receipt_id) REFERENCES inventory_receipt(org_id, product_id, id)"),
+    "stock_movement_org_product_order_line_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, product_id, order_line_id) REFERENCES sales_orderline(org_id, product_id, id)"),
+    "sales_order_org_shipped_by_membership_fk": ("sales_salesorder", "FOREIGN KEY (org_id, shipped_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "order_line_org_order_fk": ("sales_orderline", "FOREIGN KEY (org_id, order_id) REFERENCES sales_salesorder(org_id, id)"),
+    "order_line_org_product_fk": ("sales_orderline", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
     "idempotency_org_user_membership_fk": ("idempotency_idempotencyrecord", "FOREIGN KEY (org_id, user_id) REFERENCES organizations_membership(org_id, user_id)"),
 }
 
@@ -548,7 +561,7 @@ def test_new_app_migrations_reverse_and_reapply():
             return {
                 name
                 for name in connection.introspection.table_names(cursor)
-                if name.startswith(("catalog_", "inventory_", "idempotency_"))
+                if name.startswith(("catalog_", "inventory_", "idempotency_", "sales_"))
             }
 
     all_tables = {
@@ -557,12 +570,14 @@ def test_new_app_migrations_reverse_and_reapply():
         "inventory_receipt",
         "inventory_stockmovement",
         "idempotency_idempotencyrecord",
+        "sales_salesorder",
+        "sales_orderline",
     }
     assert tables() == all_tables
     try:
         call_command("migrate", "idempotency", "zero", verbosity=0)
         assert "idempotency_idempotencyrecord" not in tables()
-        # catalog를 되돌리면 이를 참조하는 inventory도 함께 되돌려진다.
+        # catalog를 되돌리면 이를 참조하는 sales와 inventory도 함께 되돌려진다.
         call_command("migrate", "catalog", "zero", verbosity=0)
         assert tables() == set()
     finally:
