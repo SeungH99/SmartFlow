@@ -28,7 +28,7 @@ test("변형을 주지 않으면 secondary다(primary는 화면당 하나)", () 
 
 test("높이는 36px이고 터치와 768px 미만에서 44px다", () => {
   render(<Button>저장</Button>);
-  expect(classes("저장")).toEqual(expect.arrayContaining(["min-h-9", "pointer-coarse:min-h-11", "max-md:min-h-11", "px-3.5", "rounded-md", "text-button"]));
+  expect(classes("저장")).toEqual(expect.arrayContaining(["min-h-9", "pointer-coarse:min-h-11", "max-md:min-h-11", "px-4", "rounded-md", "text-button"]));
 });
 
 test("포커스는 focus-ring 유틸리티 하나로 보인다", () => {

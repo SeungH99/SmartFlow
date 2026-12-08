@@ -33,6 +33,8 @@
   --color-surface-1: var(--bg-surface-1);
   --color-surface-2: var(--bg-surface-2);
   --color-surface-3: var(--bg-surface-3);
+  --color-surface-4: var(--bg-surface-4);
+  --color-inverse: var(--bg-inverse);
   --color-scrim: var(--bg-scrim);
 
   /* 선: border-* */
@@ -48,6 +50,7 @@
   --color-subtle: var(--text-subtle);
   --color-disabled: var(--text-disabled);
   --color-on-accent: var(--text-on-accent);
+  --color-on-inverse: var(--text-on-inverse);
   --color-link: var(--text-link);
   --color-link-hover: var(--text-link-hover);
 
@@ -77,6 +80,7 @@
   --text-page-title: var(--fs-page-title);
   --text-page-title--line-height: var(--lh-page-title);
   --text-page-title--font-weight: var(--fw-page-title);
+  --text-page-title--letter-spacing: var(--ls-page-title);
   --text-section-title: var(--fs-section-title);
   --text-section-title--line-height: var(--lh-section-title);
   --text-section-title--font-weight: var(--fw-section-title);
@@ -113,6 +117,9 @@
   --text-mono-sm: var(--fs-mono-sm);
   --text-mono-sm--line-height: var(--lh-mono-sm);
   --text-mono-sm--font-weight: var(--fw-mono-sm);
+  --text-mono-title: var(--fs-mono-title);
+  --text-mono-title--line-height: var(--lh-mono-title);
+  --text-mono-title--font-weight: var(--fw-mono-title);
 
   /* 서체. font-mono는 리거처를 끈다(0/O, 1/l/I 구분). */
   --font-sans: var(--font-sans);
@@ -123,6 +130,7 @@
   --radius-sm: var(--radius-sm);
   --radius-md: var(--radius-md);
   --radius-lg: var(--radius-lg);
+  --radius-btn: var(--radius-btn);
 
   --shadow-popover: var(--shadow-popover);
   --shadow-overlay: var(--shadow-overlay);
@@ -131,18 +139,25 @@
   --container-dialog: var(--dialog-width);
   --container-panel: var(--panel-width);
   --container-panel-narrow: var(--panel-width-narrow);
+  --container-form: var(--form-width);
 
   --ease-enter: var(--ease-enter);
   --ease-move: var(--ease-move);
 
-  /* 반복 애니메이션은 두 가지뿐이다. 스피너는 한 바퀴 800ms linear, 스켈레톤 맥박은 1600ms 주기다.
-     keyframes(spin, pulse)는 Tailwind의 것을 쓴다. reduced-motion에서 돌지 않도록 컴포넌트는
-     motion-safe:animate-spin, motion-safe:animate-pulse로만 쓴다. */
-  --animate-spin: spin 800ms linear infinite;
-  --animate-pulse: pulse 1600ms var(--ease-move) infinite;
+  /* 반복 애니메이션은 두 가지뿐이다. 시간은 토큰(loop-spin, loop-pulse)이 정한다.
+     spin의 keyframes는 Tailwind의 것을 쓰고, pulse는 아래에서 덮어써 투명도 최저값을 토큰으로 정한다.
+     reduced-motion에서 돌지 않도록 컴포넌트는 motion-safe:animate-spin, motion-safe:animate-pulse로만 쓴다. */
+  --animate-spin: spin var(--loop-spin) linear infinite;
+  --animate-pulse: pulse var(--loop-pulse) var(--ease-move) infinite;
+
+  @keyframes pulse {
+    50% {
+      opacity: var(--opacity-pulse-min);
+    }
+  }
 
   /* transition-colors 같은 유틸리티의 기본 시간. reduced-motion에서 0ms가 된다. */
-  --default-transition-duration: var(--dur-press);
+  --default-transition-duration: var(--dur-hover);
   --default-transition-timing-function: var(--ease-enter);
 }
 
@@ -185,6 +200,30 @@
   z-index: var(--z-toast);
 }
 
+/* 버튼의 움직임(DESIGN Motion): 정밀 포인터(hover: hover이고 pointer: fine)에서만 hover 때 shift-btn만큼
+   위로 가고, 누르면 shift-btn만큼 아래로 가며 scale-btn-press배가 된다. 터치에서는 움직이지 않고,
+   reduced-motion에서는 이동과 scale을 없앤다. scale-* 클래스는 금지라서 scale은 여기에서만 CSS로 쓴다.
+   transform은 Tailwind의 translate·scale 속성(개별 속성)과 겹치지 않는다. 비활성, 제출 중에는 움직이지 않는다.
+   transition-property는 transition-colors가 정하는 색 목록에 transform을 더한 것이다. */
+@utility press-motion {
+  @media (hover: hover) and (pointer: fine) {
+    @media (prefers-reduced-motion: no-preference) {
+      transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, transform;
+      transition-duration: var(--tw-duration, var(--dur-hover));
+      transition-timing-function: var(--ease-enter);
+
+      &:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
+        transform: translateY(calc(var(--shift-btn) * -1));
+      }
+
+      &:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
+        transform: translateY(var(--shift-btn)) scale(var(--scale-btn-press));
+        transition-duration: var(--dur-press);
+      }
+    }
+  }
+}
+
 /* transition 시간도 토큰 이름으로 쓴다. duration-200 같은 숫자는 reduced-motion을 따르지 않는다.
    Tailwind의 transition-* 유틸리티는 --tw-duration을 읽는다. 이 변수를 함께 정하지 않으면 변형 뒤에 붙은
    transition 유틸리티(hover:transition-opacity 등)가 시간을 기본값으로 되돌린다.
@@ -197,6 +236,11 @@
 @utility duration-press {
   --tw-duration: var(--dur-press);
   transition-duration: var(--dur-press);
+}
+
+@utility duration-hover {
+  --tw-duration: var(--dur-hover);
+  transition-duration: var(--dur-hover);
 }
 
 @utility duration-control {
@@ -249,9 +293,9 @@
   }
 }
 
-/* 대화상자: 아래에서 위로 8px. */
+/* 대화상자: 아래에서 위로 shift-dialog(8px). */
 @utility motion-dialog {
-  --motion-y: 8px;
+  --motion-y: var(--shift-dialog);
 
   &:not([data-state="closed"]) {
     animation: motion-enter var(--dur-overlay) var(--ease-enter);
@@ -301,22 +345,22 @@
   }
 }
 
-/* popover·listbox·툴팁: 트리거 반대쪽에서 4px. data-side는 트리거 기준으로 놓인 쪽이다. */
+/* popover·listbox·툴팁: 트리거 반대쪽에서 shift-popover(4px). data-side는 트리거 기준으로 놓인 쪽이다. */
 @utility motion-popover {
   &[data-side="top"] {
-    --motion-y: -4px;
+    --motion-y: calc(var(--shift-popover) * -1);
   }
 
   &[data-side="bottom"] {
-    --motion-y: 4px;
+    --motion-y: var(--shift-popover);
   }
 
   &[data-side="left"] {
-    --motion-x: -4px;
+    --motion-x: calc(var(--shift-popover) * -1);
   }
 
   &[data-side="right"] {
-    --motion-x: 4px;
+    --motion-x: var(--shift-popover);
   }
 
   &:not([data-state="closed"]) {
@@ -358,6 +402,7 @@
     color: var(--text-strong);
     font-size: var(--fs-page-title);
     font-weight: var(--fw-page-title);
+    letter-spacing: var(--ls-page-title);
     line-height: var(--lh-page-title);
   }
 

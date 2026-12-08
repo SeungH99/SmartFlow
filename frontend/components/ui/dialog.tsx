@@ -89,15 +89,15 @@ function DialogContent({ className, dismissOnOutside = false, onOpenAutoFocus, o
 }
 
 function DialogHeader({ className, ...props }: ComponentProps<"div">) {
-  return <div data-slot="dialog-header" className={cn("grid gap-1 px-5 pt-5 pb-2", className)} {...props} />;
+  return <div data-slot="dialog-header" className={cn("grid gap-1 px-6 pt-6 pb-2", className)} {...props} />;
 }
 
 function DialogBody({ className, ...props }: ComponentProps<"div">) {
-  return <div data-slot="dialog-body" className={cn("grid gap-3 px-5 pb-4", className)} {...props} />;
+  return <div data-slot="dialog-body" className={cn("grid gap-3 px-6 pb-4", className)} {...props} />;
 }
 
 function DialogFooter({ className, ...props }: ComponentProps<"div">) {
-  return <div data-slot="dialog-footer" className={cn("flex flex-wrap justify-end gap-2 px-5 pt-3 pb-5", className)} {...props} />;
+  return <div data-slot="dialog-footer" className={cn("flex flex-wrap justify-end gap-2 px-6 pt-3 pb-6", className)} {...props} />;
 }
 
 function DialogTitle({ className, ...props }: ComponentProps<typeof DialogPrimitive.Title>) {

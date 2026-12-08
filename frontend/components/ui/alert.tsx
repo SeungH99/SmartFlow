@@ -34,17 +34,17 @@ function InlineAlert({ tone, title, meta, actions, className, children, ...props
       role={urgent ? "alert" : "status"}
       tabIndex={urgent ? -1 : undefined}
       className={cn(
-        "grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 rounded-md border px-3.5 py-3 text-body text-default",
+        "grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 rounded-md border px-4 py-3 text-body text-default",
         box,
         className,
       )}
       {...props}
     >
-      <Icon icon={icon} className={cn("mt-0.75", ink)} />
+      <Icon icon={icon} className={cn("mt-1", ink)} />
       <div className="grid min-w-0 gap-1">
         {title && <p className={cn("text-body-strong", ink)}>{title}</p>}
         {children && <div>{children}</div>}
-        {actions && <div className="mt-1.5 flex flex-wrap gap-2">{actions}</div>}
+        {actions && <div className="mt-2 flex flex-wrap gap-2">{actions}</div>}
         {meta && <p className="text-caption text-muted">{meta}</p>}
       </div>
     </div>

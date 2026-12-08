@@ -5,9 +5,9 @@ import { extendTailwindMerge } from "tailwind-merge";
 // tests/design-tokens.test.mjs가 이 목록이 app/tokens.css, app/globals.css와 같은지 확인한다.
 export const tokenNames = {
   color: [
-    "canvas", "surface-1", "surface-2", "surface-3", "scrim",
+    "canvas", "surface-1", "surface-2", "surface-3", "surface-4", "inverse", "scrim",
     "hairline", "panel", "control", "control-hover",
-    "strong", "default", "muted", "subtle", "disabled", "on-accent", "link", "link-hover",
+    "strong", "default", "muted", "subtle", "disabled", "on-accent", "on-inverse", "link", "link-hover",
     "accent", "accent-hover", "accent-active",
     "success-text", "success-bg", "success-border",
     "info-text", "info-bg", "info-border",
@@ -17,14 +17,14 @@ export const tokenNames = {
   ],
   text: [
     "page-title", "section-title", "panel-title", "body", "body-strong", "label", "caption", "button",
-    "num", "num-key", "num-lg", "mono", "mono-sm",
+    "num", "num-key", "num-lg", "mono", "mono-sm", "mono-title",
   ],
-  radius: ["xs", "sm", "md", "lg"],
+  radius: ["xs", "sm", "md", "lg", "btn"],
   shadow: ["popover", "overlay"],
-  container: ["dialog", "panel", "panel-narrow"],
+  container: ["dialog", "panel", "panel-narrow", "form"],
   ease: ["enter", "move"],
   layer: ["sticky", "nav", "popover", "panel", "dialog", "toast"],
-  duration: ["press", "control", "overlay"],
+  duration: ["press", "hover", "control", "overlay"],
   motion: ["scrim", "dialog", "drawer-left", "drawer-right", "sheet", "popover"],
 } as const;
 

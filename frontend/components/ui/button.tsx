@@ -8,7 +8,7 @@ import { Spinner } from "./spinner";
 // 테두리는 네 변형 모두 1px이다. 색만 바뀌므로 상태가 바뀌어도 크기가 흔들리지 않는다.
 const buttonVariants = cva(
   [
-    "inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-md border px-3.5",
+    "inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-md border px-4",
     "cursor-pointer text-button whitespace-nowrap no-underline transition-colors focus-visible:focus-ring",
     "pointer-coarse:min-h-11 max-md:min-h-11",
     "disabled:cursor-not-allowed disabled:border-hairline disabled:bg-surface-1 disabled:text-disabled",

@@ -32,7 +32,7 @@ function StatusBadge({ status, className }: { status: Status; className?: string
       data-slot="status-badge"
       data-status={status}
       className={cn(
-        "inline-flex h-5.5 items-center gap-1.5 rounded-xs border pr-2 pl-1.5 align-middle text-caption font-medium whitespace-nowrap",
+        "inline-flex h-5.5 items-center gap-1 rounded-xs border pr-2 pl-2 align-middle text-caption font-medium whitespace-nowrap",
         tone,
         className,
       )}

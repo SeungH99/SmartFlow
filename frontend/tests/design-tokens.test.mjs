@@ -11,13 +11,23 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8").repl
 const tokens = read("../app/tokens.css");
 const globals = read("../app/globals.css");
 
-// "{ ... }" 안의 선언을 { 이름: 값 }으로 읽는다. 이 두 블록에는 중첩 블록이 없다.
+// "{ ... }" 안의 선언을 { 이름: 값 }으로 읽는다. 중괄호 짝을 맞춰 블록 끝을 찾고,
+// 안에 든 블록(@theme 안의 @keyframes pulse 등)은 건너뛴다.
 function declarations(css, opening) {
   const start = css.search(opening);
   assert.notEqual(start, -1, `블록을 찾지 못했다: ${opening}`);
-  const body = css.slice(css.indexOf("{", start) + 1, css.indexOf("}", start));
+  const from = css.indexOf("{", start) + 1;
+  let depth = 1;
+  let end = from;
+  let own = "";
+  for (; depth > 0 && end < css.length; end += 1) {
+    const char = css[end];
+    if (char === "{") depth += 1;
+    else if (char === "}") depth -= 1;
+    else if (depth === 1) own += char;
+  }
   return Object.fromEntries(
-    [...body.matchAll(/(--[\w*-]+)\s*:\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]),
+    [...own.matchAll(/(--[\w*-]+)\s*:\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]),
   );
 }
 
@@ -78,15 +88,91 @@ function colorToken(variable) {
   return { name: variable.slice(2), role: "bg" };
 }
 
+// 3층(scale)의 :root 블록. 값은 이 파일 안에 상수로 적고 tokens.css와 맞춘다(Design/은 CI에 없다).
+const scaleTokens = declarations(tokens.slice(tokens.indexOf("3. scale")), /:root\s*\{/);
+
 const colorVariables = Object.keys(semantic).filter((name) => name !== "--focus-ring" && !name.startsWith("--shadow-"));
 const colors = colorVariables.map((variable) => ({ variable, ...colorToken(variable) }));
 const textStyles = scale("fs");
 
 test("tokens.css에서 semantic 변수를 읽는다", () => {
-  assert.equal(semantic["--text-strong"], "var(--gray-100)");
-  assert.equal(colors.length, 35);
+  assert.equal(semantic["--text-strong"], "var(--fog-100)");
+  assert.equal(colors.length, 38);
   assert.equal(new Set(colors.map(({ name }) => name)).size, colors.length, "역할 접두를 뗀 이름이 겹친다");
-  assert.equal(textStyles.length, 13);
+  assert.equal(textStyles.length, 14);
+});
+
+test("tokens.css는 v2 다크 값만 담고 라이트 블록과 v1 primitive가 없다", () => {
+  // 라이트 값은 T17이 옮긴다(Design/ds/project/tokens.css의 [data-theme="light"] 블록).
+  assert.doesNotMatch(tokens.replace(/\/\*[\s\S]*?\*\//g, ""), /data-theme="light"/);
+  assert.doesNotMatch(tokens, /--(?:gray|lavender|cyan)-\d/);
+  assert.doesNotMatch(tokens, /jetbrains/i);
+  // semantic 값은 모두 primitive를 var()로 가리킨다. 그림자만 값을 직접 쓴다.
+  for (const [name, value] of Object.entries(semantic)) {
+    if (name === "color-scheme" || name.startsWith("--shadow-")) continue;
+    assert.match(value, /^var\(--[\w-]+\)$/, name);
+  }
+  assert.equal(semantic["--shadow-popover"], "0 8px 24px rgba(2, 4, 8, 0.5)");
+  assert.equal(semantic["--shadow-overlay"], "0 16px 48px rgba(2, 4, 8, 0.6)");
+  assert.equal(semantic["--focus-ring"], "var(--sky-500)");
+});
+
+test("간격 토큰은 4px 단위 여덟 개뿐이고 20px와 40px가 없다", () => {
+  assert.deepEqual(scale("space"), ["1", "2", "3", "4", "6", "8", "12", "16"]);
+  const pixels = { 1: 4, 2: 8, 3: 12, 4: 16, 6: 24, 8: 32, 12: 48, 16: 64 };
+  for (const [name, value] of Object.entries(pixels)) assert.equal(scaleTokens[`--space-${name}`], `${value}px`, name);
+  for (const name of ["--space-5", "--space-10"]) assert.equal(name in scaleTokens, false, name);
+});
+
+test("모션 토큰 15개는 v2 값 그대로다", () => {
+  const motion = {
+    "--dur-press": "90ms", "--dur-hover": "150ms", "--dur-control": "200ms", "--dur-overlay": "300ms",
+    "--loop-spin": "800ms", "--loop-pulse": "1600ms", "--hold-toast": "4000ms", "--fade-row-mark": "1600ms",
+    "--ease-enter": "cubic-bezier(0.2, 0.8, 0.2, 1)", "--ease-move": "cubic-bezier(0.65, 0, 0.35, 1)",
+    "--shift-dialog": "8px", "--shift-popover": "4px", "--shift-btn": "1px",
+    "--scale-btn-press": "0.985", "--opacity-pulse-min": "0.45",
+  };
+  const names = ["dur-", "loop-", "hold-", "fade-", "ease-", "shift-", "scale-", "opacity-"];
+  const found = Object.keys(scaleTokens).filter((name) => names.some((prefix) => name.startsWith(`--${prefix}`)));
+  assert.deepEqual(sorted(found), sorted(Object.keys(motion)));
+  assert.deepEqual(Object.fromEntries(found.map((name) => [name, scaleTokens[name]])), motion);
+});
+
+test("층 토큰: z-popover는 대화상자 위의 65다", () => {
+  const layers = { sticky: "10", nav: "20", panel: "40", dialog: "60", popover: "65", toast: "70" };
+  for (const [name, value] of Object.entries(layers)) assert.equal(scaleTokens[`--z-${name}`], value, name);
+  assert.deepEqual(sorted(scale("z")), sorted(Object.keys(layers)));
+});
+
+test("자간 토큰은 page-title의 -0.01em 하나뿐이다", () => {
+  const spacing = Object.keys(scaleTokens).filter((name) => name.startsWith("--ls-"));
+  assert.deepEqual(spacing, ["--ls-page-title"]);
+  assert.equal(scaleTokens["--ls-page-title"], "-0.01em");
+  assert.equal(theme["--text-page-title--letter-spacing"], "var(--ls-page-title)");
+  // 다른 글자 스타일에는 자간을 노출하지 않는다.
+  assert.deepEqual(Object.keys(theme).filter((name) => name.endsWith("--letter-spacing")), ["--text-page-title--letter-spacing"]);
+  // Tailwind 4.3.5가 --text-*--letter-spacing을 text-page-title 규칙에 낸다.
+  assert.match(ruleOf("text-page-title"), /letter-spacing: var\(--tw-tracking, var\(--ls-page-title\)\)/);
+  // h1은 클래스 없이 쓰이므로 기본 규칙에도 건다.
+  assert.match(globals, /h1\s*\{[^}]*letter-spacing: var\(--ls-page-title\);/);
+});
+
+test("글자 굵기는 400과 500뿐이고 최소 글자 크기는 13px이다", () => {
+  for (const [name, value] of Object.entries(scaleTokens)) {
+    if (name.startsWith("--fw-")) assert.match(value, /^(?:400|500)$/, name);
+    if (name.startsWith("--fs-")) assert.ok(Number.parseInt(value, 10) >= 13, name);
+  }
+  const styles = {
+    "page-title": ["24px", "32px", "400"], "section-title": ["18px", "26px", "500"], "panel-title": ["16px", "24px", "500"],
+    body: ["14px", "22px", "400"], "body-strong": ["14px", "22px", "500"], label: ["13px", "18px", "500"],
+    caption: ["13px", "18px", "400"], button: ["14px", "20px", "500"], num: ["14px", "20px", "400"],
+    "num-key": ["16px", "22px", "500"], "num-lg": ["20px", "28px", "500"], mono: ["13px", "20px", "400"],
+    "mono-sm": ["13px", "18px", "400"], "mono-title": ["22px", "32px", "400"],
+  };
+  assert.deepEqual(sorted(textStyles), sorted(Object.keys(styles)));
+  for (const [name, [size, line, weight]] of Object.entries(styles)) {
+    assert.deepEqual([scaleTokens[`--fs-${name}`], scaleTokens[`--lh-${name}`], scaleTokens[`--fw-${name}`]], [size, line, weight], name);
+  }
 });
 
 test("semantic 색은 모두 역할 접두 없는 이름으로 @theme에 노출되고 tailwind-merge에 등록된다", () => {
@@ -113,7 +199,9 @@ test("글자 스타일은 크기·행간·굵기를 함께 노출하고 tailwind
 
 test("모서리·그림자·서체·간격·easing은 토큰 값만 노출한다", () => {
   const radii = scale("radius").filter((name) => name !== "full");
-  assert.deepEqual(radii, ["xs", "sm", "md", "lg"]);
+  assert.deepEqual(radii, ["xs", "sm", "md", "lg", "btn"]);
+  const pixels = { xs: "6px", sm: "8px", md: "12px", lg: "20px", full: "9999px", btn: "9999px" };
+  for (const [name, value] of Object.entries(pixels)) assert.equal(scaleTokens[`--radius-${name}`], value, name);
   for (const name of radii) assert.equal(theme[`--radius-${name}`], `var(--radius-${name})`);
   assert.deepEqual(sorted(tokenNames.radius), sorted(radii));
 
@@ -125,7 +213,7 @@ test("모서리·그림자·서체·간격·easing은 토큰 값만 노출한다
   for (const name of ["--font-sans", "--font-mono", "--ease-enter", "--ease-move"]) {
     assert.equal(theme[name], `var(${name})`);
   }
-  // JetBrains Mono의 리거처를 끈다. font-mono 하나로 식별자 서체 규칙이 모두 적용된다.
+  // IBM Plex Mono의 리거처를 끈다. font-mono 하나로 식별자 서체 규칙이 모두 적용된다.
   assert.equal(theme["--font-mono--font-feature-settings"], '"liga" 0, "calt" 0');
   assert.deepEqual(sorted(tokenNames.ease), sorted(scale("ease")));
   assert.equal(theme["--spacing"], "var(--space-1)");
@@ -139,7 +227,7 @@ test("모서리·그림자·서체·간격·easing은 토큰 값만 노출한다
 });
 
 test("폭 토큰은 max-w-*로 노출되고 tailwind-merge에 등록된다", () => {
-  const widths = { dialog: "--dialog-width", panel: "--panel-width", "panel-narrow": "--panel-width-narrow" };
+  const widths = { dialog: "--dialog-width", panel: "--panel-width", "panel-narrow": "--panel-width-narrow", form: "--form-width" };
   for (const [name, variable] of Object.entries(widths)) {
     assert.ok(tokens.includes(`${variable}:`), variable);
     assert.equal(theme[`--container-${name}`], `var(${variable})`, name);
@@ -151,18 +239,24 @@ test("폭 토큰은 max-w-*로 노출되고 tailwind-merge에 등록된다", () 
   // 등록하지 않으면 tailwind-merge가 max-w-dialog를 폭으로 보지 않아 앞의 max-w-*가 남는다.
   assert.equal(cn("max-w-full", "max-w-dialog"), "max-w-dialog");
   assert.equal(cn("max-w-panel", "max-w-panel-narrow"), "max-w-panel-narrow");
+  assert.equal(cn("max-w-full", "max-w-form"), "max-w-form");
 });
 
 test("반복 애니메이션은 스피너와 스켈레톤 두 가지만 있다", () => {
   const animations = Object.keys(theme).filter((name) => name.startsWith("--animate-") && !name.endsWith("*"));
   assert.deepEqual(sorted(animations), ["--animate-pulse", "--animate-spin"]);
-  // DESIGN Motion: 스피너는 한 바퀴 800ms linear, 스켈레톤 맥박은 1600ms 주기 ease-move.
-  assert.equal(theme["--animate-spin"], "spin 800ms linear infinite");
-  assert.equal(theme["--animate-pulse"], "pulse 1600ms var(--ease-move) infinite");
+  // DESIGN Motion: 스피너는 한 바퀴 loop-spin(800ms) linear, 스켈레톤 맥박은 loop-pulse(1600ms) 주기 ease-move.
+  assert.equal(theme["--animate-spin"], "spin var(--loop-spin) linear infinite");
+  assert.equal(theme["--animate-pulse"], "pulse var(--loop-pulse) var(--ease-move) infinite");
   const css = compiler.build(["motion-safe:animate-spin", "motion-safe:animate-pulse"]);
   assert.match(css, /@keyframes spin\s*\{/);
   assert.match(css, /@keyframes pulse\s*\{/);
-  assert.match(ruleOf("motion-safe:animate-spin"), /animation: spin 800ms linear infinite/);
+  assert.match(ruleOf("motion-safe:animate-spin"), /animation: spin var\(--loop-spin\) linear infinite/);
+  assert.match(ruleOf("motion-safe:animate-pulse"), /animation: pulse var\(--loop-pulse\) var\(--ease-move\) infinite/);
+  // pulse의 keyframes는 Tailwind 기본(투명도 0.5)을 덮어써 opacity-pulse-min 토큰을 읽는다.
+  // Tailwind는 기본 pulse를 먼저 내고 덮어쓴 것을 뒤에 낸다. 같은 이름의 @keyframes는 뒤의 것이 이기므로 마지막 것을 본다.
+  const pulses = [...css.matchAll(/@keyframes pulse\s*\{\s*50%\s*\{\s*opacity: ([^;]+);/g)].map(([, value]) => value);
+  assert.equal(pulses.at(-1), "var(--opacity-pulse-min)");
 });
 
 test("Tailwind 기본 색·글자 크기·모서리·그림자·서체·easing·애니메이션·자간은 끈다", () => {
@@ -201,7 +295,32 @@ test("focus-ring은 불투명한 2px outline이다", () => {
     squash(focusRing.body),
     "outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset);",
   );
-  assert.equal(semantic["--focus-ring"], "var(--lavender-300)");
+  assert.equal(semantic["--focus-ring"], "var(--sky-500)");
+});
+
+test("press-motion은 정밀 포인터와 no-preference에서만 shift-btn과 scale-btn-press로 움직인다", () => {
+  const [pressMotion] = atRules(globals, "utility").filter(({ name }) => name === "press-motion");
+  assert.ok(pressMotion, "press-motion 유틸리티가 없다");
+  const body = squash(pressMotion.body);
+  assert.ok(body.includes("@media (hover: hover) and (pointer: fine)"));
+  assert.ok(body.includes("@media (prefers-reduced-motion: no-preference)"));
+  assert.ok(body.includes("var(--shift-btn)"));
+  assert.ok(body.includes("var(--scale-btn-press)"));
+  // 컴파일 결과: 조건이 두 겹으로 감싸고, 조건 밖에는 transform 규칙이 없다.
+  const css = squash(compiler.build(["press-motion"]));
+  // build()는 앞서 넘긴 클래스도 함께 내므로 press-motion의 규칙을 선택자로 찾는다.
+  const opening = "@media (hover: hover) and (pointer: fine) { @media (prefers-reduced-motion: no-preference) { .press-motion {";
+  assert.ok(css.includes(opening), "두 조건 안에 press-motion 규칙이 있어야 한다");
+  assert.equal(css.indexOf(".press-motion"), css.indexOf(opening) + opening.length - ".press-motion {".length);
+  const compiled = css.slice(css.indexOf(opening));
+  assert.match(compiled, /:hover[^{]*\{ transform: translateY\(calc\(var\(--shift-btn\) \* -1\)\);/);
+  assert.match(compiled, /:active[^{]*\{ transform: translateY\(var\(--shift-btn\)\) scale\(var\(--scale-btn-press\)\);/);
+  // 이름이 motion-으로 시작하면 진입·퇴장 모션 검사와 섞인다.
+  assert.equal(pressMotion.name.startsWith("motion-"), false);
+  // 시간은 hover가 dur-hover, 누름이 dur-press, 곡선은 ease-enter.
+  assert.ok(body.includes("var(--dur-hover)"));
+  assert.ok(body.includes("transition-duration: var(--dur-press)"));
+  assert.ok(body.includes("transition-timing-function: var(--ease-enter)"));
 });
 
 test("prefers-reduced-motion에서 모든 duration이 0ms다", () => {
@@ -226,11 +345,21 @@ test("진입·퇴장 모션은 토큰 시간의 keyframes이고 투명도와 이
     assert.equal(exit, "motion-exit var(--dur-control) var(--ease-enter) forwards", name);
     // Radix Presence는 animationend를 기다린다. transition으로 만들면 퇴장이 잘린다.
     assert.doesNotMatch(body, /transition/, name);
+    // 이동 거리는 shift-dialog, shift-popover 토큰이 정한다. 숫자를 직접 쓰지 않는다.
+    assert.doesNotMatch(body, /\d+px/, name);
   }
+  const shifts = (name) => atRules(globals, "utility").find((rule) => rule.name === name).body;
+  assert.match(shifts("motion-dialog"), /--motion-y: var\(--shift-dialog\)/);
+  assert.equal([...shifts("motion-popover").matchAll(/var\(--shift-popover\)/g)].length, 4);
   const keyframes = atRules(globals, "keyframes");
-  assert.deepEqual(sorted(keyframes.map(({ name }) => name)), ["motion-enter", "motion-exit"]);
+  assert.deepEqual(sorted(keyframes.map(({ name }) => name)), ["motion-enter", "motion-exit", "pulse"]);
   for (const { name, body } of keyframes) {
     const properties = [...body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map(([, property, value]) => [property, value]);
+    // pulse는 Tailwind 기본을 덮어쓴 맥박이다. 투명도만 바꾼다.
+    if (name === "pulse") {
+      assert.deepEqual(properties, [["opacity", "var(--opacity-pulse-min)"]], name);
+      continue;
+    }
     assert.deepEqual(properties.map(([property]) => property), ["opacity", "transform"], name);
     assert.match(properties[1][1], /^translate\(/, name);
   }
@@ -249,7 +378,7 @@ test("globals.css는 색 값을 직접 쓰지 않는다", () => {
   const named = "white|black|red|green|blue|yellow|orange|purple|pink|gray|grey|silver|navy|teal|aqua|lime|maroon|olive|fuchsia";
   assert.doesNotMatch(globals.replace(/\/\*[\s\S]*?\*\//g, ""), new RegExp(`:[^;{}]*[\\s,(](?:${named})[\\s,);]`));
   // primitive는 semantic을 거쳐서만 쓴다.
-  assert.doesNotMatch(globals, /var\(--(gray|lavender|green|cyan|amber|red|white|black)\b/);
+  assert.doesNotMatch(globals, /var\(--(gray|lavender|night|fog|sky|green|cyan|amber|red|white|black)\b/);
 });
 
 test("disabled·제출 중·오류 모양은 hover·active·포커스 모양보다 뒤에 와서 이긴다", () => {
@@ -303,11 +432,16 @@ const forbidden = [
   ["tw-animate 클래스", `${start}(?:animate-(?:in|out)|fade-(?:in|out)|zoom-(?:in|out)|slide-(?:in-from|out-to)|spin-(?:in|out))`],
   ["기본 애니메이션", `${start}animate-(?:ping|bounce)${end}`],
   ["scale", `${start}-?scale-`],
+  // v2의 굵기는 400과 500뿐이다. 그 밖의 굵기는 가변 서체가 그대로 그려 규칙이 깨진다.
+  ["400, 500 밖의 글자 굵기", `${start}font-(?:thin|extralight|light|semibold|bold|extrabold|black)${end}`],
+  // v2의 간격은 1, 2, 3, 4, 6, 8, 12, 16(4px 단위)이다. 5, 7, 9, 10, 11, 13, 14, 15와 소수(3.5 등)는 막는다.
+  // 접두는 p*, m*, gap*, space-*만 본다. min-h-9, w-11 같은 크기는 대상이 아니다.
+  ["간격 토큰 밖의 패딩·마진·간격", `${start}-?(?:p[xytblrse]?|m[xytblrse]?|gap(?:-[xy])?|space-[xy])-(?:5|7|9|1[01345]|\\d+\\.\\d+)${end}`],
   ["숫자 duration·delay", `${start}(?:duration|delay)-[\\d\\[(]`],
   ["토큰에 없는 easing", `${start}ease-(?:(?:in|out|in-out|linear)${end}|[\\[(])`],
   [
     "색 값 직접 쓰기",
-    `#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})${end}|${start}(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\\(|\\(--(?:gray|lavender|green|cyan|amber|red|white|black)\\b`,
+    `#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})${end}|${start}(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\\(|\\(--(?:gray|lavender|night|fog|sky|green|cyan|amber|red|white|black)\\b`,
   ],
 ].map(([rule, pattern]) => [rule, new RegExp(pattern, "g")]);
 
@@ -354,13 +488,14 @@ test("금지 클래스 검사는 shadcn 기본값과 역할이 다른 색을 잡
     "duration-200": 1,
     "ease-in-out": 1,
     "bg-red-500 text-white": 2,
-    "bg-[#5e6ad2]": 2,
-    "bg-[var(--gray-900)]": 2,
+    "bg-[#5ab9fc]": 2,
+    "bg-[var(--night-900)]": 2,
+    "bg-(--night-900)": 2,
     "bg-(--gray-900)": 2,
     "bg-[rgb(0,0,0)] bg-[oklch(0.5_0.1_250)] bg-[red] bg-[color:#fff]": 7,
-    "#0e2316": 1,
+    "#162624": 1,
     "text-[13px] border-[3px]": 2,
-    "text-lg leading-none font-semibold tracking-tight": 2,
+    "text-lg leading-none font-semibold tracking-tight": 3,
     "shadow-md inset-shadow-sm drop-shadow-lg": 3,
     "hover:bg-accent focus:bg-accent data-[state=open]:bg-accent": 3,
     "focus-visible:ring inset-ring-2": 2,
@@ -375,6 +510,13 @@ test("금지 클래스 검사는 shadcn 기본값과 역할이 다른 색을 잡
     "border-b-strong": 1,
     "bg-success-text": 1,
     "bg-muted": 1,
+    "font-semibold font-bold font-light font-black": 4,
+    "bg-inverse text-on-inverse": 0,
+    "text-inverse": 1,
+    "bg-on-inverse": 1,
+    // 간격: 5, 7, 9, 10, 11, 13, 14, 15 단위와 소수(3.5)는 p*, m*, gap*, space-* 접두에서만 막는다.
+    "p-5 px-3.5 gap-10 -mt-7 space-y-9": 5,
+    "hover:py-11 gap-x-2.5 ms-13 pe-14 mb-15 pl-0.5": 6,
   };
   for (const [source, count] of Object.entries(cases)) {
     assert.equal(findForbidden(`className="${source}"`).length, count, source);
@@ -391,7 +533,11 @@ test("금지 클래스 검사는 토큰 유틸리티를 막지 않는다", () =>
     "motion-safe:animate-spin motion-safe:animate-pulse text-muted placeholder:text-subtle",
     "bg-transparent text-current border-transparent bg-scrim",
     "motion-safe:hover:animate-spin hover:motion-safe:animate-pulse",
-    "text-caption font-medium outline-offset-2 shadow-none",
+    "text-caption font-medium font-normal outline-offset-2 shadow-none",
+    "bg-surface-4 bg-inverse text-on-inverse rounded-btn max-w-form duration-hover press-motion text-mono-title",
+    // 간격 토큰(1, 2, 3, 4, 6, 8, 12, 16)과 크기 클래스는 막지 않는다.
+    "min-h-9 w-11 h-5.5 size-10 p-4 gap-3 px-6 py-12 mt-16 -mx-2 gap-x-8 space-y-1 p-0 pb-px",
+    "max-w-5xl top-1.5 inset-x-0.5 basis-14 text-body-strong",
     "const themes = { light: 1, dark: 2 }",
     "#switch-organization #page-title",
   ];
@@ -430,7 +576,8 @@ test("허용한 토큰 클래스는 실제로 CSS를 만든다", () => {
   const names = [
     "text-strong", "text-num-key", "bg-surface-1", "border-control", "hover:border-control-hover", "bg-accent",
     "text-on-accent", "text-success-text", "bg-success-bg", "border-success-border", "border-b-hairline", "divide-hairline",
-    "rounded-xs", "rounded-md", "rounded-t-lg", "shadow-popover", "shadow-overlay", "z-dialog", "z-sticky",
+    "bg-surface-4", "bg-inverse", "text-on-inverse", "rounded-btn", "max-w-form", "duration-hover", "press-motion",
+    "text-mono-title", "rounded-xs", "rounded-md", "rounded-t-lg", "shadow-popover", "shadow-overlay", "z-dialog", "z-sticky",
     "focus-visible:focus-ring", "motion-dialog", "motion-scrim", "motion-drawer-left", "motion-drawer-right",
     "motion-sheet", "motion-popover", "duration-press", "duration-control", "duration-overlay", "ease-enter", "ease-move",
     "transition-colors", "motion-safe:animate-spin", "motion-safe:animate-pulse", "placeholder:text-subtle", "bg-scrim",
@@ -440,6 +587,11 @@ test("허용한 토큰 클래스는 실제로 CSS를 만든다", () => {
   // 유틸리티는 tokens.css의 변수를 직접 읽는다.
   assert.match(ruleOf("text-strong"), /color: var\(--text-strong\)/);
   assert.match(ruleOf("p-4"), /padding: calc\(var\(--space-1\) \* 4\)/);
+  assert.match(ruleOf("bg-surface-4"), /background-color: var\(--bg-surface-4\)/);
+  assert.match(ruleOf("text-on-inverse"), /color: var\(--text-on-inverse\)/);
+  assert.match(ruleOf("rounded-btn"), /border-radius: var\(--radius-btn\)/);
+  assert.match(ruleOf("duration-hover"), /transition-duration: var\(--dur-hover\)/);
+  assert.match(ruleOf("text-mono-title"), /font-size: var\(--fs-mono-title\)/);
 });
 
 // ---------- cn() ----------
@@ -453,6 +605,12 @@ test("cn은 같은 종류의 토큰 클래스 중 뒤의 것을 남긴다", () =
   assert.equal(cn("text-muted", "text-strong"), "text-strong");
   assert.equal(cn("text-body", "text-num-key"), "text-num-key");
   assert.equal(cn("bg-surface-1", "bg-surface-2"), "bg-surface-2");
+  assert.equal(cn("bg-surface-3", "bg-surface-4"), "bg-surface-4");
+  assert.equal(cn("bg-surface-4", "bg-inverse"), "bg-inverse");
+  assert.equal(cn("text-strong", "text-on-inverse"), "text-on-inverse");
+  assert.equal(cn("text-strong", "text-mono-title"), "text-strong text-mono-title");
+  assert.equal(cn("rounded-md", "rounded-btn"), "rounded-btn");
+  assert.equal(cn("duration-press", "duration-hover"), "duration-hover");
   assert.equal(cn("border-hairline", "border-control"), "border-control");
   assert.equal(cn("rounded-md", "rounded-lg"), "rounded-lg");
   assert.equal(cn("shadow-popover", "shadow-overlay"), "shadow-overlay");
