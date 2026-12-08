@@ -40,8 +40,9 @@ def minutes(n):
 
 def forge(payload):
     """우리 형식처럼 보이는 cursor를 직접 만든다(변조 시험용)."""
-    text = json.dumps(payload, separators=(",", ":")) if not isinstance(payload, str) else payload
-    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False) if not isinstance(payload, str) else payload
+    # surrogatepass: 짝 없는 서로게이트도 바이트로 만들어 서버가 UTF-8 해석에서 거절하는지 본다.
+    return base64.urlsafe_b64encode(text.encode("utf-8", "surrogatepass")).decode().rstrip("=")
 
 
 class Products:
@@ -490,16 +491,17 @@ def test_datetime_keys_must_be_canonical_utc_iso_with_offset(browser, seeded):
     assert ok.status_code == 200
 
 
-def test_string_keys_with_control_characters_or_surrogates_are_400_not_500(browser, seeded):
+def test_string_keys_with_nul_whitespace_or_surrogates_are_400_not_500(browser, seeded):
     adapter = Products()
     adapter.seed()
     sign_in(browser, "admin-a")
     adapter.url, adapter.browser = BASE_A + adapter.path, browser
     payload = decoded(get(adapter, page_size=SIZE).json()["next_cursor"])
-    for sku in ("\x00", "A\x00B", "\n", "\ud800", "x" * 300, ""):
+    for sku in ("\x00", "A\x00B", "\n", "A B", "\ud800", "x" * 65, ""):
         assert_problem(get(adapter, cursor=forge({**payload, "k": [sku, payload["k"][1]]})), 400, "INVALID_INPUT")
-    # SQL 와일드카드나 따옴표는 값으로만 쓰이고 오류도 결과 누출도 없다.
-    for sku in ("%", "_", "'; DROP TABLE x; --", "한글"):
+    # SQL 와일드카드나 따옴표는 값으로만 쓰이고 오류도 결과 누출도 없다. 서식 문자와 제어 문자(공백 아님)는 저장된 SKU가
+    # 가질 수 있으므로 받는다.
+    for sku in ("%", "_", "';DROP/**/TABLE--", "한글", "A​B", "­X", "\x01"):
         response = get(adapter, cursor=forge({**payload, "k": [sku, payload["k"][1]]}))
         assert response.status_code == 200
         assert set(ids(adapter, response.json())) <= set(adapter.expected())
@@ -620,3 +622,108 @@ def test_balances_product_join_in_the_page_query_is_only_for_the_returned_rows(b
     assert "catalog_product" not in count and "OFFSET" not in keys
     assert '"catalog_product"."name"' not in keys and '"catalog_product"."name"' in page
     assert page.count("::uuid,") == 2
+
+
+def test_json_escaped_non_ascii_cursor_is_not_canonical_and_is_400(browser, seeded):
+    adapter = Products()
+    adapter.seed()
+    sign_in(browser, "admin-a")
+    adapter.url, adapter.browser = BASE_A + adapter.path, browser
+    payload = decoded(get(adapter, page_size=SIZE).json()["next_cursor"])
+    escaped = json.dumps({**payload, "k": ["한글", payload["k"][1]]}, separators=(",", ":"), ensure_ascii=True)
+    assert "\\ud55c" in escaped
+    assert_problem(get(adapter, cursor=forge(escaped)), 400, "INVALID_INPUT")
+
+
+# ---------- SKU의 문자 종류와 cursor 길이 ----------
+
+WORST_SKUS = {
+    "hangul": "가" * 64,
+    "emoji": "\U0001f600" * 64,
+    "control": "\x01" * 64,
+    "quote": '"' * 64,
+    "zero-width": "​" * 64,
+    "soft-hyphen": "A" + "­" * 63,
+}
+
+
+def test_the_longest_legitimate_cursor_fits_the_limit_with_margin():
+    from config.pagination import _MAX_CURSOR_LENGTH, DATETIME, STR, UUID, Keyset, encode_cursor
+
+    row_id = uuid.uuid4()
+    lengths = {}
+    for sku_name, sku in WORST_SKUS.items():
+        for name in ("products", "stock-balances"):
+            keyset = Keyset(name, (("sku", STR), ("id", UUID)))
+            lengths[f"{name}/{sku_name}"] = len(encode_cursor(keyset, "p", (sku, row_id), inclusive=True))
+    stamp = T0.replace(microsecond=999999)
+    for name in ("stock-movements", "orders"):
+        keyset = Keyset(name, (("t", DATETIME), ("id", UUID)))
+        lengths[name] = len(encode_cursor(keyset, "p", (stamp, row_id), inclusive=True))
+    # 가장 긴 정상 cursor가 한도에서 100자 넘게 떨어져 있다.
+    assert max(lengths.values()) < _MAX_CURSOR_LENGTH - 100, lengths
+    assert _MAX_CURSOR_LENGTH == 768
+
+
+@pytest.mark.parametrize("sku_name", list(WORST_SKUS))
+@pytest.mark.parametrize("adapter_class", [Products, Balances], ids=["products", "stock-balances"])
+def test_longest_and_unusual_skus_page_through_in_both_directions(browser, seeded, adapter_class, sku_name):
+    adapter = adapter_class()
+    adapter.seed()
+    adapter.add(WORST_SKUS[sku_name])
+    adapter.add("​" + "Q" + "­")  # 서식 문자가 낀 SKU
+    sign_in(browser, "admin-a")
+    adapter.url, adapter.browser = BASE_A + adapter.path, browser
+    expected = adapter.expected()
+    assert len(expected) == 12
+    # 쪽 크기 1이면 모든 행이 경계다: 서버가 낸 next_cursor와 previous_cursor를 다시 받아 끝까지 간다.
+    pages = walk(adapter, size=1)
+    assert [adapter.ident(p["results"][0]) for p in pages] == expected
+    back = walk(adapter, size=1, start=pages[-1]["previous_cursor"], key="previous_cursor")
+    assert [adapter.ident(p["results"][0]) for p in back] == list(reversed(expected[:-1]))
+    # 쪽 크기 3에서도 같다.
+    assert [i for p in walk(adapter) for i in ids(adapter, p)] == expected
+
+
+# ---------- 읽는 도중 쓰기: 키 조회와 행 조회가 같은 스냅숏이다 ----------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_write_between_the_key_read_and_the_row_read_does_not_shorten_the_page(browser, seeded, monkeypatch):
+    import threading
+
+    from django.db import connection as main_connection
+    from django.utils import timezone
+
+    from sales.views import OrderList
+
+    adapter = Orders()
+    adapter.seed(drafts_only=True)
+    sign_in(browser, "admin-a")
+    adapter.url, adapter.browser = BASE_A + adapter.path, browser
+    expected = adapter.expected(status="DRAFT")
+    victim = expected[1]
+    original = OrderList.prepare_page
+
+    def write_in_another_connection():
+        try:
+            # 다른 연결에서 확정해 DRAFT 필터에서 빠지게 한다(키 조회가 끝난 뒤, 행 조회 전).
+            SalesOrder.objects.filter(id=victim).update(status="CONFIRMED", confirmed_at=timezone.now())
+        finally:
+            main_connection.close()
+
+    def prepare_then_write(self, queryset):
+        thread = threading.Thread(target=write_in_another_connection)
+        thread.start()
+        thread.join()
+        return original(self, queryset)
+
+    monkeypatch.setattr(OrderList, "prepare_page", prepare_then_write)
+    body = get(adapter, page_size=3, status="DRAFT").json()
+    monkeypatch.setattr(OrderList, "prepare_page", original)
+    # 읽는 중에 바뀐 주문은 읽기 시작 시점의 모습(DRAFT)으로 그 쪽에 그대로 있고 쪽은 짧아지지 않는다.
+    assert ids(adapter, body) == expected[:3]
+    assert [row["status"] for row in body["results"]] == ["DRAFT"] * 3
+    assert body["count"] == 10
+    # 다음 요청부터는 바뀐 값이 보인다.
+    assert victim not in [i for p in walk(adapter, status="DRAFT") for i in ids(adapter, p)]

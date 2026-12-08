@@ -1,9 +1,11 @@
 import base64
 import json
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from django.db import connection, transaction
 from django.db.models import Q
 from rest_framework.pagination import BasePagination
 from rest_framework.response import Response
@@ -15,9 +17,12 @@ _DIGITS = re.compile(r"[0-9]+")
 _CURSOR_CHARS = re.compile(r"[A-Za-z0-9_-]+")
 # 이보다 긴 숫자는 int() 변환 전에 거절한다(Python의 정수 문자열 길이 제한에 닿으면 500이 난다).
 _MAX_DIGITS = 9
-# 정렬 키 두세 개를 담은 cursor는 200자 안팎이다. 이보다 길면 JSON을 해석하기 전에 거절한다.
-_MAX_CURSOR_LENGTH = 512
-_MAX_STR_LENGTH = 255
+# cursor는 JSON(UTF-8)을 base64url로 담는다. 가장 긴 정상 cursor는 SKU(최대 64자)가 JSON에서 문자당 가장 길게 부풀 때
+# (제어 문자는 \u00XX 6바이트, 한글 3바이트, 이모지 4바이트)이고 약 624자다(test_keyset_pagination이 확인한다).
+# 여유를 두고 768자를 넘으면 JSON을 해석하기 전에 거절한다.
+_MAX_CURSOR_LENGTH = 768
+# 문자열 키는 SKU뿐이다(Product.sku max_length=64).
+_MAX_STR_LENGTH = 64
 
 # 정렬 키 값의 종류. cursor 안에서는 모두 문자열로 담는다.
 STR = "str"
@@ -67,9 +72,15 @@ def _decode_value(kind, raw):
             return parsed.astimezone(timezone.utc)
         except (ValueError, OverflowError):
             raise _BadCursor from None
-    # 문자열: 길이 제한, 제어 문자·NUL·짝 없는 서로게이트 거절(DB 오류로 번지지 않게 한다).
-    if not 1 <= len(raw) <= _MAX_STR_LENGTH or not raw.isprintable():
+    # 문자열: 저장된 SKU가 가질 수 있는 값은 모두 받는다(U+200B, U+00AD 같은 서식 문자 포함).
+    # 길이 제한, NUL(PostgreSQL이 못 받는다), 짝 없는 서로게이트(UTF-8로 못 바꾼다), 공백 문자(SKU는 공백이 없다
+    # product_sku_normalized)만 거절한다.
+    if not 1 <= len(raw) <= _MAX_STR_LENGTH or chr(0) in raw or any(char.isspace() for char in raw):
         raise _BadCursor
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _BadCursor from None
     return raw
 
 
@@ -77,8 +88,9 @@ def encode_cursor(keyset, direction, values, inclusive=False):
     payload = {"l": keyset.name, "d": direction, "k": [_encode_value(kind, v) for (_, kind), v in zip(keyset.fields, values)]}
     if inclusive:
         payload["i"] = 1
-    text = json.dumps(payload, separators=(",", ":"))
-    return base64.urlsafe_b64encode(text.encode("ascii")).decode("ascii").rstrip("=")
+    # ensure_ascii=False: 한글 SKU가 문자당 6바이트(\uXXXX)로 부풀어 cursor가 한도를 넘지 않게 한다.
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
 
 
 def decode_cursor(keyset, raw):
@@ -86,7 +98,8 @@ def decode_cursor(keyset, raw):
     if not 1 <= len(raw) <= _MAX_CURSOR_LENGTH or not _CURSOR_CHARS.fullmatch(raw):
         raise _BadCursor
     try:
-        payload = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+        # 바이트를 그대로 json.loads에 주면 UTF-16/32도 받아들이므로 UTF-8로 먼저 엄격히 푼다.
+        payload = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode("utf-8"))
     except (ValueError, RecursionError):
         raise _BadCursor from None
     if not isinstance(payload, dict) or payload.get("l") != keyset.name or payload.get("d") not in (NEXT, PREVIOUS):
@@ -121,6 +134,22 @@ def _after(keyset, values, direction, inclusive):
     if len(values) > 1:
         condition &= Q(**{f"{keyset.fields[0][0]}__{suffix}e": values[0]})
     return condition
+
+
+@contextmanager
+def _consistent_read():
+    """건수, 쪽의 키, 반대쪽 확인, 쪽의 행을 한 스냅숏에서 읽는다(REPEATABLE READ, 읽기 전용 트랜잭션).
+
+    읽는 사이에 다른 요청이 쓰면 READ COMMITTED에서는 키와 행이 어긋나 쪽이 짧거나 필터에서 빠진 행이 섞인다.
+    이미 트랜잭션 안이면(테스트, ATOMIC_REQUESTS) 격리 수준을 바꿀 수 없으므로 그대로 둔다.
+    """
+    if connection.in_atomic_block:
+        yield
+        return
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        yield
 
 
 class KeysetPagination(BasePagination):
@@ -180,37 +209,41 @@ class KeysetPagination(BasePagination):
         natural = [prefix + lookup for lookup in lookups]
         reverse = [("" if keyset.descending else "-") + lookup for lookup in lookups]
 
-        self.count = queryset.count()
-        direction, boundary, inclusive = cursor if cursor else (NEXT, None, False)
+        with _consistent_read():
+            self.count = queryset.count()
+            direction, boundary, inclusive = cursor if cursor else (NEXT, None, False)
 
-        keys = queryset.order_by(*(natural if direction == NEXT else reverse))
-        if boundary is not None:
-            keys = keys.filter(_after(keyset, boundary, direction, inclusive))
-        # 한 행 더 읽어 같은 방향에 더 있는지 안다.
-        page_keys = list(keys.values_list(*lookups)[: size + 1])
-        more = len(page_keys) > size
-        page_keys = page_keys[:size]
-        if direction == PREVIOUS:
-            page_keys.reverse()
+            keys = queryset.order_by(*(natural if direction == NEXT else reverse))
+            if boundary is not None:
+                keys = keys.filter(_after(keyset, boundary, direction, inclusive))
+            # 한 행 더 읽어 같은 방향에 더 있는지 안다.
+            page_keys = list(keys.values_list(*lookups)[: size + 1])
+            more = len(page_keys) > size
+            page_keys = page_keys[:size]
+            if direction == PREVIOUS:
+                page_keys.reverse()
 
-        # 반대쪽 cursor. 쪽이 비었으면 cursor 키 자리가 경계이고 포함 여부를 뒤집는다.
-        opposite = PREVIOUS if direction == NEXT else NEXT
-        if page_keys:
-            edge = page_keys[0] if direction == NEXT else page_keys[-1]
-            edge_inclusive = False
-        else:
-            edge, edge_inclusive = boundary, not inclusive
-        # 첫 쪽(cursor 없음)은 앞이 없다. cursor가 있으면 반대쪽에 행이 남았는지 한 번 확인한다.
-        has_opposite = cursor is not None and queryset.filter(_after(keyset, edge, opposite, edge_inclusive)).exists()
-        same = encode_cursor(keyset, direction, page_keys[-1 if direction == NEXT else 0]) if page_keys and more else None
-        other = encode_cursor(keyset, opposite, edge, edge_inclusive) if has_opposite else None
-        self.next_cursor, self.previous_cursor = (same, other) if direction == NEXT else (other, same)
+            # 반대쪽 cursor. 쪽이 비었으면 cursor 키 자리가 경계이고 포함 여부를 뒤집는다.
+            opposite = PREVIOUS if direction == NEXT else NEXT
+            if page_keys:
+                edge = page_keys[0] if direction == NEXT else page_keys[-1]
+                edge_inclusive = False
+            else:
+                edge, edge_inclusive = boundary, not inclusive
+            # 첫 쪽(cursor 없음)은 앞이 없다. cursor가 있으면 반대쪽에 행이 남았는지 한 번 확인한다.
+            has_opposite = cursor is not None and queryset.filter(_after(keyset, edge, opposite, edge_inclusive)).exists()
+            same = encode_cursor(keyset, direction, page_keys[-1 if direction == NEXT else 0]) if page_keys and more else None
+            other = encode_cursor(keyset, opposite, edge, edge_inclusive) if has_opposite else None
+            self.next_cursor, self.previous_cursor = (same, other) if direction == NEXT else (other, same)
 
-        if not page_keys:
-            return []
-        prepare = getattr(view, "prepare_page", None)
-        rows = queryset.filter(**{f"{lookups[-1]}__in": [key[-1] for key in page_keys]}).order_by(*natural)
-        return list(prepare(rows) if prepare else rows)
+            if not page_keys:
+                return []
+            prepare = getattr(view, "prepare_page", None)
+            # 키 조회가 정한 행만 읽는다. 뷰의 필터를 다시 걸지 않으므로 스냅숏 밖(트랜잭션 안인 환경)에서도
+            # 읽는 사이에 필터에서 빠진 행 때문에 쪽이 짧아지지 않는다.
+            rows = queryset.model._default_manager.filter(**{f"{lookups[-1]}__in": [key[-1] for key in page_keys]})
+            rows = rows.order_by(*natural)
+            return list(prepare(rows) if prepare else rows)
 
     def get_paginated_response(self, data):
         return Response(
