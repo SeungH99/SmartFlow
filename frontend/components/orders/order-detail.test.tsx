@@ -550,7 +550,7 @@ describe("confirming", () => {
     expect(screen.queryByRole("button", { name: "주문 확정" })).toBeNull();
   });
 
-  test("409 ORDER_STATE_CONFLICT on a save when the draft moved on: the edits stay and the next save starts from the latest version", async () => {
+  test("409 ORDER_STATE_CONFLICT on a save when the draft moved on: the form shows the server lines, the edits are dropped and no stale edit is sent", async () => {
     const user = userEvent.setup();
     render(tree("SALES"));
     await loaded();
@@ -565,12 +565,21 @@ describe("confirming", () => {
     const alert = await shown("state-conflict-alert");
     expect(alert.textContent).toContain("버전 5");
     expect(alert.textContent).toContain("다른 곳에서 고쳐 버전이 달라졌습니다.");
-    expect(alert.textContent).toContain("고친 내용은 그대로 있습니다.");
-    expect(qty(1, 1).value).toBe("400");
+    expect(alert.textContent).not.toContain("그대로 있습니다");
+    expect(document.activeElement).toBe(alert);
+    await waitFor(() => expect(qty(1, 1).value).toBe("120"));
+    expect(qty(3, 2).value).toBe("7");
+    // Not dirty: no unsaved-edit notice, [수정 취소] is gone and [주문 확정] is the way on.
+    expect(screen.queryByText("저장하지 않은 수정이 있습니다")).toBeNull();
+    expect(screen.queryByRole("button", { name: "수정 취소" })).toBeNull();
+    expect((screen.getByRole("button", { name: "주문 확정" }) as HTMLButtonElement).disabled).toBe(false);
 
-    api.apiWrite.mockResolvedValue(ok(orderBody({ version: 6, lines: [line(1, 400), line(3, 5)] })));
-    await user.click(saveButton());
+    // The next confirm is for the latest saved version and carries no old edit; nothing was sent on top of version 5.
+    api.apiWrite.mockResolvedValue(ok(orderBody({ status: "CONFIRMED", version: 6, lines: [line(1, 120), line(3, 7)] })));
+    await user.click(confirmButton());
     await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(2));
+    expect(sent()[1].body).toEqual({ version: 5 });
+    expect(JSON.stringify(sent()[1].body)).not.toContain("400");
     expect((sent()[1].body as { version: number }).version).toBe(5);
   });
 

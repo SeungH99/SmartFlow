@@ -160,7 +160,7 @@ export function OrderDetail({ orderId, onShipAll }: { orderId: string; onShipAll
 
 // ---- the loaded order --------------------------------------------------------------------------------------------------
 
-type ConflictState = { current: { status: Order["status"]; version: number }; label: string; requestId?: string; keptEdits: boolean };
+type ConflictState = { current: { status: Order["status"]; version: number }; label: string; requestId?: string };
 type ShortageState = { rows: readonly Shortage[]; requestId?: string; code?: string; status?: number };
 
 function useDetailLinks(orgId: string, userId: string, orderNo: string, fallback: string) {
@@ -224,8 +224,7 @@ function OrderView({
   const [lines, setLines] = useState<DraftLine[]>(() => linesFromOrder(order.lines));
   const linesRef = useRef(lines);
   linesRef.current = lines;
-  // The version the edits are based on: the saved order they were read from, or the latest read after a conflict (the person's
-  // edits stay and the next save starts from the latest version).
+  // The version the edits are based on: the saved order they were read from (a conflict drops the edits and takes the latest).
   const baseVersion = useRef(order.version);
   const reseedNext = useRef(false);
   const [submitted, setSubmitted] = useState(false);
@@ -385,7 +384,8 @@ function OrderView({
     await refreshOrder();
   }
 
-  // A conflict names the order as it is now. The page reads it again (and the edits of a draft stay).
+  // A conflict names the order as it is now. The page reads it again and shows it: the form takes the latest lines and the local
+  // edits are dropped (user decision 2026-12-08), so no later save is sent on top of the latest version with old edits.
   async function stateConflict(problem: Problem | undefined, which: "save" | "confirm") {
     const found = problem?.code === "ORDER_STATE_CONFLICT" ? problem.stateConflict : undefined;
     reseedNext.current = false;
@@ -394,9 +394,8 @@ function OrderView({
     const status = (latest?.status ?? found?.currentStatus) as Order["status"] | undefined;
     const version = latest?.version ?? found?.currentVersion;
     if (!status || version === undefined) return;
-    const stays = status === "DRAFT" && isDraftChanged(linesRef.current);
-    if (status === "DRAFT") baseVersion.current = version;
-    setConflict({ current: { status, version }, label: label[which], requestId: problem?.requestId, keptEdits: stays });
+    if (latest && latest.status === "DRAFT") seed(latest);
+    setConflict({ current: { status, version }, label: label[which], requestId: problem?.requestId });
   }
 
   async function afterSave(result: WriteOutcome | null) {
@@ -885,7 +884,6 @@ function StateConflictAlert({ conflict, alertRef }: { conflict: ConflictState; a
       </span>
       <br />
       {`${sentence} ${conflict.label} 요청은 적용되지 않았습니다.`}
-      {conflict.keptEdits && " 고친 내용은 그대로 있습니다. 확인한 뒤 다시 저장하세요."}
     </InlineAlert>
   );
 }
