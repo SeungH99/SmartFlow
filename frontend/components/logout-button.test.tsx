@@ -48,7 +48,7 @@ test("머리글에서는 오류 알림이 버튼 아래 오른쪽 끝에 떠서 
 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe("로그아웃 상태를 확인하지 못했습니다. 연결을 확인한 후 다시 시도하세요.");
-  for (const name of ["absolute", "top-full", "right-0", "mt-2", "w-75", "z-popover"]) {
+  for (const name of ["absolute", "top-full", "right-0", "mt-2", "w-75", "max-w-[80vw]", "z-popover"]) {
     expect(alert.className.split(/\s+/)).toContain(name);
   }
 });

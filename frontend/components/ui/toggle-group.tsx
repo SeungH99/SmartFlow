@@ -79,7 +79,14 @@ function ToggleGroup({ className, ref, ...props }: ComponentProps<typeof ToggleG
   );
 }
 
-function ToggleGroupItem({ className, children, ...props }: ComponentProps<typeof ToggleGroupPrimitive.Item>) {
+// 칸의 라벨은 두 번 그려진다(원래 라벨과 ink 층의 복사본). 그래서 children은 글자와 숫자만 받는다.
+// 요소를 받으면 id, ref, 이벤트 핸들러, 상태가 복사본에도 중복된다. asChild도 같은 이유로 막는다(자식 하나를 칸으로 바꾸는 방식이라
+// ink 층을 넣을 자리가 없다). 아이콘이 필요하면 이 컴포넌트에 prop을 더해 안에서 같은 모양을 두 번 그린다.
+type ToggleGroupItemProps = Omit<ComponentProps<typeof ToggleGroupPrimitive.Item>, "asChild" | "children"> & {
+  children: string | number;
+};
+
+function ToggleGroupItem({ className, children, ...props }: ToggleGroupItemProps) {
   return (
     <ToggleGroupPrimitive.Item
       data-slot="toggle-group-item"

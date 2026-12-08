@@ -37,7 +37,7 @@ export function LogoutButton({ floatingAlert = false }: { floatingAlert?: boolea
       <Button type="button" loading={loading} loadingLabel="로그아웃 중" onClick={submit}>로그아웃</Button>
       {error && (
         <InlineAlert tone="danger" title={error}
-          className={cn(floatingAlert && "absolute top-full right-0 z-popover mt-2 w-75")} />
+          className={cn(floatingAlert && "absolute top-full right-0 z-popover mt-2 w-75 max-w-[80vw]")} />
       )}
     </div>
   );

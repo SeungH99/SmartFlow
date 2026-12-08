@@ -307,7 +307,7 @@ test("border-invalid는 오류 입력 테두리를 danger-text로 칠한다", ()
   assert.match(ruleOf("aria-invalid:border-invalid"), /border-color: var\(--danger-text\)/);
 });
 
-test("press-motion은 정밀 포인터와 no-preference에서만 shift-btn과 scale-btn-press로 움직인다", () => {
+test("press-motion은 모든 포인터에서 색만 전환하고, 정밀 포인터와 no-preference에서만 shift-btn과 scale-btn-press로 움직인다", () => {
   const [pressMotion] = atRules(globals, "utility").filter(({ name }) => name === "press-motion");
   assert.ok(pressMotion, "press-motion 유틸리티가 없다");
   const body = squash(pressMotion.body);
@@ -315,13 +315,17 @@ test("press-motion은 정밀 포인터와 no-preference에서만 shift-btn과 sc
   assert.ok(body.includes("@media (prefers-reduced-motion: no-preference)"));
   assert.ok(body.includes("var(--shift-btn)"));
   assert.ok(body.includes("var(--scale-btn-press)"));
-  // 컴파일 결과: 조건이 두 겹으로 감싸고, 조건 밖에는 transform 규칙이 없다.
   const css = squash(compiler.build(["press-motion"]));
-  // build()는 앞서 넘긴 클래스도 함께 내므로 press-motion의 규칙을 선택자로 찾는다.
-  const opening = "@media (hover: hover) and (pointer: fine) { @media (prefers-reduced-motion: no-preference) { .press-motion {";
-  assert.ok(css.includes(opening), "두 조건 안에 press-motion 규칙이 있어야 한다");
-  assert.equal(css.indexOf(".press-motion"), css.indexOf(opening) + opening.length - ".press-motion {".length);
-  const compiled = css.slice(css.indexOf(opening));
+  const colors = "color, background-color, border-color, text-decoration-color, fill, stroke";
+  // 조건 밖(터치 포함): 색 전환만 있고 transform은 목록에 없다. 시간은 dur-hover라 reduced-motion에서는 0ms다.
+  const base = `.press-motion { transition-property: ${colors}; transition-duration: var(--tw-duration, var(--dur-hover)); transition-timing-function: var(--ease-enter);`;
+  assert.ok(css.includes(base), "조건 밖에 색 전환이 있어야 한다");
+  const opening = `${base} @media (hover: hover) and (pointer: fine) { @media (prefers-reduced-motion: no-preference) { transition-property: ${colors}, transform;`;
+  assert.ok(css.includes(opening), "transform은 두 조건 안에서만 전환 목록에 더해진다");
+  // transform을 바꾸는 규칙은 두 조건 안에만 있다.
+  const compiled = css.slice(css.indexOf(".press-motion"));
+  assert.equal(compiled.indexOf("transform: translateY"), compiled.indexOf(opening) + compiled.slice(compiled.indexOf(opening)).indexOf("transform: translateY"));
+  assert.ok(compiled.indexOf("transform: translateY") > compiled.indexOf(opening));
   assert.match(compiled, /:hover[^{]*\{ transform: translateY\(calc\(var\(--shift-btn\) \* -1\)\);/);
   assert.match(compiled, /:active[^{]*\{ transform: translateY\(var\(--shift-btn\)\) scale\(var\(--scale-btn-press\)\);/);
   // 이름이 motion-으로 시작하면 진입·퇴장 모션 검사와 섞인다.
@@ -330,6 +334,13 @@ test("press-motion은 정밀 포인터와 no-preference에서만 shift-btn과 sc
   assert.ok(body.includes("var(--dur-hover)"));
   assert.ok(body.includes("transition-duration: var(--dur-press)"));
   assert.ok(body.includes("transition-timing-function: var(--ease-enter)"));
+});
+
+test("모바일 메뉴 패널은 tonal 버튼과 같은 면이 아니다", () => {
+  // [로그아웃]은 bg-surface-3(테두리 투명)라 패널이 같은 면이면 버튼이 보이지 않는다. 오버레이 면은 surface-1이다(V3).
+  const panel = globals.match(/\.mobile-panel\s*\{[^}]*\}/)[0];
+  assert.match(panel, /background:\s*var\(--bg-surface-1\);/);
+  assert.equal(semantic["--bg-surface-1"] === semantic["--bg-surface-3"], false);
 });
 
 test("page-enter는 이동 없이 투명도만 dur-control, ease-enter로 들어오고 퇴장과 transition이 없다", () => {
@@ -440,7 +451,7 @@ test("disabled·제출 중·오류 모양은 hover·active·포커스 모양보�
   // hover 색을 받지 않게 한다(옛 .button 규칙에서 실제로 났던 버그다).
   const order = [
     "hover:bg-accent-hover", "focus-visible:border-control-hover", "active:bg-accent-active",
-    "disabled:bg-surface-1", "aria-busy:bg-accent-active", "aria-invalid:border-danger-border",
+    "disabled:bg-surface-2", "aria-busy:bg-accent-active", "aria-invalid:border-invalid",
   ];
   const css = compiler.build(order);
   const positions = order.map((name) => css.indexOf(selector(name)));

@@ -75,7 +75,8 @@ test("움직임은 press-motion 하나다. 글자 있는 ghost에는 없고 roun
   );
   for (const name of ["확정", "취소", "버리기", "아이콘"]) expect(classes(name)).toContain("press-motion");
   expect(classes("글자")).not.toContain("press-motion");
-  // press-motion은 transform까지 전환한다. CSS에서 뒤에 오는 transition-colors가 있으면 그것이 이겨 transform이 튄다.
+  // press-motion은 색 전환(터치 포함)과 transform 전환(정밀 포인터)을 함께 정한다. 뒤에 오는 transition-colors가 있으면 그것이 이겨 transform이 튄다.
+  // 규칙 자체(조건 밖 색 전환, 조건 안 transform)는 tests/design-tokens.test.mjs가 컴파일 결과로 확인한다.
   for (const name of ["확정", "취소", "버리기", "아이콘"]) expect(classes(name)).not.toContain("transition-colors");
   expect(classes("글자")).toContain("transition-colors");
   // scale-*는 금지 클래스다. 누름의 0.985배는 press-motion 안에만 있다.

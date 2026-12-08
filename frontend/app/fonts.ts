@@ -15,11 +15,14 @@ export const familjenGrotesk = localFont({
 });
 
 // 라틴 고정폭(수량, ID, 코드). 굵기 400과 500 두 파일이다.
+// adjustFontFallback을 끈다. 기본값(Arial)은 비례폭 대체 서체를 스택 맨 앞에 끼워 넣어, 서체가 로드되기 전에
+// 고정폭 글자가 비례폭으로 그려진다. 끄면 --font-mono 스택의 고정폭 대체(ui-monospace 등)가 먼저 쓰인다.
 export const ibmPlexMono = localFont({
   src: [
     { path: "./fonts/IBMPlexMono-Regular.woff2", weight: "400", style: "normal" },
     { path: "./fonts/IBMPlexMono-Medium.woff2", weight: "500", style: "normal" },
   ],
+  adjustFontFallback: false,
   variable: "--font-ibm-plex-mono",
 });
 

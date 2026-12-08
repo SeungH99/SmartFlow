@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { ArrowLeft } from "lucide-react";
+import { Icon } from "./icon";
 import { FocusHeading } from "./navigation-focus";
 import { ReloadButton } from "./reload-button";
 
@@ -45,7 +47,7 @@ export function AccountPage({ title, actions, backHref, children }: {
         {backHref && (
           <a href={backHref}
             className="inline-flex items-center gap-1 self-start text-caption min-h-5.5 pointer-coarse:min-h-11 max-md:min-h-11">
-            <span aria-hidden="true">←</span>
+            <Icon icon={ArrowLeft} />
             돌아가기
           </a>
         )}

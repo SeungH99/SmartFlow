@@ -58,7 +58,9 @@ test("돌아가기 링크는 있을 때만 제목 위에 놓인다", () => {
   rerender(<AccountPage title="조직 선택" backHref="/o/acme/orders#switch-organization"><p>본문</p></AccountPage>);
   const back = screen.getByRole("link", { name: "돌아가기" });
   expect(back.getAttribute("href")).toBe("/o/acme/orders#switch-organization");
-  expect(back.textContent).toBe("←돌아가기");
+  expect(back.textContent).toBe("돌아가기");
+  // 화살표는 글자가 아니라 Icon(16px, 장식)이다.
+  expect(back.querySelector("[data-slot='icon']")!.getAttribute("aria-hidden")).toBe("true");
   // 터치와 768px 미만에서 44px 이상이다.
   expect(classes(back)).toEqual(expect.arrayContaining(["pointer-coarse:min-h-11", "max-md:min-h-11", "self-start"]));
   const heading = screen.getByRole("heading", { level: 1 });

@@ -211,13 +211,17 @@
    위로 가고, 누르면 shift-btn만큼 아래로 가며 scale-btn-press배가 된다. 터치에서는 움직이지 않고,
    reduced-motion에서는 이동과 scale을 없앤다. scale-* 클래스는 금지라서 scale은 여기에서만 CSS로 쓴다.
    transform은 Tailwind의 translate·scale 속성(개별 속성)과 겹치지 않는다. 비활성, 제출 중에는 움직이지 않는다.
-   transition-property는 transition-colors가 정하는 색 목록에 transform을 더한 것이다. */
+   색 전환은 모든 포인터에서 하고(터치에서도 hover 색과 눌린 색이 바뀐다. reduced-motion에서는 dur-hover가 0ms다),
+   transform은 정밀 포인터에서만 그 목록에 더한다. transition-colors와 함께 쓰면 뒤에 오는 transition-colors가
+   transition-property를 덮어 transform 전환이 사라지므로 버튼에는 transition-colors를 붙이지 않는다. */
 @utility press-motion {
+  transition-property: color, background-color, border-color, text-decoration-color, fill, stroke;
+  transition-duration: var(--tw-duration, var(--dur-hover));
+  transition-timing-function: var(--ease-enter);
+
   @media (hover: hover) and (pointer: fine) {
     @media (prefers-reduced-motion: no-preference) {
       transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, transform;
-      transition-duration: var(--tw-duration, var(--dur-hover));
-      transition-timing-function: var(--ease-enter);
 
       &:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
         transform: translateY(calc(var(--shift-btn) * -1));
@@ -696,7 +700,7 @@
       padding: 16px;
       border: 1px solid var(--border-panel);
       border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-      background: var(--bg-surface-3);
+      background: var(--bg-surface-1);
       box-shadow: var(--shadow-popover);
     }
   }

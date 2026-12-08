@@ -68,6 +68,8 @@ test("fonts.ts는 세 서체를 next/font/local로 싣고 Pretendard만 preload�
   assert.match(call("--font-pretendard"), /preload: false/);
   assert.doesNotMatch(call("--font-familjen-grotesk"), /preload/);
   assert.doesNotMatch(call("--font-ibm-plex-mono"), /preload/);
+  // Plex Mono는 비례폭 Arial 대체를 끼우지 않는다. 고정폭 대체는 --font-mono 스택이 맡는다.
+  assert.match(call("--font-ibm-plex-mono"), /adjustFontFallback: false/);
   // src는 fonts.ts 기준 상대 경로이고 실제 파일을 가리킨다.
   for (const [, path] of source.matchAll(/"\.\/fonts\/([^"]+)"/g)) {
     assert.ok(existsSync(fontsUrl(path)), `${path} 없음`);

@@ -7,8 +7,9 @@ import { Spinner } from "./spinner";
 // DESIGN Button: 알약(rounded-btn), 높이 36px(터치 44px), 좌우 16px, button 14/20/500, 아이콘 16px, 간격 8px.
 // 테두리는 1px 투명이다. 변형마다 색을 칠하지 않으므로 면의 밝기만 바뀌고 크기는 흔들리지 않는다.
 // 움직임(press-motion)은 정밀 포인터에서만, 비활성과 제출 중과 글자 있는 ghost에는 없다(DESIGN Button).
-// press-motion은 색과 transform의 transition-property를 함께 정한다. transition-colors와 함께 쓰면 CSS에서 뒤에 오는
-// transition-colors가 이겨 transform이 전환되지 않으므로, 움직이는 버튼에는 transition-colors를 붙이지 않는다.
+// press-motion은 모든 포인터에서 색을 전환하고(터치 포함), 정밀 포인터에서만 transform을 그 목록에 더한다.
+// transition-colors와 함께 쓰면 CSS에서 뒤에 오는 transition-colors가 이겨 transform이 전환되지 않으므로,
+// 움직이는 버튼에는 transition-colors를 붙이지 않는다.
 const buttonVariants = cva(
   [
     "inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-btn border border-transparent px-4",
