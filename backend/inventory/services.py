@@ -1,8 +1,9 @@
 """재고 쓰기 서비스. 잔고와 원장은 이 모듈만 기록한다.
 
-receive는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
+receive, reserve_order_lines, ship_order_lines는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
 """
 
+import datetime
 from dataclasses import dataclass
 
 from django.utils import timezone
@@ -10,6 +11,7 @@ from rest_framework.exceptions import NotFound
 
 from catalog.models import Product
 from config.api_exceptions import InvalidInput, StorageIntegrityError
+from idempotency.service import DeterministicConflict
 from inventory.models import STOCK_LIMIT, MovementType, Receipt, StockBalance, StockMovement
 
 
@@ -69,3 +71,159 @@ def receive(organization_id, membership, product_id, quantity):
     balance.on_hand = new_on_hand
     balance.updated_at = now
     return ReceiveResult(receipt=receipt, product=product, balance=balance, movement=movement)
+
+
+@dataclass
+class ReserveResult:
+    now: datetime.datetime  # 잠금을 모두 얻은 뒤 읽은 단일 시각(R21). 주문 전이 시각도 이 값을 쓴다.
+    movements: list
+
+
+# 출고도 같은 모양(시각과 원장 행)을 돌려준다.
+ShipResult = ReserveResult
+
+
+def record_reserve_movement(organization_id, membership, line, now):
+    """RESERVE 원장 1행(on_hand_delta 0, reserved_delta +수량)을 쓴다."""
+    return StockMovement.objects.create(
+        org_id=organization_id,
+        product_id=line.product_id,
+        type=MovementType.RESERVE,
+        on_hand_delta=0,
+        reserved_delta=line.quantity,
+        actor_user_id=membership.user_id,
+        occurred_at=now,
+        order_line_id=line.id,
+    )
+
+
+def apply_reserved(organization_id, balance, quantity, now):
+    """잠근 잔고 행의 reserved를 수량만큼 올린다. 행 잠금을 쥔 채이므로 읽어 둔 값에 더해도 안전하다."""
+    new_reserved = balance.reserved + quantity
+    StockBalance.objects.filter(org_id=organization_id, product_id=balance.product_id).update(
+        reserved=new_reserved, updated_at=now
+    )
+    balance.reserved = new_reserved
+    balance.updated_at = now
+
+
+def reserve_order_lines(organization_id, membership, lines):
+    """주문 품목 전체를 한 번에 예약한다(확정). lines는 id, product_id, quantity를 가진 주문 품목 목록이다.
+
+    - 잔고 행을 product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다(R19). 호출하는 쪽이 주문 행을 먼저 잠가야 한다.
+      돌려받은 행 수가 품목 수와 다르면 StorageIntegrityError(500)이고 0 잔고를 암묵적으로 만들지 않는다.
+    - 모든 품목의 available(on_hand - reserved)을 비교해 부족한 품목을 전부 모아 INSUFFICIENT_STOCK(409)을 낸다.
+      검사는 쓰기 전에 끝나므로 부족하면 아무것도 바뀌지 않는다(shortages는 sku 오름차순).
+    - 충분하면 product_id 오름차순으로 품목마다 RESERVE 원장 1행과 잔고 reserved 증가를 쓴다.
+    - 시각은 잠금을 모두 얻은 뒤 한 번 읽어 원장 occurred_at과 잔고 updated_at에 쓰고 ReserveResult.now로 돌려준다.
+    """
+    if membership.org_id != organization_id:
+        raise ValueError("멤버십이 요청한 조직과 다릅니다.")
+    ordered = sorted(lines, key=lambda line: line.product_id)
+    product_ids = [line.product_id for line in ordered]
+    if not ordered or len(set(product_ids)) != len(product_ids):
+        raise StorageIntegrityError(f"order_lines_invalid org={organization_id} lines={len(ordered)}")
+
+    locked = list(
+        StockBalance.objects.select_for_update()
+        .filter(org_id=organization_id, product_id__in=product_ids)
+        .order_by("product_id")
+    )
+    if len(locked) != len(ordered):
+        raise StorageIntegrityError(
+            f"stock_balance_missing org={organization_id} lines={len(ordered)} rows={len(locked)}"
+        )
+    balances = {balance.product_id: balance for balance in locked}
+
+    available = {product_id: balance.on_hand - balance.reserved for product_id, balance in balances.items()}
+    short = [line for line in ordered if line.quantity > available[line.product_id]]
+    if short:
+        skus = dict(
+            Product.objects.filter(org_id=organization_id, id__in=[line.product_id for line in short]).values_list(
+                "id", "sku"
+            )
+        )
+        rows = sorted(
+            (skus[line.product_id], line.product_id, line.quantity, available[line.product_id]) for line in short
+        )
+        shortages = [
+            {"sku": sku, "requested_quantity": requested, "available": free} for sku, _, requested, free in rows
+        ]
+        raise DeterministicConflict("INSUFFICIENT_STOCK", extra={"shortages": shortages})
+
+    # 잠금을 얻은 뒤의 시각을 쓴다(R21).
+    now = timezone.now()
+    movements = []
+    for line in ordered:
+        movements.append(record_reserve_movement(organization_id, membership, line, now))
+        apply_reserved(organization_id, balances[line.product_id], line.quantity, now)
+    return ReserveResult(now=now, movements=movements)
+
+
+def record_ship_movement(organization_id, membership, line, now):
+    """SHIP 원장 1행(on_hand_delta -수량, reserved_delta -수량)을 쓴다."""
+    return StockMovement.objects.create(
+        org_id=organization_id,
+        product_id=line.product_id,
+        type=MovementType.SHIP,
+        on_hand_delta=-line.quantity,
+        reserved_delta=-line.quantity,
+        actor_user_id=membership.user_id,
+        occurred_at=now,
+        order_line_id=line.id,
+    )
+
+
+def apply_shipped(organization_id, balance, quantity, now):
+    """잠근 잔고 행의 on_hand와 reserved를 함께 수량만큼 내린다. 행 잠금을 쥔 채이므로 읽어 둔 값에서 빼도 안전하다."""
+    new_on_hand = balance.on_hand - quantity
+    new_reserved = balance.reserved - quantity
+    StockBalance.objects.filter(org_id=organization_id, product_id=balance.product_id).update(
+        on_hand=new_on_hand, reserved=new_reserved, updated_at=now
+    )
+    balance.on_hand = new_on_hand
+    balance.reserved = new_reserved
+    balance.updated_at = now
+
+
+def ship_order_lines(organization_id, membership, lines):
+    """주문 품목 전체를 한 번에 출고한다. lines는 id, product_id, quantity를 가진 주문 품목 목록이다.
+
+    - 잔고 행을 product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다(R19). 호출하는 쪽이 주문 행을 먼저 잠가야 한다.
+      T6의 일괄 출고는 주문을 id 오름차순으로 잠근 뒤 주문마다 이 함수를 부른다.
+      돌려받은 행 수가 품목 수와 다르면 StorageIntegrityError(500)이고 0 잔고를 암묵적으로 만들지 않는다.
+    - 품목마다 on_hand >= 수량이고 reserved >= 수량이어야 한다. 아니면 확정이 예약을 남겼다는 계약이 깨진 것이므로
+      StorageIntegrityError(500)이다. 검사는 쓰기 전에 끝나므로 아무것도 바뀌지 않는다.
+    - 정상이면 product_id 오름차순으로 품목마다 SHIP 원장 1행과 잔고 on_hand, reserved 감소를 쓴다.
+    - 시각은 잠금을 모두 얻은 뒤 한 번 읽어 원장 occurred_at과 잔고 updated_at에 쓰고 ShipResult.now로 돌려준다(R21).
+    """
+    if membership.org_id != organization_id:
+        raise ValueError("멤버십이 요청한 조직과 다릅니다.")
+    ordered = sorted(lines, key=lambda line: line.product_id)
+    product_ids = [line.product_id for line in ordered]
+    if not ordered or len(set(product_ids)) != len(product_ids):
+        raise StorageIntegrityError(f"order_lines_invalid org={organization_id} lines={len(ordered)}")
+
+    locked = list(
+        StockBalance.objects.select_for_update()
+        .filter(org_id=organization_id, product_id__in=product_ids)
+        .order_by("product_id")
+    )
+    if len(locked) != len(ordered):
+        raise StorageIntegrityError(
+            f"stock_balance_missing org={organization_id} lines={len(ordered)} rows={len(locked)}"
+        )
+    balances = {balance.product_id: balance for balance in locked}
+
+    for line in ordered:
+        balance = balances[line.product_id]
+        if balance.on_hand < line.quantity or balance.reserved < line.quantity:
+            raise StorageIntegrityError(f"reserved_below_shipment org={organization_id} line={line.id}")
+
+    # 잠금을 얻은 뒤의 시각을 쓴다(R21).
+    now = timezone.now()
+    movements = []
+    for line in ordered:
+        movements.append(record_ship_movement(organization_id, membership, line, now))
+        apply_shipped(organization_id, balances[line.product_id], line.quantity, now)
+    return ShipResult(now=now, movements=movements)

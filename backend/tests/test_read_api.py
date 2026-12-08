@@ -15,6 +15,7 @@ from catalog.models import Product
 from config.serializer_fields import UtcDateTimeField
 from inventory.models import MovementType, Receipt, StockBalance, StockMovement
 from organizations.models import Membership, User
+from order_helpers import make_order
 
 # 이 모듈의 fixture와 보조 함수는 인증 테스트와 같은 것을 쓴다.
 from test_auth import (  # noqa: F401
@@ -404,11 +405,17 @@ def test_movements_reports_every_malformed_filter_together(browser, seeded):
     assert [error["field"] for error in problem["errors"]] == ["/product_id", "/receipt_id"]
 
 
-def test_movements_order_id_is_rejected_until_orders_exist(browser, seeded):
+def test_movements_order_id_filter_behaviour(browser, seeded):
+    """order_id: 형식 오류만 400, 현재 조직에 없는 주문은 404, 있는 주문은 200(R24)."""
     sign_in(browser, "admin-a")
-    for value in (str(uuid.uuid4()), "not-uuid", ""):
-        problem = assert_problem(browser.get(BASE_A + "stock-movements/", {"order_id": value}), 400, "INVALID_INPUT")
+    url = BASE_A + "stock-movements/"
+    for value in ("not-uuid", ""):
+        problem = assert_problem(browser.get(url, {"order_id": value}), 400, "INVALID_INPUT")
         assert [error["field"] for error in problem["errors"]] == ["/order_id"]
+    assert_problem(browser.get(url, {"order_id": str(uuid.uuid4())}), 404, "NOT_FOUND")
+    order = make_order(ORG_A_ID, [("MUG-350-CR", 1)])
+    response = browser.get(url, {"order_id": str(order.id)})
+    assert response.status_code == 200 and response.json()["results"] == []
 
 
 def test_movements_unknown_or_foreign_ids_are_not_found_without_details(browser, seeded, evidence):

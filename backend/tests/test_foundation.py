@@ -25,6 +25,7 @@ from test_auth import (  # noqa: F401
     ORG_B_ID,
     assert_problem,
     browser,
+    csrf,
     fast_password_hashing,
     login,
     seeded,
@@ -49,6 +50,40 @@ class AdminOnlyProbe(OrganizationScopedMixin, APIView):
 
 class UndeclaredRolesProbe(OrganizationScopedMixin, APIView):
     def get(self, request, org_id):
+        return Response({})
+
+
+class MethodRolesProbe(OrganizationScopedMixin, APIView):
+    allowed_roles = ANY_ROLE
+    method_roles = {"GET": ANY_ROLE, "POST": (Role.ADMIN,)}
+
+    def get(self, request, org_id):
+        return Response({"method": "GET"})
+
+    def post(self, request, org_id):
+        return Response({"method": "POST"})
+
+    def delete(self, request, org_id):
+        return Response({"method": "DELETE"})
+
+
+class AdminFallbackProbe(OrganizationScopedMixin, APIView):
+    """목록에 없는 메서드는 allowed_roles로 판정한다."""
+
+    allowed_roles = (Role.ADMIN,)
+    method_roles = {"GET": ANY_ROLE}
+
+    def get(self, request, org_id):
+        return Response({})
+
+
+class MethodRolesOnlyProbe(OrganizationScopedMixin, APIView):
+    method_roles = {"GET": ANY_ROLE}
+
+    def get(self, request, org_id):
+        return Response({})
+
+    def post(self, request, org_id):
         return Response({})
 
 
@@ -99,6 +134,9 @@ urlpatterns = [
     path("api/v1/organizations/<str:org_id>/probe-any/", AnyRoleProbe.as_view()),
     path("api/v1/organizations/<str:org_id>/probe-admin/", AdminOnlyProbe.as_view()),
     path("api/v1/organizations/<str:org_id>/probe-undeclared/", UndeclaredRolesProbe.as_view()),
+    path("api/v1/organizations/<str:org_id>/probe-methods/", MethodRolesProbe.as_view()),
+    path("api/v1/organizations/<str:org_id>/probe-fallback/", AdminFallbackProbe.as_view()),
+    path("api/v1/organizations/<str:org_id>/probe-methods-only/", MethodRolesOnlyProbe.as_view()),
     path("probe/users/", UserPage.as_view()),
     path("probe/list/", ListPage.as_view()),
     path("probe/problem/<str:code>/", ProblemProbe.as_view()),
@@ -238,6 +276,73 @@ def test_inactive_membership_is_404_not_403(browser, seeded):
 def test_view_without_declared_roles_fails_closed(seeded):
     browser = Client(enforce_csrf_checks=True, raise_request_exception=True)
     login(browser, "admin-a")
+    with pytest.raises(ImproperlyConfigured):
+        browser.get(org_path(ORG_A_ID, "undeclared"))
+
+
+# 메서드별 역할 R26
+
+def sign_in_with_token(browser, username):
+    assert login(browser, username).status_code == 200
+    return csrf(browser)
+
+
+def call(browser, token, method, view):
+    return getattr(browser, method)(
+        org_path(ORG_A_ID, view),
+        content_type="application/json",
+        headers={"X-CSRFToken": token, "Origin": "http://testserver"},
+    )
+
+
+def test_method_roles_apply_per_method(browser, seeded):
+    token = sign_in_with_token(browser, "sales-a")
+    assert call(browser, token, "get", "methods").json() == {"method": "GET"}
+    assert_problem(call(browser, token, "post", "methods"), 403, "ROLE_REQUIRED")
+
+    token = sign_in_with_token(browser, "admin-a")
+    assert call(browser, token, "post", "methods").json() == {"method": "POST"}
+    assert call(browser, token, "get", "methods").status_code == 200
+
+
+def test_method_roles_keep_membership_and_authentication_checks(browser, seeded):
+    token = csrf(browser)
+    assert_problem(call(browser, token, "post", "methods"), 403, "AUTH_REQUIRED")
+    token = sign_in_with_token(browser, "admin-a")
+    response = browser.post(
+        org_path(ORG_B_ID, "methods"),
+        content_type="application/json",
+        headers={"X-CSRFToken": token, "Origin": "http://testserver"},
+    )
+    assert_problem(response, 404, "NOT_FOUND")
+
+
+def test_method_missing_from_method_roles_uses_allowed_roles_then_drf_decides(browser, seeded):
+    token = sign_in_with_token(browser, "sales-a")
+    # 목록에 없는 PUT은 allowed_roles(모든 역할)로 통과한 뒤 핸들러가 없으므로 405다.
+    assert_problem(call(browser, token, "put", "methods"), 405, "METHOD_NOT_ALLOWED")
+    # 목록에 없는 DELETE도 allowed_roles를 따른다.
+    assert call(browser, token, "delete", "methods").json() == {"method": "DELETE"}
+    # allowed_roles가 ADMIN뿐이면 목록에 없는 메서드는 SALES가 403이다.
+    assert call(browser, token, "get", "fallback").status_code == 200
+    assert_problem(call(browser, token, "delete", "fallback"), 403, "ROLE_REQUIRED")
+    token = sign_in_with_token(browser, "admin-a")
+    assert_problem(call(browser, token, "delete", "fallback"), 405, "METHOD_NOT_ALLOWED")
+
+
+def test_view_without_method_roles_behaves_as_before(browser, seeded):
+    token = sign_in_with_token(browser, "sales-a")
+    assert call(browser, token, "get", "any").status_code == 200
+    assert_problem(call(browser, token, "get", "admin"), 403, "ROLE_REQUIRED")
+
+
+def test_view_missing_a_role_declaration_still_fails_closed_with_method_roles(seeded):
+    browser = Client(enforce_csrf_checks=True, raise_request_exception=True)
+    token = sign_in_with_token(browser, "admin-a")
+    assert call(browser, token, "get", "methods-only").status_code == 200
+    # method_roles에도 allowed_roles에도 없는 메서드는 열어 두지 않는다.
+    with pytest.raises(ImproperlyConfigured):
+        call(browser, token, "post", "methods-only")
     with pytest.raises(ImproperlyConfigured):
         browser.get(org_path(ORG_A_ID, "undeclared"))
 

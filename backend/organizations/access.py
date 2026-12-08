@@ -7,6 +7,15 @@
 
 뷰가 쓸 값은 self.organization_id(UUID)와 self.membership(활성 Membership)이다.
 URL 경로의 인자 이름은 org_id여야 한다.
+
+같은 경로에 읽기와 쓰기가 함께 있으면 메서드별 역할(R26)을 선택 속성 method_roles로 선언한다.
+
+    class OrderList(OrganizationScopedMixin, ListAPIView):
+        allowed_roles = ANY_ROLE
+        method_roles = {"GET": ANY_ROLE, "POST": (Role.ADMIN, Role.SALES)}
+
+method_roles에 있는 메서드는 그 역할로, 없는 메서드는 allowed_roles로 판정한다(통과하면 DRF가 405를 낸다).
+method_roles를 선언하지 않은 뷰는 allowed_roles만 쓴다.
 """
 
 import uuid
@@ -42,7 +51,10 @@ class OrganizationAccess(BasePermission):
 
     def has_permission(self, request, view):
         allowed_roles = getattr(view, "allowed_roles", None)
-        if not allowed_roles:
+        method_roles = getattr(view, "method_roles", None) or {}
+        # method_roles의 항목이 있으면 그 메서드의 역할을, 없으면 allowed_roles를 쓴다.
+        roles = method_roles.get(request.method, allowed_roles)
+        if not roles:
             # 역할 선언을 빠뜨린 뷰는 열어 두지 않고 설정 오류로 드러낸다.
             raise ImproperlyConfigured(f"{type(view).__name__}에 allowed_roles를 선언해야 합니다.")
 
@@ -57,13 +69,14 @@ class OrganizationAccess(BasePermission):
 
         view.organization_id = org_id
         view.membership = membership
-        return membership.role in allowed_roles
+        return membership.role in roles
 
 
 class OrganizationScopedMixin:
-    """DRF 뷰에 섞어 쓴다. allowed_roles는 뷰마다 선언한다."""
+    """DRF 뷰에 섞어 쓴다. allowed_roles는 뷰마다 선언하고, 메서드별로 다르면 method_roles를 더한다."""
 
     permission_classes = [IsAuthenticated, OrganizationAccess]
     allowed_roles = ()
+    method_roles = None
     organization_id = None
     membership = None

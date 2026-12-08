@@ -1,0 +1,83 @@
+from django.db.models import Count, OuterRef, Prefetch, Subquery, Sum
+from django.db.models.functions import Coalesce
+from rest_framework import serializers
+
+from catalog.serializers import ProductSerializer
+from config.serializer_fields import UtcDateTimeField
+from sales.models import OrderLine, SalesOrder
+
+
+def annotate_order_summary(queryset):
+    """목록용 요약(line_count, first_product_name, total_quantity)을 상관 서브쿼리로 붙인다.
+
+    품목 수나 페이지 크기와 무관하게 쿼리 수가 일정하다. first_product_name은 position이 가장 작은
+    품목(같으면 품목 id 순)의 상품명이다(사용자 결정 2026-12-08: 입력한 순서).
+    """
+    lines = OrderLine.objects.filter(order=OuterRef("pk"))
+    per_order = lines.order_by().values("order")
+    return queryset.annotate(
+        line_count=Coalesce(Subquery(per_order.annotate(total=Count("id")).values("total")), 0),
+        total_quantity=Coalesce(Subquery(per_order.annotate(total=Sum("quantity")).values("total")), 0),
+        first_product_name=Subquery(lines.order_by("position", "id").values("product__name")[:1]),
+    )
+
+
+def order_detail_queryset(queryset=None):
+    """OrderDetailSerializer가 쿼리 없이 직렬화하도록 품목(position, id 순)과 상품을 한 번에 미리 읽는다.
+
+    쓰기 응답도 주문을 이 queryset으로 다시 읽어 같은 직렬화기에 넘긴다.
+    """
+    if queryset is None:
+        queryset = SalesOrder.objects.all()
+    return queryset.prefetch_related(
+        Prefetch("lines", queryset=OrderLine.objects.select_related("product").order_by("position", "id"))
+    )
+
+
+def order_detail_body(organization_id, order_id):
+    """쓰기 명령이 응답과 멱등 저장 본문으로 쓸 주문 상세를 다시 읽어 직렬화한다.
+
+    같은 트랜잭션 안에서 불러야 하고, 품목은 position, id 순이다.
+    """
+    order = order_detail_queryset(SalesOrder.objects.filter(org_id=organization_id)).get(id=order_id)
+    return OrderDetailSerializer(order).data
+
+
+class OrderListSerializer(serializers.Serializer):
+    """GET orders/의 한 행. 입력은 annotate_order_summary를 거친 SalesOrder다."""
+
+    id = serializers.UUIDField(read_only=True)
+    order_no = serializers.CharField(read_only=True)
+    status = serializers.CharField(read_only=True)
+    updated_at = UtcDateTimeField(read_only=True)
+    line_count = serializers.IntegerField(read_only=True)
+    first_product_name = serializers.CharField(read_only=True, allow_null=True)
+    total_quantity = serializers.IntegerField(read_only=True)
+
+
+class OrderLineSerializer(serializers.Serializer):
+    id = serializers.UUIDField(read_only=True)
+    product = ProductSerializer(read_only=True)
+    quantity = serializers.IntegerField(read_only=True)
+
+
+class OrderDetailSerializer(serializers.Serializer):
+    """주문 상세(R22). GET orders/{id}/와 쓰기 응답(생성, 수정, 확정, 출고)이 같은 모양을 쓴다.
+
+    입력은 order_detail_queryset으로 읽은 SalesOrder다. position은 응답에 넣지 않는다.
+    """
+
+    id = serializers.UUIDField(read_only=True)
+    order_no = serializers.CharField(read_only=True)
+    status = serializers.CharField(read_only=True)
+    version = serializers.IntegerField(read_only=True)
+    lines = OrderLineSerializer(many=True, read_only=True)
+    created_at = UtcDateTimeField(read_only=True)
+    updated_at = UtcDateTimeField(read_only=True)
+    confirmed_at = UtcDateTimeField(read_only=True)
+    shipped_at = UtcDateTimeField(read_only=True)
+    movements_url = serializers.SerializerMethodField()
+
+    def get_movements_url(self, order):
+        # 호스트 없는 경로 문자열이다.
+        return f"/api/v1/organizations/{order.org_id}/stock-movements/?order_id={order.id}"

@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     "organizations",
     "catalog",
     "inventory",
+    "sales",
     "idempotency",
 ]
 MIDDLEWARE = [

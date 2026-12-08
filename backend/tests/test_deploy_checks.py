@@ -58,3 +58,23 @@ def test_https_redirect_is_left_to_nginx():
     result = run_python(code)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "False ['security.W008', 'security.W021']"
+
+
+def test_dockerfile_prod_stage_copies_every_project_app():
+    # 운영 이미지에 Django 앱이 빠지면 배포에서만 깨진다. 외부 앱이 아니라 backend/ 바로 아래 디렉터리인 앱이 대상이다.
+    code = "from django.conf import settings; print(*settings.INSTALLED_APPS)"
+    result = run_python(code)
+    assert result.returncode == 0, result.stderr
+    project_apps = [app for app in result.stdout.split() if (BACKEND_DIR / app / "__init__.py").is_file()]
+    assert {"organizations", "catalog", "inventory", "sales", "idempotency"} <= set(project_apps)
+
+    dockerfile = (BACKEND_DIR / "Dockerfile").read_text(encoding="utf-8")
+    prod = dockerfile.split("AS prod", 1)[1]
+    copied = set()
+    for line in prod.splitlines():
+        parts = line.split()
+        # "COPY sales ./sales" 꼴만 센다.
+        if len(parts) == 3 and parts[0] == "COPY" and parts[2] == f"./{parts[1]}":
+            copied.add(parts[1])
+    missing = [app for app in project_apps if app not in copied]
+    assert not missing, f"Dockerfile prod 단계에 COPY <앱> ./<앱> 줄이 없는 앱: {missing}"

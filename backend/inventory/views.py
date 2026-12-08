@@ -13,6 +13,7 @@ from inventory.models import Receipt, StockBalance, StockMovement
 from inventory.serializers import ReceiptSerializer, StockBalanceSerializer, StockMovementSerializer
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
 from organizations.models import Role
+from sales.models import SalesOrder
 
 STOCK_STATES = ("AVAILABLE", "OUT_OF_STOCK")
 
@@ -47,13 +48,16 @@ class StockMovementList(OrganizationScopedMixin, ListAPIView):
 
     def get_queryset(self):
         params = self.request.query_params
-        if "order_id" in params:
-            # R10: 주문 출처 필터는 T3에서 더한다.
-            raise InvalidInput([{"field": "/order_id", "message": "아직 지원하지 않는 필터입니다."}])
-        filters = read_uuid_filters(params, ("product_id", "receipt_id"))
+        # R24 검사 순서: 형식 400 -> 두 출처 동시 400 -> 현재 조직에 없는 ID 404.
+        filters = read_uuid_filters(params, ("product_id", "receipt_id", "order_id"))
+        if "order_id" in filters and "receipt_id" in filters:
+            message = "order_id와 receipt_id는 함께 보낼 수 없습니다."
+            raise InvalidInput(
+                [{"field": "/order_id", "message": message}, {"field": "/receipt_id", "message": message}]
+            )
 
         queryset = StockMovement.objects.filter(org_id=self.organization_id).select_related(
-            "product", "actor_user"
+            "product", "actor_user", "order_line__order"
         )
         # 형식이 맞아도 현재 조직에 없는 ID는 404다. 다른 조직의 것인지 없는 것인지 구분하지 않는다.
         if "product_id" in filters:
@@ -64,6 +68,10 @@ class StockMovementList(OrganizationScopedMixin, ListAPIView):
             if not Receipt.objects.filter(org_id=self.organization_id, id=filters["receipt_id"]).exists():
                 raise NotFound()
             queryset = queryset.filter(receipt_id=filters["receipt_id"])
+        if "order_id" in filters:
+            if not SalesOrder.objects.filter(org_id=self.organization_id, id=filters["order_id"]).exists():
+                raise NotFound()
+            queryset = queryset.filter(order_line__order_id=filters["order_id"])
         return queryset.order_by("-occurred_at", "-id")
 
 
