@@ -39,9 +39,13 @@ test("empty, zero, negative, decimal and too large each get their own message", 
   assert.equal(message("5."), quantityMessages.decimal);
   assert.equal(message("1,000,001"), quantityMessages.tooMany);
   assert.equal(message("99999999999999999999999"), quantityMessages.tooMany);
-  // A lone sign or a lone dot is not a number yet.
-  assert.equal(message("-"), quantityMessages.empty);
-  assert.equal(message("."), quantityMessages.empty);
+  // Typed text is never told "empty": a lone minus is below 1, other malformed text gets the whole-number sentence.
+  assert.equal(message("-"), quantityMessages.atLeastOne);
+  assert.equal(message("."), quantityMessages.decimal);
+  assert.equal(message("5-"), quantityMessages.decimal);
+  assert.equal(message("--5"), quantityMessages.decimal);
+  assert.equal(message("1.2.3"), quantityMessages.decimal);
+  assert.equal(message(" , "), quantityMessages.empty);
 });
 
 test("typing keeps only digits, commas, dots and minus signs", () => {

@@ -27,7 +27,11 @@ export function parseQuantity(text: string): QuantityCheck {
   if (plain === "") return { ok: false, message: quantityMessages.empty };
   // 12.5, 5.0, .5 and 5. are all decimals: the server takes whole numbers only.
   if (/^-?\d*\.\d*$/.test(plain) && /\d/.test(plain)) return { ok: false, message: quantityMessages.decimal };
-  if (!/^-?\d+$/.test(plain)) return { ok: false, message: quantityMessages.empty };
+  // Text that is typed but not a whole number ("5-", "--5", "1.2.3", a lone dot) is told what the field takes. The empty
+  // message is only for an empty field. A lone minus sign is a number below 1. (Open question: DESIGN has no separate sentence
+  // for malformed text, so the whole-number sentence is the closest.)
+  if (plain === "-") return { ok: false, message: quantityMessages.atLeastOne };
+  if (!/^-?\d+$/.test(plain)) return { ok: false, message: quantityMessages.decimal };
   const value = Number(plain);
   if (value < quantityMin) return { ok: false, message: quantityMessages.atLeastOne };
   if (value > quantityMax) return { ok: false, message: quantityMessages.tooMany };

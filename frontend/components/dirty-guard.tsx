@@ -1,5 +1,6 @@
 "use client";
 
+import { subjectParticle } from "@/lib/korean";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
@@ -19,13 +20,27 @@ import { DialogBody, DialogFooter, DialogHeader } from "./ui/dialog";
 //   4. 탭 닫기와 새로고침. 브라우저 기본 경고(beforeunload)만 쓴다.
 // 입력이 없으면 아무것도 하지 않는다(리스너도 달지 않는다).
 // summary는 「사라지는 것」이다(예: 「이 주문 초안의 수정 내용(품목 3개)」, 「입력 중인 입고(TWL-4080-GY · 120개)」).
-// 조사 「이/가」는 summary의 마지막 한글 음절로 고른다(받침이 있으면 이, 없으면 가, 2026-12-08 결정, DESIGN 887행의 예시).
-// 괄호와 숫자, 영문으로 끝나면 그 앞의 마지막 한글 음절을 쓴다: 「(TWL-4080-GY · 120개)」는 「개」라서 가다. 한글이 없으면 이다.
-export function subjectParticle(text: string): "이" | "가" {
-  const syllables = text.match(/[가-힣]/g);
-  if (!syllables) return "이";
-  const code = syllables[syllables.length - 1].charCodeAt(0) - 0xac00;
-  return code % 28 === 0 ? "가" : "이";
+// 조사 「이/가」는 summary에서 고른다(lib/korean.ts의 subjectParticle, 2026-12-08 결정): 끝의 괄호 앞 낱말의 마지막 한글 음절 받침으로
+// 정한다. 「…수정 내용(품목 3개)」는 이, 「…입고(TWL-4080-GY · 120개)」는 가다.
+export { subjectParticle };
+
+// 저장이 끝나 화면이 스스로 다음 화면으로 가는 길. 쌓아 둔 센티널이 현재 기록이면 먼저 뒤로 가서 걷어 낸 뒤 이동한다.
+// 그러지 않으면 새 화면에서 뒤로 갈 때 폼이 센티널 기록으로 한 번 더 나타난다. popstate가 오지 않으면 400ms 뒤에 이동한다.
+export function leaveTo(href: string) {
+  if (!window.history.state?.smartflowDirtyGuard) {
+    window.location.assign(href);
+    return;
+  }
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    window.removeEventListener("popstate", go);
+    window.location.assign(href);
+  };
+  window.addEventListener("popstate", go);
+  window.setTimeout(go, 400);
+  window.history.back();
 }
 
 type Pending =
@@ -100,7 +115,8 @@ export function DirtyGuard({ dirty, summary, leaving: movingOn = false }: Props)
       setPending({ kind: "back" });
     }
 
-    if (!pushed.current) {
+    // 이동을 시작한 화면(leaving)은 센티널을 새로 쌓지 않는다.
+    if (!pushed.current && !leaving.current) {
       window.history.pushState(sentinel, "");
       pushed.current = true;
     }

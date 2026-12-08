@@ -1,5 +1,6 @@
 "use client";
 
+import { conjunctiveParticle } from "@/lib/korean";
 import { useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { CircleAlert, Search } from "lucide-react";
 import { Icon } from "@/components/icon";
@@ -69,7 +70,7 @@ const words = {
 } as const;
 
 function noMatch(text: string): string {
-  return `"${text}"과 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.`;
+  return `"${text}"${conjunctiveParticle(text)} 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.`;
 }
 
 // The typed start of the SKU: the strong text with a thin underline (DS .sf-match).
@@ -118,8 +119,11 @@ export function SkuCombobox({
 
   // A locked input has no list.
   useEffect(() => {
-    if (readOnly && open) setOpenState(false);
-  }, [readOnly, open]);
+    if (readOnly && open) {
+      setOpenState(false);
+      onOpenChange?.(false);
+    }
+  }, [readOnly, open, onOpenChange]);
 
   const prefix = text.trim();
   const options = list.kind === "ready" ? list.options : [];

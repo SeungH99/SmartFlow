@@ -245,8 +245,8 @@ describe("states", () => {
 
     render(<Harness list={{ kind: "ready", options: [] }} initialText="TWL-9" />);
     await user.click(box());
-    expect(screen.getByRole("listbox").textContent).toBe('"TWL-9"과 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.');
-    expect(screen.getByRole("status").textContent).toBe('"TWL-9"과 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.');
+    expect(screen.getByRole("listbox").textContent).toBe('"TWL-9"와 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.');
+    expect(screen.getByRole("status").textContent).toBe('"TWL-9"와 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.');
   });
 
   test("a failed read is one row with 다시 시도: Enter and a press both retry, and the text stays", async () => {
@@ -273,6 +273,29 @@ describe("states", () => {
     await user.keyboard("{ArrowDown}");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(box().readOnly).toBe(true);
+  });
+
+  test("a list that is open when the input gets locked closes, and the parent hears it", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const { rerender } = render(<Harness onOpenChange={onOpenChange} />);
+    await user.click(box());
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    rerender(<Harness onOpenChange={onOpenChange} readOnly />);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  test("the no-match sentence picks 과 or 와 by how the last syllable is read (8 팔 -> 과, 9 구 -> 와)", async () => {
+    const user = userEvent.setup();
+    const empty: SkuList = { kind: "ready", options: [] };
+    const { unmount } = render(<Harness list={empty} initialText="TWL-9" />);
+    await user.click(box());
+    expect(screen.getByRole("listbox").textContent).toBe('"TWL-9"와 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.');
+    unmount();
+    render(<Harness list={empty} initialText="TWL-8" />);
+    await user.click(box());
+    expect(screen.getByRole("listbox").textContent).toBe('"TWL-8"과 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.');
   });
 
   test("the parent hears when the list opens and closes (it reads only while the list is open)", async () => {

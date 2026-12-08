@@ -7,7 +7,7 @@ import { PageHead } from "@/components/app-shell/page-head";
 import { useShell } from "@/components/app-shell/shell-context";
 import { PendingValue } from "@/components/data/pending-value";
 import { KoreaTime } from "@/components/data/time";
-import { DirtyGuard } from "@/components/dirty-guard";
+import { DirtyGuard, leaveTo } from "@/components/dirty-guard";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { SkuCombobox, type SkuOption } from "@/components/ui/combobox";
@@ -70,10 +70,12 @@ function readServerErrors(outcome: WriteOutcome): ServerErrors | null {
   for (const error of problem.errors) {
     if (error.field === "/quantity" && errors.quantity === undefined) errors.quantity = error.message;
     else if (error.field === "/product_id" && errors.sku === undefined) errors.sku = error.message;
-    else errors.other.push(error.message);
+    else if (error.message) errors.other.push(error.message);
   }
+  // The server's own sentence stands in only when it sent one; with nothing usable no empty item is made.
   if (errors.quantity === undefined && errors.sku === undefined && errors.other.length === 0) {
-    errors.other.push(problem.detail ?? problem.title ?? "");
+    const fallback = problem.detail || problem.title;
+    if (fallback) errors.other.push(fallback);
   }
   return errors;
 }
@@ -112,7 +114,6 @@ export function ReceiptForm() {
 
   // ---- the write ---------------------------------------------------------------------------------------------------
   const write = useWrite({ action: "receipt" });
-  const lastBody = useRef<{ product_id: string; quantity: number } | null>(null);
   const alertRef = useRef<HTMLDivElement>(null);
   const [href, setHref] = useState<string | null>(null);
   const [focusField, setFocusField] = useState<{ id: string; token: number } | null>(null);
@@ -121,7 +122,10 @@ export function ReceiptForm() {
   const outcome = state.outcome;
   const kind = outcome?.classification.kind;
   const checking = state.status === "sending" && state.phase === "recheck";
-  const sendingFirst = (state.status === "sending" && state.phase !== "recheck") || state.status === "elsewhere";
+  // Another tab holds the work ("elsewhere"): the form is locked and the button is quietly disabled, but nothing here says
+  // saving, because this tab is not saving.
+  const sendingFirst = state.status === "sending" && state.phase !== "recheck";
+  const elsewhere = state.status === "elsewhere";
   const lastPending = useRef(state.pending);
   if (state.pending) lastPending.current = state.pending;
   const unconfirmed = state.status === "unconfirmed" || checking;
@@ -152,7 +156,7 @@ export function ReceiptForm() {
 
   // After a save the page moves on by itself. DirtyGuard is told, so it asks nothing and shows no browser warning.
   useEffect(() => {
-    if (href) window.location.assign(href);
+    if (href) leaveTo(href);
   }, [href]);
 
   // The focus goes to the alert a result puts up (DESIGN: 포커스는 알림). A 400 sends it to the first field instead.
@@ -209,8 +213,9 @@ export function ReceiptForm() {
     }
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  // The one path for a send: the first press and [다시 제출] both read the input as it is now, validate it and reset the
+  // earlier server messages, so an edit made after a failure goes out.
+  async function attempt() {
     if (locked) return;
     setSubmitted(true);
     setServerErrors(null);
@@ -222,14 +227,12 @@ export function ReceiptForm() {
       focusFirst(ids.qty);
       return;
     }
-    const body = { product_id: picked.product.id, quantity: quantity.value };
-    lastBody.current = body;
-    handle(await write.submit(body));
+    handle(await write.submit({ product_id: picked.product.id, quantity: quantity.value }));
   }
 
-  async function resubmit() {
-    if (locked || !lastBody.current) return;
-    handle(await write.submit(lastBody.current));
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void attempt();
   }
 
   async function recheck() {
@@ -287,7 +290,7 @@ export function ReceiptForm() {
             onClose={() => setLost(null)}
           />
         )}
-        {status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={() => void resubmit()} loading={false} />}
+        {status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={() => void attempt()} loading={false} />}
         {status === "settled" && kind === "invalid-input" && problems.length > 0 && (
           <InvalidInputAlert problems={problems} requestId={outcome?.requestId} onGo={focusFirst} />
         )}
@@ -330,7 +333,7 @@ export function ReceiptForm() {
           />
         )}
 
-        <form noValidate onSubmit={(event) => void submit(event)} aria-busy={sendingFirst || href !== null || undefined} className="flex flex-col gap-4">
+        <form noValidate onSubmit={submit} aria-busy={sendingFirst || href !== null || undefined} className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
             <label htmlFor={ids.sku} className="text-label text-muted">
               SKU <span className="ml-1 font-normal text-subtle">필수</span>
@@ -404,7 +407,7 @@ export function ReceiptForm() {
               variant="primary"
               loading={sendingFirst || href !== null}
               loadingLabel="저장 중"
-              disabled={unconfirmed}
+              disabled={unconfirmed || elsewhere}
               className="min-w-30 max-md:flex-1"
             >
               입고 저장

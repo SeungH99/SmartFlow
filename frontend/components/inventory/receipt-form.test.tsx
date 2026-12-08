@@ -210,7 +210,7 @@ describe("the SKU combobox in the form", () => {
     await user.click(skuBox());
     expect((await screen.findByRole("listbox")).textContent).toBe("이 조직에 등록된 상품이 없습니다. 상품이 준비되어야 입고할 수 있습니다.");
     await user.type(skuBox(), "ZZ");
-    await waitFor(() => expect(screen.getByRole("listbox").textContent).toBe('"ZZ"과 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.'));
+    await waitFor(() => expect(screen.getByRole("listbox").textContent).toBe('"ZZ"와 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.'));
     unmount();
 
     // The read fails (twice: the read is retried once). The quantity and the picked SKU are not touched.
@@ -347,6 +347,25 @@ describe("saving", () => {
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
   });
 
+  test("another tab holds the receipt: the form is locked and the button quietly disabled, with no 저장 중 and no saving announcement", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await fill(user);
+    // The other tab's fallback lock (a browser without navigator.locks).
+    localStorage.setItem(
+      `sf:lock:${["user-1", orgId, "receipt", "collection"].map(encodeURIComponent).join(":")}`,
+      JSON.stringify({ owner: "other-tab", expiresAt: Date.now() + 60_000 }),
+    );
+    await submit(user);
+    await waitFor(() => expect(skuBox().readOnly).toBe(true));
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    expect(saveButton().getAttribute("aria-busy")).toBeNull();
+    expect(saveButton().hasAttribute("disabled")).toBe(true);
+    expect(document.querySelector("form")!.getAttribute("aria-busy")).toBeNull();
+    expect(screen.getAllByRole("status").map((node) => node.textContent).join("")).not.toContain("저장하는 중");
+    expect(qtyBox().readOnly).toBe(true);
+  });
+
   test("Enter in the quantity saves too", async () => {
     const user = userEvent.setup();
     render(formTree());
@@ -454,6 +473,33 @@ describe("results keep what the person typed", () => {
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(sent()).toHaveLength(2);
     expect(sent()[1].body).toEqual(sent()[0].body);
+  });
+
+  test("[다시 제출] after CSRF_FAILED sends what is in the form now: an edited quantity goes out, not the old one", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED"));
+    render(formTree());
+    await fill(user, "120");
+    await submit(user);
+    const alert = await screen.findByRole("alert");
+    await user.clear(qtyBox());
+    await user.type(qtyBox(), "77");
+    await user.click(within(alert).getByRole("button", { name: "다시 제출" }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1].body).toEqual({ product_id: "p-1", quantity: 77 });
+  });
+
+  test("[다시 제출] with an input that is no longer valid validates like the first press and sends nothing", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED"));
+    render(formTree());
+    await fill(user, "120");
+    await submit(user);
+    const alert = await screen.findByRole("alert");
+    await user.clear(qtyBox());
+    await user.click(within(alert).getByRole("button", { name: "다시 제출" }));
+    expect(screen.getByText("수량을 입력하세요.")).toBeTruthy();
+    expect(sent()).toHaveLength(1);
   });
 
   test("403 AUTH_REQUIRED hands over to the session-expired screen (the shell's job) and leaves nothing stored", async () => {
@@ -613,6 +659,18 @@ describe("a lost answer", () => {
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
     // The request is kept for the check.
     expect(browserWriteStore().load(scope)?.body).toEqual({ product_id: "p-1", quantity: 120 });
+  });
+
+  test("a 400 with no usable message makes no empty item", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(400, "INVALID_INPUT", { detail: "", title: "", errors: [{ field: "/other", message: "" }] }));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    expect(alertOf("invalid-input-alert")).toBeNull();
+    expect(document.querySelectorAll("[aria-invalid=true]")).toHaveLength(0);
   });
 
   test("[결과 확인] sends the same key and body once; a confirmed result moves on like a save", async () => {
