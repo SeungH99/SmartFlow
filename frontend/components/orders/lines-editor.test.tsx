@@ -26,7 +26,7 @@ function balance(n: number, onHand = 1000, reserved = 0) {
 }
 // p-1 sells 1,240, p-2 nothing, p-3 36.
 const all = [balance(1, 1280, 40), balance(2, 300, 300), balance(3, 46, 10), ...Array.from({ length: 22 }, (_, index) => balance(index + 4))];
-const stockPage = (results: unknown[]) => ({ count: results.length, next: null, previous: null, results });
+const stockPage = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, results });
 const ok = (data: unknown): ApiResult => ({ kind: "success", status: 200, data }) as ApiResult;
 
 function line(n: number, quantityText = "", available?: number): DraftLine {

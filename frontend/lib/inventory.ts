@@ -15,11 +15,13 @@ export function stockBalancesPath(orgId: string, state: ListState): string {
 
 // Only the count of the unfiltered list is wanted: one row on one page.
 export function stockTotalPath(orgId: string): string {
-  return `${base(orgId)}stock-balances/?page=1&page_size=1`;
+  return `${base(orgId)}stock-balances/?page_size=1`;
 }
 
-export function stockMovementsPath(orgId: string, productId: string, page: number): string {
-  const query = new URLSearchParams({ product_id: productId, page: String(page), page_size: String(historyPageSize) });
+// The history is read from the first row, or from `cursor` (the previous response's next_cursor, passed as received).
+export function stockMovementsPath(orgId: string, productId: string, cursor: string | null): string {
+  const query = new URLSearchParams({ product_id: productId, page_size: String(historyPageSize) });
+  if (cursor !== null) query.set("cursor", cursor);
   return `${base(orgId)}stock-movements/?${query.toString()}`;
 }
 
@@ -29,11 +31,6 @@ export const movementTypeLabels: Record<MovementType, string> = {
   RESERVE: "확정 예약",
   SHIP: "출고",
 };
-
-// The page of the history that comes after `loaded` pages, or undefined at the end (the API says only how many rows).
-export function nextHistoryPage(loadedPages: number, count: number): number | undefined {
-  return loadedPages * historyPageSize < count ? loadedPages + 1 : undefined;
-}
 
 // Rows from several pages in order, each id once (a row that arrived while the person was reading moves the page
 // boundary, and the same movement could be on two pages).

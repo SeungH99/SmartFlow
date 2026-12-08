@@ -19,7 +19,7 @@ import {
 const product = { id: "11111111-1111-4111-8111-111111111111", sku: "A-01", name: "가상 상품" };
 
 const balancePage = {
-  count: 1, next: null, previous: null,
+  count: 1, next_cursor: null, previous_cursor: null,
   results: [{ product, on_hand: 1, reserved: 0, available: 1, updated_at: "2026-12-02T09:00:00Z" }],
 };
 
@@ -46,7 +46,7 @@ const orderMovementRow = {
     order_no: "SO-2026-000001",
   },
 };
-const movementPage = { count: 2, next: "http://testserver/api/v1/organizations/o/stock-movements/?page=2", previous: null, results: [movementRow, orderMovementRow] };
+const movementPage = { count: 2, next_cursor: "Ab-_9Zz0", previous_cursor: null, results: [movementRow, orderMovementRow] };
 
 const receipt = {
   id: "33333333-3333-4333-8333-333333333333",
@@ -67,7 +67,7 @@ const orderRow = {
   first_product_name: "가상 상품",
   total_quantity: 7,
 };
-const orderPage = { count: 1, next: null, previous: null, results: [orderRow] };
+const orderPage = { count: 1, next_cursor: null, previous_cursor: null, results: [orderRow] };
 
 const orderDetail = {
   id: "55555555-5555-4555-8555-555555555555",
@@ -127,17 +127,18 @@ test("a response with every field of the documented shape parses, and any missin
   everyBreakIsRejected(parseReceipt, receipt, "receipt", ["receipt_no"]);
   everyBreakIsRejected(parseOrderPage, orderPage, "order list");
   everyBreakIsRejected(parseOrderDetail, orderDetail, "order detail");
-  everyBreakIsRejected(parseProductPage, { count: 1, next: null, previous: null, results: [product] }, "products");
+  everyBreakIsRejected(parseProductPage, { count: 1, next_cursor: null, previous_cursor: null, results: [product] }, "products");
   everyBreakIsRejected(parseShipBatch, { orders: [{ id: "o-1", version: 4 }] }, "ship batch");
 });
 
 test("parsed values are camel-cased copies of the documented fields", () => {
   assert.deepEqual(parseStockBalancePage(balancePage), {
-    count: 1, next: null, previous: null,
+    count: 1, nextCursor: null, previousCursor: null,
     results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z" }],
   });
   const movements = parseStockMovementPage(movementPage);
-  assert.equal(movements.next, movementPage.next);
+  assert.equal(movements.nextCursor, "Ab-_9Zz0");
+  assert.equal(movements.previousCursor, null);
   assert.deepEqual(movements.results[0], {
     id: movementRow.id, product, type: "RECEIPT", onHandDelta: 120, reservedDelta: 0,
     actor: { userId: "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11", displayName: "이하준" },
@@ -167,10 +168,19 @@ test("a list with one bad row is unknown as a whole, and an empty list is a vali
   const bad = clone(balancePage);
   bad.results.push({ product, on_hand: 1, reserved: 0, available: "1", updated_at: "2026-12-02T09:00:00Z" });
   assert.equal(parseStockBalancePage(bad), null);
-  assert.deepEqual(parseStockBalancePage({ count: 0, next: null, previous: null, results: [] }), {
-    count: 0, next: null, previous: null, results: [],
+  assert.deepEqual(parseStockBalancePage({ count: 0, next_cursor: null, previous_cursor: null, results: [] }), {
+    count: 0, nextCursor: null, previousCursor: null, results: [],
   });
-  for (const body of [null, undefined, [], "x", 1, { results: [] }, { count: 0, next: null, previous: null }, { count: -1, next: null, previous: null, results: [] }]) {
+  for (const body of [
+    null, undefined, [], "x", 1, { results: [] }, { count: 0, next_cursor: null, previous_cursor: null },
+    { count: -1, next_cursor: null, previous_cursor: null, results: [] },
+    // The old offset shape and a missing or wrongly typed cursor are not the contract.
+    { count: 0, next: null, previous: null, results: [] },
+    { count: 0, next_cursor: null, results: [] },
+    { count: 0, previous_cursor: null, results: [] },
+    { count: 0, next_cursor: 2, previous_cursor: null, results: [] },
+    { count: 0, next_cursor: null, previous_cursor: {}, results: [] },
+  ]) {
     assert.equal(parseStockBalancePage(body), null, JSON.stringify(body));
   }
 });

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -33,7 +33,11 @@ function balance(n: number, onHand: number, reserved: number): StockBalance {
 }
 
 const rows = [balance(1, 1240, 40), balance(2, 300, 300), balance(3, 80, 10)];
-const pageOf = (results: StockBalance[], count = results.length): Page<StockBalance> => ({ count, next: null, previous: null, results });
+const pageOf = (
+  results: StockBalance[],
+  count = results.length,
+  cursors: { next?: string | null; previous?: string | null } = {},
+): Page<StockBalance> => ({ count, nextCursor: cursors.next ?? null, previousCursor: cursors.previous ?? null, results });
 const rawBalance = (row: StockBalance) => ({
   product: row.product,
   on_hand: row.onHand,
@@ -41,7 +45,13 @@ const rawBalance = (row: StockBalance) => ({
   available: row.available,
   updated_at: row.updatedAt,
 });
-const rawPage = (page: Page<StockBalance>) => ({ ...page, results: page.results.map(rawBalance) });
+// The API body: snake_case keys, the cursors as next_cursor and previous_cursor.
+const rawPage = (page: Page<StockBalance>) => ({
+  count: page.count,
+  next_cursor: page.nextCursor,
+  previous_cursor: page.previousCursor,
+  results: page.results.map(rawBalance),
+});
 
 const ok = (data: unknown): ApiResult => ({ kind: "success", status: 200, data }) as ApiResult;
 const problem = (status: number, code: string): ApiResult => ({ kind: "problem", problem: { status, code, requestId: "req-1" } }) as ApiResult;
@@ -68,7 +78,12 @@ function orderMovement(id: string) {
     source: { type: "SALES_ORDER", order_id: "o-7", order_line_id: "l-1", order_no: "SO-0007" },
   };
 }
-const movementPage = (ids: string[], count: number) => ({ count, next: null, previous: null, results: ids.map((id) => movement(id)) });
+const movementPage = (ids: string[], count: number, nextCursor: string | null = null) => ({
+  count,
+  next_cursor: nextCursor,
+  previous_cursor: null,
+  results: ids.map((id) => movement(id)),
+});
 
 const initialOk = (page = pageOf(rows)): InitialRead => ({ at: Date.UTC(2026, 11, 8, 5, 0, 0), page, failure: null });
 const initialFailed: InitialRead = { at: Date.UTC(2026, 11, 8, 5, 0, 0), page: null, failure: { kind: "unavailable" } };
@@ -173,7 +188,8 @@ describe("filters write the address and the request", () => {
     expect(window.location.search).toBe("?stock_state=OUT_OF_STOCK");
     await waitFor(() => expect(listPaths()).toHaveLength(1));
     expect(listPaths()[0]).toContain("stock_state=OUT_OF_STOCK");
-    expect(listPaths()[0]).toContain("page=1");
+    expect(listPaths()[0]).toContain("page_size=50");
+    expect(listPaths()[0]).not.toMatch(/[?&](page|cursor)=/);
   });
 
   test("search is sent by Enter, and by the 검색 button, never per keystroke", async () => {
@@ -195,13 +211,86 @@ describe("filters write the address and the request", () => {
     expect(window.location.search).toBe("?sku=ABC");
   });
 
-  test("a page change keeps the filter and goes to the URL", async () => {
-    routes.balances = () => ok(rawPage(pageOf(rows, 120)));
-    screenFor({ initial: initialOk(pageOf(rows, 120)), search: "?stock_state=AVAILABLE" });
-    await userEvent.click(screen.getByRole("button", { name: /다음/ }));
-    expect(window.location.search).toContain("page=2");
-    expect(window.location.search).toContain("stock_state=AVAILABLE");
+  test("다음 keeps the filter and puts the cursor, exactly as received, in the URL and in the request", async () => {
+    routes.balances = () => ok(rawPage(pageOf(rows, 120, { previous: "PrevCur-_1" })));
+    screenFor({ initial: initialOk(pageOf(rows, 120, { next: "NextCur-_9" })), search: "?stock_state=AVAILABLE" });
+    await userEvent.click(screen.getByRole("button", { name: "다음 페이지" }));
+    expect(window.location.search).toBe("?stock_state=AVAILABLE&cursor=NextCur-_9");
     await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("stock_state=AVAILABLE");
+    expect(listPaths()[0]).toContain("cursor=NextCur-_9");
+    expect(listPaths()[0]).toContain("page_size=50");
+  });
+
+  test("a filter or search change drops the cursor from the URL and from the request", async () => {
+    screenFor({ initial: initialOk(pageOf(rows, 120, { previous: "PrevCur-_1" })), search: "?cursor=OldCur-_7" });
+    await userEvent.click(screen.getByRole("radio", { name: "판매 불가" }));
+    expect(window.location.search).toBe("?stock_state=OUT_OF_STOCK");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).not.toContain("cursor");
+
+    window.history.replaceState(null, "", `/o/${orgId}/inventory?stock_state=OUT_OF_STOCK&cursor=OldCur-_7`);
+    await userEvent.type(screen.getByRole("textbox", { name: /SKU 검색/ }), "TWL{Enter}");
+    await waitFor(() => expect(listPaths()).toHaveLength(2));
+    expect(window.location.search).not.toContain("cursor");
+    expect(listPaths()[1]).not.toContain("cursor");
+  });
+});
+
+describe("pager (keyset)", () => {
+  const pager = () => document.querySelector<HTMLElement>("[data-slot='pagination']")!;
+
+  test("shows 총 n개 with the thousands separator, 이전 and 다음, and no page numbers or range", () => {
+    screenFor({ initial: initialOk(pageOf(rows, 1284, { next: "N1" })) });
+    expect(within(pager()).getByText("총 1,284개")).toBeTruthy();
+    expect(within(pager()).getAllByRole("button").map((button) => button.textContent)).toEqual(["이전", "다음"]);
+    expect(pager().textContent).not.toMatch(/\d\s*\/\s*\d|\u2013/);
+  });
+
+  test("the first page has 이전 disabled; the end has 다음 disabled", () => {
+    screenFor({ initial: initialOk(pageOf(rows, 1284, { next: "N1" })) });
+    expect(screen.getByRole("button", { name: "이전 페이지" }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("button", { name: "다음 페이지" }).hasAttribute("aria-disabled")).toBe(false);
+    cleanup();
+    screenFor({ initial: initialOk(pageOf(rows, 1284, { previous: "P1" })), search: "?cursor=Last-_1" });
+    expect(screen.getByRole("button", { name: "이전 페이지" }).hasAttribute("aria-disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "다음 페이지" }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  test("이전 goes to the previous cursor and 다음 to the next cursor of the page on screen", async () => {
+    routes.balances = () => ok(rawPage(pageOf(rows, 120, { next: "N3", previous: "P3" })));
+    screenFor({ initial: initialOk(pageOf(rows, 120, { next: "N2", previous: "P2" })), search: "?cursor=Here-_0" });
+    await userEvent.click(screen.getByRole("button", { name: "이전 페이지" }));
+    expect(window.location.search).toBe("?cursor=P2");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("cursor=P2");
+    await userEvent.click(await screen.findByRole("button", { name: "다음 페이지" }));
+    await waitFor(() => expect(window.location.search).toBe("?cursor=N3"));
+  });
+
+  test("a cursor the API rejects (400 /cursor) drops the cursor from the address and reads the first page, with no error screen", async () => {
+    const calls: string[] = [];
+    routes.balances = (path) => {
+      calls.push(path);
+      return path.includes("cursor=")
+        ? ({ kind: "problem", problem: { status: 400, code: "INVALID_INPUT", errors: [{ field: "/cursor", message: "bad" }] } } as ApiResult)
+        : ok(rawPage(pageOf(rows, 120, { next: "N1" })));
+    };
+    // The server page normally redirects; this is the client's own change (a link followed in the browser).
+    screenFor({ initial: { at: Date.now(), page: null, failure: null }, search: "?sku=TWL&cursor=Stale-_1" });
+    await waitFor(() => expect(window.location.search).toBe("?sku=TWL"));
+    await waitFor(() => expect(screen.getByText("총 120개")).toBeTruthy());
+    expect(calls.some((path) => path.includes("cursor=Stale-_1"))).toBe(true);
+    expect(calls.at(-1)).not.toContain("cursor=");
+    expect(screen.queryByText("재고 목록을 불러오지 못했습니다")).toBeNull();
+  });
+
+  test("a 400 that does not name the cursor is still an error screen", async () => {
+    routes.balances = () =>
+      ({ kind: "problem", problem: { status: 400, code: "INVALID_INPUT", errors: [{ field: "/stock_state", message: "bad" }] } }) as ApiResult;
+    screenFor({ initial: { at: Date.now(), page: null, failure: null }, search: "?cursor=Stale-_1" });
+    expect(await screen.findByText("재고 목록을 불러오지 못했습니다")).toBeTruthy();
+    expect(window.location.search).toBe("?cursor=Stale-_1");
   });
 });
 
@@ -337,7 +426,8 @@ describe("history panel", () => {
     await userEvent.click(historyButton("TWL-4001"));
     await waitFor(() => expect(historyPaths()).toHaveLength(1));
     expect(historyPaths()[0]).toContain("product_id=p-1");
-    expect(historyPaths()[0]).toContain("page=1");
+    expect(historyPaths()[0]).toContain("page_size=20");
+    expect(historyPaths()[0]).not.toMatch(/[?&](page|cursor)=/);
     const title = within(panel()).getByRole("heading", { name: "재고 변경 이력" });
     expect(document.activeElement).toBe(title);
     expect(within(panel()).getByText("TWL-4001")).toBeTruthy();
@@ -368,7 +458,8 @@ describe("history panel", () => {
   test("[더 보기] reads the next 20, drops a row that came on two pages, and toasts the count that is new", async () => {
     const first = Array.from({ length: 20 }, (_, i) => `m${i + 1}`);
     const second = ["m20", ...Array.from({ length: 4 }, (_, i) => `n${i + 1}`)];
-    routes.movements = (path) => (path.includes("page=2") ? ok(movementPage(second, 25)) : ok(movementPage(first, 25)));
+    routes.movements = (path) =>
+      path.includes("cursor=Hist-_2") ? ok(movementPage(second, 25)) : ok(movementPage(first, 25, "Hist-_2"));
     screenFor();
     await userEvent.click(historyButton("TWL-4001"));
     await within(panel()).findByText("RC-m1");
@@ -376,7 +467,10 @@ describe("history panel", () => {
 
     await userEvent.click(within(panel()).getByRole("button", { name: /더 보기/ }));
     await within(panel()).findByText("RC-n4");
-    expect(historyPaths().at(-1)).toContain("page=2");
+    // The next_cursor of the first response is sent back unchanged; page numbers are never sent.
+    expect(historyPaths().at(-1)).toContain("cursor=Hist-_2");
+    expect(historyPaths().at(-1)).toContain("page_size=20");
+    expect(historyPaths().at(-1)).not.toMatch(/[?&]page=/);
     // 24 distinct movements: m20 was on both pages and counts once.
     expect(within(panel()).getAllByRole("listitem")).toHaveLength(24);
     expect(await screen.findByText("이력 4건을 더 불러왔습니다")).toBeTruthy();
@@ -385,7 +479,7 @@ describe("history panel", () => {
   });
 
   test("an order movement links to the order, a receipt shows its number", async () => {
-    routes.movements = () => ok({ count: 2, next: null, previous: null, results: [orderMovement("m1"), movement("m2")] });
+    routes.movements = () => ok({ count: 2, next_cursor: null, previous_cursor: null, results: [orderMovement("m1"), movement("m2")] });
     screenFor();
     await userEvent.click(historyButton("TWL-4001"));
     const link = await within(panel()).findByRole("link", { name: /SO-0007/ });
@@ -396,7 +490,7 @@ describe("history panel", () => {
 
   test("until the order detail page exists an order movement shows the number as text, not a link", async () => {
     availableRoutes.orderDetail = false;
-    routes.movements = () => ok({ count: 1, next: null, previous: null, results: [orderMovement("m1")] });
+    routes.movements = () => ok({ count: 1, next_cursor: null, previous_cursor: null, results: [orderMovement("m1")] });
     screenFor();
     await userEvent.click(historyButton("TWL-4001"));
     expect(await within(panel()).findByText("SO-0007")).toBeTruthy();
@@ -664,5 +758,5 @@ describe("hand-off from the receipt screen (G11)", () => {
 });
 
 test("initialListState is the plain list", () => {
-  expect(initialListState(inventoryListSchema).page).toBe(1);
+  expect(initialListState(inventoryListSchema).cursor).toBeNull();
 });

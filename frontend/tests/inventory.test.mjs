@@ -4,7 +4,6 @@ import { test } from "node:test";
 import {
   mergeMovements,
   movementTypeLabels,
-  nextHistoryPage,
   readFailureCause,
   receiptDoneHref,
   receiptFlashKey,
@@ -39,34 +38,30 @@ const who = { userId: "u-1", orgId, productId: "p-1", now: 1_000_000 + 1000 };
 
 test("list request path: the address state becomes the API query, the same way for the page and the browser", () => {
   const initial = initialListState(inventoryListSchema);
-  assert.equal(stockBalancesPath(orgId, initial), "/api/v1/organizations/org-1/stock-balances/?page=1");
+  assert.equal(stockBalancesPath(orgId, initial), "/api/v1/organizations/org-1/stock-balances/?page_size=50");
   const filtered = withFilterChange(withFilterChange(initial, { search: "TWL" }), { filters: { stock_state: "OUT_OF_STOCK" } });
   const path = stockBalancesPath(orgId, filtered);
   assert.match(path, /[?&]sku=TWL(&|$)/);
   assert.match(path, /[?&]stock_state=OUT_OF_STOCK(&|$)/);
 });
 
-test("total path asks for one row on page 1 with no filter", () => {
-  assert.equal(stockTotalPath(orgId), "/api/v1/organizations/org-1/stock-balances/?page=1&page_size=1");
+test("total path asks for one row with no filter", () => {
+  assert.equal(stockTotalPath(orgId), "/api/v1/organizations/org-1/stock-balances/?page_size=1");
 });
 
-test("history path: product_id, page and 20 rows, org id encoded", () => {
+test("history path: product_id and 20 rows, the cursor only when there is one, org id encoded", () => {
   assert.equal(
-    stockMovementsPath("org/1", "p-1", 2),
-    "/api/v1/organizations/org%2F1/stock-movements/?product_id=p-1&page=2&page_size=20",
+    stockMovementsPath("org/1", "p-1", null),
+    "/api/v1/organizations/org%2F1/stock-movements/?product_id=p-1&page_size=20",
+  );
+  assert.equal(
+    stockMovementsPath("org/1", "p-1", "Ab-_9Zz"),
+    "/api/v1/organizations/org%2F1/stock-movements/?product_id=p-1&page_size=20&cursor=Ab-_9Zz",
   );
 });
 
 test("movement type words", () => {
   assert.deepEqual(movementTypeLabels, { RECEIPT: "입고", RESERVE: "확정 예약", SHIP: "출고" });
-});
-
-test("nextHistoryPage: more only while loaded rows are fewer than the count", () => {
-  assert.equal(nextHistoryPage(1, 45), 2);
-  assert.equal(nextHistoryPage(2, 45), 3);
-  assert.equal(nextHistoryPage(3, 45), undefined);
-  assert.equal(nextHistoryPage(1, 20), undefined);
-  assert.equal(nextHistoryPage(1, 0), undefined);
 });
 
 test("mergeMovements keeps the first of each id and the order", () => {

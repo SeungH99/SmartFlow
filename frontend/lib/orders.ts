@@ -16,7 +16,7 @@ export function ordersListPath(orgId: string, role: string, state: ListState): s
 
 // Only the count of the unfiltered list is wanted: one row on one page.
 export function ordersTotalPath(orgId: string): string {
-  return `${base(orgId)}orders/?page=1&page_size=1`;
+  return `${base(orgId)}orders/?page_size=1`;
 }
 
 // ERP-S07 (order detail) is a page of its own: a whole-document move (Global 6).
@@ -74,7 +74,7 @@ export const orderReturnTtlMs = 30 * 60 * 1000;
 
 type ReturnStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-// `search` is the query of the list the row was opened from (status, q, page): the detail's way back reuses it, so the list
+// `search` is the query of the list the row was opened from (status, q, cursor): the detail's way back reuses it, so the list
 // comes back with its filter (화면정의서 ERP-S05).
 export type OrderReturn = { userId: string; orgId: string; orderNo: string; savedAt: number; search?: string };
 

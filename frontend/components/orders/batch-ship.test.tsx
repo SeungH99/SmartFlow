@@ -45,6 +45,8 @@ let status: Record<string, OrderStatus>;
 let version: Record<string, number>;
 // 가짜 서버가 다음 읽기에 줄 응답을 바꾼다(주문 읽기 실패 같은 것).
 let detailOverride: ((id: string) => ApiResult | Promise<ApiResult> | undefined) | null;
+// 목록 응답의 cursor. 0건 선택 지움 시험이 이전과 다음을 누를 수 있도록 값을 준다.
+let listCursors: { next: string | null; previous: string | null };
 
 const idOf = (n: number) => `o-${n}`;
 const summaryRaw = (row: Row) => ({
@@ -76,7 +78,7 @@ const detailRaw = (row: Row) => ({
 function listPage(path: string) {
   const wanted = new URL(`http://x${path.slice(path.indexOf("/orders/"))}`).searchParams.get("status");
   const shown = rows.filter((row) => wanted === null || status[idOf(row.n)] === wanted);
-  return { count: shown.length, next: null, previous: null, results: shown.map(summaryRaw) };
+  return { count: shown.length, next_cursor: listCursors.next, previous_cursor: listCursors.previous, results: shown.map(summaryRaw) };
 }
 
 function setRows(next: Row[]) {
@@ -93,8 +95,8 @@ function initialFor(): OrdersInitialRead {
     at,
     page: {
       count: page.count,
-      next: null,
-      previous: null,
+      nextCursor: listCursors.next,
+      previousCursor: listCursors.previous,
       results: page.results.map((raw) => ({
         id: raw.id,
         orderNo: raw.order_no,
@@ -168,6 +170,7 @@ beforeEach(() => {
   availableRoutes.ordersNew = true;
   setRows(sheetRows);
   detailOverride = null;
+  listCursors = { next: null, previous: null };
   localStorage.clear();
   sessionStorage.clear();
   api.apiFetch.mockReset();
@@ -298,6 +301,25 @@ describe("선택 열", () => {
     await pick(user, 1);
     await user.type(screen.getByRole("textbox", { name: "주문 검색" }), "SO");
     await waitFor(() => expect(screen.queryByRole("region", { name: "선택한 주문" })).toBeNull());
+  });
+
+  test("다음과 이전으로 cursor가 바뀌어도 선택이 지워진다", async () => {
+    const user = userEvent.setup();
+    listCursors = { next: "NextCur-_9", previous: "PrevCur-_1" };
+    screenFor({ role: "ADMIN", search: "?status=CONFIRMED&cursor=Here-_0" });
+    await pick(user, 1, 4);
+    expect(screen.getByRole("region", { name: "선택한 주문" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "다음 페이지" }));
+    expect(window.location.search).toBe("?status=CONFIRMED&cursor=NextCur-_9");
+    expect(screen.queryByRole("region", { name: "선택한 주문" })).toBeNull();
+    await waitFor(() => expect(screen.getAllByRole("checkbox")).toHaveLength(4));
+    expect(rowBox(1).checked).toBe(false);
+
+    await pick(user, 2);
+    expect(screen.getByRole("region", { name: "선택한 주문" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "이전 페이지" }));
+    expect(window.location.search).toBe("?status=CONFIRMED&cursor=PrevCur-_1");
+    expect(screen.queryByRole("region", { name: "선택한 주문" })).toBeNull();
   });
 });
 

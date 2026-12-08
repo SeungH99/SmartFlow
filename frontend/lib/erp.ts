@@ -103,10 +103,10 @@ export type OrderDetail = {
 
 export type Page<T> = {
   count: number;
-  // next and previous are absolute URLs the server built. The screens do not follow them: they
-  // ask for the page number again (G12). They are kept only to tell whether a page exists.
-  next: string | null;
-  previous: string | null;
+  // The keyset cursors the server gave (Decisions 143): null at that end of the list. They are opaque and go back
+  // as `cursor` exactly as received.
+  nextCursor: string | null;
+  previousCursor: string | null;
   results: T[];
 };
 
@@ -125,15 +125,15 @@ export function parseProduct(data: unknown): Product | null {
 // The list envelope shared by every list endpoint. parseRow decides what a row is.
 export function parsePage<T>(data: unknown, parseRow: (row: unknown) => T | null): Page<T> | null {
   if (!isRecord(data) || !isCount(data.count) || !Array.isArray(data.results)) return null;
-  if (data.next !== null && typeof data.next !== "string") return null;
-  if (data.previous !== null && typeof data.previous !== "string") return null;
+  if (data.next_cursor !== null && typeof data.next_cursor !== "string") return null;
+  if (data.previous_cursor !== null && typeof data.previous_cursor !== "string") return null;
   const results: T[] = [];
   for (const row of data.results) {
     const parsed = parseRow(row);
     if (parsed === null) return null;
     results.push(parsed);
   }
-  return { count: data.count, next: data.next, previous: data.previous, results };
+  return { count: data.count, nextCursor: data.next_cursor, previousCursor: data.previous_cursor, results };
 }
 
 export function parseStockBalance(data: unknown): StockBalance | null {

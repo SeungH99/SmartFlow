@@ -18,7 +18,7 @@ import { BusyRegion } from "@/components/data/busy-region";
 import { apiFetch } from "@/lib/api";
 import { parseStockMovementPage, type StockBalance, type StockMovement } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
-import { mergeMovements, movementTypeLabels, nextHistoryPage, readFailureCause, stockMovementsPath } from "@/lib/inventory";
+import { mergeMovements, movementTypeLabels, readFailureCause, stockMovementsPath } from "@/lib/inventory";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { cn } from "@/lib/utils";
 
@@ -228,15 +228,16 @@ function HistorySkeleton() {
   );
 }
 
-// The history of one product, read 20 rows at a time in the browser (G12). A page that was read stays; [더 보기] reads the next.
+// The history of one product, read 20 rows at a time in the browser (G12). A page that was read stays; [더 보기] reads the next from the
+// response's next_cursor, passed on as received (Decisions 143, 48).
 function useHistory(orgId: string, productId: string) {
   const scope = useQueryScope();
   return useInfiniteQuery({
     queryKey: queryKey(scope, "stock-movements", productId),
-    initialPageParam: 1,
+    initialPageParam: null as string | null,
     queryFn: async ({ pageParam, signal }) =>
       unwrapRead(await apiFetch(stockMovementsPath(orgId, productId, pageParam), { signal }), parseStockMovementPage),
-    getNextPageParam: (last, all) => nextHistoryPage(all.length, last.count),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
 }
 

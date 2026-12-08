@@ -46,9 +46,9 @@ function memory() {
 
 test("list request path: status ALL is not sent, a status and the search are", () => {
   const admin = initialListState(orderListSchema("ADMIN"));
-  assert.equal(ordersListPath(orgId, "ADMIN", admin), "/api/v1/organizations/org-1/orders/?page=1");
+  assert.equal(ordersListPath(orgId, "ADMIN", admin), "/api/v1/organizations/org-1/orders/?page_size=50");
   const drafts = withFilterChange(admin, { filters: { status: "DRAFT" } });
-  assert.equal(ordersListPath(orgId, "ADMIN", drafts), "/api/v1/organizations/org-1/orders/?status=DRAFT&page=1");
+  assert.equal(ordersListPath(orgId, "ADMIN", drafts), "/api/v1/organizations/org-1/orders/?status=DRAFT&page_size=50");
   const searched = withFilterChange(drafts, { search: "SO-2026-0012" });
   assert.match(ordersListPath(orgId, "SALES", searched), /[?&]q=SO-2026-0012(&|$)/);
 });
@@ -73,8 +73,8 @@ test("ADMIN and SALES: an address without status is every status", () => {
   }
 });
 
-test("total path: one row on one page, no filter", () => {
-  assert.equal(ordersTotalPath(orgId), "/api/v1/organizations/org-1/orders/?page=1&page_size=1");
+test("total path: one row, no filter", () => {
+  assert.equal(ordersTotalPath(orgId), "/api/v1/organizations/org-1/orders/?page_size=1");
 });
 
 test("links go to the detail and to the new draft page", () => {
@@ -233,11 +233,11 @@ test("the paths of one order: the order and its ledger, read with page_size 100"
 
 test("the way back from the detail keeps the filter of the list the order was opened from, and the note stays for the list", () => {
   const who = { userId: "u-1", orgId, now: 1_000_000 + 5_000, orderNo: "SO-2026-001286" };
-  const note = { userId: "u-1", orgId, orderNo: "SO-2026-001286", savedAt: 1_000_000, search: "?status=DRAFT&page=2" };
+  const note = { userId: "u-1", orgId, orderNo: "SO-2026-001286", savedAt: 1_000_000, search: "?status=DRAFT&cursor=Ab-_9Zz" };
   const storage = memory();
   saveOrderReturn(storage, note);
   const found = peekOrderReturn(storage, who);
-  assert.equal(orderBackHref("/o/org-1/orders", found), "/o/org-1/orders?status=DRAFT&page=2");
+  assert.equal(orderBackHref("/o/org-1/orders", found), "/o/org-1/orders?status=DRAFT&cursor=Ab-_9Zz");
   // Peeking leaves the note: the list takes it on arrival.
   assert.equal(storage.map.has(orderReturnKey), true);
   // Another order, another user, an expired note: no filter.
