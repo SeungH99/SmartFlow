@@ -70,7 +70,6 @@ let movementsResult: ApiResult | null;
 let orderResult: ApiResult | null;
 
 // ---- harness ----------------------------------------------------------------------------------------------------
-const onShipAll = vi.fn();
 const assign = vi.fn();
 
 function tree(role: "ADMIN" | "SALES" | "WAREHOUSE" = "SALES"): ReactNode {
@@ -79,7 +78,7 @@ function tree(role: "ADMIN" | "SALES" | "WAREHOUSE" = "SALES"): ReactNode {
     <AuthRequiredContext.Provider value={() => {}}>
       <ShellContext.Provider value={shell}>
         <QueryProvider userId={userId} orgId={orgId}>
-          <OrderDetail orderId="o-1" onShipAll={onShipAll} />
+          <OrderDetail orderId="o-1" />
         </QueryProvider>
       </ShellContext.Provider>
     </AuthRequiredContext.Provider>
@@ -94,7 +93,6 @@ const orderReads = () => api.apiFetch.mock.calls.filter(([path]) => String(path)
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
-  onShipAll.mockReset();
   assign.mockReset();
   current = orderBody();
   movements = [];
@@ -179,7 +177,7 @@ describe("the order and its buttons by role", () => {
     expect(within(screen.getByRole("region", { name: "품목 목록" })).getByText("TWL-4001")).toBeTruthy();
   });
 
-  test("a CONFIRMED order: [전체 출고] for ADMIN and WAREHOUSE (it only calls the handler), nothing for SALES", async () => {
+  test("a CONFIRMED order: [전체 출고] for ADMIN and WAREHOUSE (it opens the ship dialog, ship-dialog.test.tsx), nothing for SALES", async () => {
     current = orderBody({ status: "CONFIRMED", version: 5, confirmed_at: "2026-12-01T07:40:00Z" });
     movements = [reserve(1, 120), reserve(3, 5)];
     const user = userEvent.setup();
@@ -187,9 +185,9 @@ describe("the order and its buttons by role", () => {
     await loaded();
     expect(slot("order-state-line")!.textContent).toBe("버전 5 · 확정 2026-12-01 16:40");
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("주문 SO-2026-001286 확정");
-    await user.click(screen.getByRole("button", { name: "전체 출고" }));
-    expect(onShipAll).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "전체 출고" }));
+    expect(await screen.findByRole("dialog", { name: "주문 전체 출고" })).toBeTruthy();
     view.unmount();
 
     const admin = render(tree("ADMIN"));
@@ -672,7 +670,7 @@ describe("confirming", () => {
       return (
         <>
           <button onClick={() => setOn((value) => !value)}>토글</button>
-          {on && <OrderDetail orderId="o-1" onShipAll={onShipAll} />}
+          {on && <OrderDetail orderId="o-1" />}
         </>
       );
     }

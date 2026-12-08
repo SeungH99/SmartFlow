@@ -58,6 +58,7 @@ import {
 } from "@/lib/order-lines";
 import {
   canCreateOrder,
+  confirmedOrdersHref,
   draftLeaveSummary,
   orderBackHref,
   orderDetailHref,
@@ -72,25 +73,28 @@ import { LinesEditor, type LinesEditorHandle } from "./lines-editor";
 import { DraftSavedAlert } from "./draft-saved-alert";
 import { OrderHistory, orderHistoryKey } from "./order-history";
 import { PendingOrderAlert } from "./pending-order-alert";
-import { ShortageAlert } from "./shortage-table";
+import { ShipDialog } from "./ship-dialog";
+import { ShipShortageAlert, ShortageAlert } from "./shortage-table";
 
 // ERP-S07 주문 상세·수정 (화면정의서 ERP-S07, SB-ERP-S07-1440-draft-unsaved / -draft-saved / -confirmed / -shipped / -409 and -390,
 // SB-09-1 number 4 수정 취소 확인, SB-09-2 and SB-09-4 쓰기 결과, SB-09-3 접근). One page for the three states of an order:
 //   DRAFT      ADMIN and SALES: the S06 lines editor on the saved lines, [초안 저장] (PATCH with the version that was read),
 //              [주문 확정] (POST confirm with the version of the last saved order) and [수정 취소]. Edits that are not saved block
 //              [주문 확정] at every width and [초안 저장] is the accent (Q9; the sheets). WAREHOUSE sees the lines as text.
-//   CONFIRMED  ADMIN and WAREHOUSE: [전체 출고]. The dialog is ERP-S08 (Task 9), so this page only calls `onShipAll`.
+//   CONFIRMED  ADMIN and WAREHOUSE: [전체 출고], which opens the ERP-S08 dialog (ShipDialog). The dialog reads the order again and sends
+//              the `version` of that read; what comes back (the success, a state conflict, an unknown result, an error) is drawn here,
+//              on the page, with the focus on the title or on the alert (SB-09-2, 9-4, DESIGN Dialog 포커스).
 //   SHIPPED    state and history, no action.
 // The order and its history are two reads: when only the history fails, the status and the lines stay and the history area has its
 // own retry (OrderHistory). A 404 (or an order outside the organization) is the access state with nothing of the order on it.
 // Every number on the page is the server's: after a save or a confirm the page reads the order and its history again.
 
-const label = { save: "초안 저장", confirm: "주문 확정" } as const;
+const label = { save: "초안 저장", confirm: "주문 확정", ship: "출고" } as const;
 const wideBar = "flex items-center gap-2";
 
 export const orderKey = (scope: { userId: string; orgId: string }, orderId: string) => queryKey(scope, "order", orderId);
 
-export function OrderDetail({ orderId, onShipAll }: { orderId: string; onShipAll?: () => void }) {
+export function OrderDetail({ orderId }: { orderId: string }) {
   const { organization, userId } = useShell();
   const orgId = organization.id;
   const scope = useQueryScope();
@@ -153,7 +157,6 @@ export function OrderDetail({ orderId, onShipAll }: { orderId: string; onShipAll
       userId={userId}
       orderId={orderId}
       refreshOrder={() => detail.refetch()}
-      onShipAll={onShipAll}
     />
   );
 }
@@ -167,7 +170,7 @@ type ConflictState = {
   droppedEdits: boolean;
   // The read that follows a conflict failed: the page still shows the order it had, and the person's edits stay. [다시 시도] reads again.
   stale: boolean;
-  retry: { problem: Problem | undefined; which: "save" | "confirm" };
+  retry: { problem: Problem | undefined; which: "save" | "confirm" | "ship" };
 };
 type ShortageState = { rows: readonly Shortage[]; requestId?: string; code?: string; status?: number };
 
@@ -191,14 +194,12 @@ function OrderView({
   userId,
   orderId,
   refreshOrder,
-  onShipAll,
 }: {
   order: Order;
   orgId: string;
   userId: string;
   orderId: string;
   refreshOrder: () => Promise<QueryObserverResult<Order>>;
-  onShipAll?: () => void;
 }) {
   const { organization } = useShell();
   const role = organization.role;
@@ -292,6 +293,22 @@ function OrderView({
   // ---- the writes ---------------------------------------------------------------------------------------------------
   const update = useWrite({ action: "draft-update", target: orderId });
   const confirm = useWrite({ action: "confirm", target: orderId, readOrder: () => apiFetch(orderPath(orgId, orderId)) });
+  // 출고 (ERP-S08): the write is sent by the dialog's button and read here, so that what it answers stays on the page after the dialog is closed.
+  const ship = useWrite({ action: "ship", target: orderId, readOrder: () => apiFetch(orderPath(orgId, orderId)) });
+  const [shipOpen, setShipOpen] = useState(false);
+  const shipOpenRef = useRef(false);
+  shipOpenRef.current = shipOpen;
+  const [shippedNote, setShippedNote] = useState(false);
+  const [shipShortage, setShipShortage] = useState<ShortageState | null>(null);
+  // The dialog found the order or the right to it gone (its fresh read said 404 or 403).
+  const [accessLost, setAccessLost] = useState<403 | 404 | null>(null);
+  const shipAlert = useRef<HTMLDivElement>(null);
+  const shipResults = useRef<HTMLDivElement>(null);
+  const shipButton = useRef<HTMLButtonElement>(null);
+  // Where the focus goes when the dialog has closed: the button (cancel, Esc), the title (success) or the alert the result put up.
+  const closeTarget = useRef<"button" | "title" | "alert">("button");
+  // The version the last [전체 출고 기록] sent, for [다시 제출] after a CSRF failure.
+  const lastShipVersion = useRef<number | null>(null);
   const updateAlert = useRef<HTMLDivElement>(null);
   const confirmAlert = useRef<HTMLDivElement>(null);
   const conflictAlert = useRef<HTMLDivElement>(null);
@@ -316,6 +333,17 @@ function OrderView({
   const updatePending = updateState.pending ?? lastUpdatePending.current;
   const confirmPending = confirmState.pending ?? lastConfirmPending.current;
 
+  const shipState = ship.state;
+  const shipKind = shipState.outcome?.classification.kind;
+  const shipChecking = shipState.status === "sending" && shipState.phase === "recheck";
+  const shipSending = shipState.status === "sending" && !shipChecking;
+  const shipUnconfirmed = shipState.status === "unconfirmed" || shipChecking;
+  const lastShipPending = useRef(shipState.pending);
+  if (shipState.pending) lastShipPending.current = shipState.pending;
+  const shipPending = shipState.pending ?? lastShipPending.current;
+  // A result that is not known (or another tab at work) holds [전체 출고] on this order; a request in the air holds it as busy.
+  const shipHeld = ship.locked && !shipSending;
+
   // A send of one action holds the other until it has an answer; an unconfirmed one holds only its own action (and a save of unknown
   // result also holds [주문 확정]: the latest saved version is not known).
   // An unconfirmed confirm holds the whole order (PendingOrderAlert: 「결과를 확인할 때까지 이 주문은 고칠 수 없습니다」): the editor
@@ -325,10 +353,13 @@ function OrderView({
   const confirmHeld = confirm.locked || updateSending || updateUnconfirmed || update.locked;
   const editorLocked = update.locked || confirmSending || confirmUnknown || !editable;
 
+  const deniedByShip = accessLost !== null || shipKind === "access-denied";
   const denied =
-    updateKind === "access-denied" ? updateState.outcome?.problem?.status
+    accessLost ??
+    (updateKind === "access-denied" ? updateState.outcome?.problem?.status
     : confirmKind === "access-denied" ? confirmState.outcome?.problem?.status
-    : undefined;
+    : shipKind === "access-denied" ? shipState.outcome?.problem?.status
+    : undefined);
 
   // The one-time note of a draft saved on ERP-S06 (the order id is the note's): taken once, on arrival.
   const flashTaken = useRef(false);
@@ -356,6 +387,24 @@ function OrderView({
       confirmAlert.current?.focus();
     }
   }, [confirmState.outcome]);
+  // The ship result: the alert takes the focus, unless the dialog is still open (it holds the focus; the page moves it when the dialog
+  // has closed, see afterShipClose).
+  useEffect(() => {
+    if (!shipState.outcome || shipOpenRef.current) return;
+    if (["storage-busy", "not-sent", "rejected", "key-conflict", "unconfirmed"].includes(shipState.outcome.classification.kind)) {
+      shipAlert.current?.focus();
+    }
+  }, [shipState.outcome]);
+  useEffect(() => {
+    if (shipShortage && !shipOpenRef.current) shipAlert.current?.focus();
+  }, [shipShortage]);
+  // A result that is not known (also one found in the browser's store when the page opens) is shown on the page, not under the dialog.
+  useEffect(() => {
+    if (shipOpen && shipState.status === "unconfirmed") {
+      closeTarget.current = "alert";
+      setShipOpen(false);
+    }
+  }, [shipOpen, shipState.status]);
   useEffect(() => {
     if (shortage) shortageAlert.current?.focus();
   }, [shortage]);
@@ -364,6 +413,7 @@ function OrderView({
   }, [conflict]);
   // The note shows once the page has read the confirmed order (the alert is not drawn over a draft), so the focus waits for it.
   const confirmedShown = confirmedNote && order.status !== "DRAFT";
+  const shippedShown = shippedNote && order.status === "SHIPPED";
   useEffect(() => {
     if (confirmedShown) successAlert.current?.focus();
   }, [confirmedShown]);
@@ -400,7 +450,7 @@ function OrderView({
   // edits are dropped (user decision 2026-12-08), so no later save is sent on top of the latest version with old edits.
   // Only an order the read just returned is taken: when the read fails the cache is older than the conflict, so the edits stay, the
   // alert names the state the server's problem gave, and [다시 시도] reads again.
-  async function stateConflict(problem: Problem | undefined, which: "save" | "confirm") {
+  async function stateConflict(problem: Problem | undefined, which: "save" | "confirm" | "ship") {
     const found = problem?.code === "ORDER_STATE_CONFLICT" ? problem.stateConflict : undefined;
     reseedNext.current = false;
     const result = await refreshOrder();
@@ -469,6 +519,93 @@ function OrderView({
     }
   }
 
+  // 전체 출고: what the write answered. Success: the page takes the order the server returned (or the check read) and reads it and its
+  // history again, then the dialog closes and the focus goes to the title. Everything else closes the dialog too and the page draws it.
+  async function afterShip(result: WriteOutcome | null) {
+    if (!result) return;
+    const kind = result.classification.kind;
+    if (kind === "success") {
+      setConflict(null);
+      setShipShortage(null);
+      setShippedNote(true);
+      closeTarget.current = "title";
+      void takeServerOrder(result.data);
+      if (shipOpenRef.current) setShipOpen(false);
+      else focusTitle();
+      return;
+    }
+    if (kind === "business-conflict") {
+      if (result.problem?.code === "INSUFFICIENT_STOCK") {
+        setShipShortage({
+          rows: result.problem.shortages ?? [],
+          requestId: result.requestId,
+          code: result.problem.code,
+          status: result.problem.status,
+        });
+      } else if (result.problem?.code === "ORDER_STATE_CONFLICT") {
+        await stateConflict(result.problem, "ship");
+      }
+    }
+    closeTarget.current = "alert";
+    setShipOpen(false);
+  }
+
+  // The version is the one the dialog read just now (the dialog never sends an older one).
+  async function shipOrder(version: number) {
+    lastShipVersion.current = version;
+    setFlash(null);
+    setConfirmedNote(false);
+    setConflict(null);
+    setShipShortage(null);
+    setShippedNote(false);
+    await afterShip(await ship.submit({ version }));
+  }
+
+  async function recheckShip() {
+    await afterShip(await ship.recheck());
+  }
+
+  function openShip() {
+    if (ship.locked) return;
+    // A new attempt: the result of the last one (a busy server, a lost connection) is not shown behind it.
+    ship.reset();
+    setShipShortage(null);
+    closeTarget.current = "button";
+    setShipOpen(true);
+  }
+
+  // The latest read says the order is not CONFIRMED any more: close and say what it is (SB-ERP-S08-1440 number 6, SB-09-2 number 3).
+  function shipStale(fresh: Order) {
+    setConflict({
+      current: { status: fresh.status, version: fresh.version },
+      label: label.ship,
+      droppedEdits: false,
+      stale: false,
+      retry: { problem: undefined, which: "ship" },
+    });
+    closeTarget.current = "alert";
+    setShipOpen(false);
+  }
+
+  function shipLost(status: 403 | 404) {
+    setAccessLost(status);
+    setShipOpen(false);
+  }
+
+  // The dialog has closed: the focus goes where the page says (Radix would put it back on the button).
+  function afterShipClose(event: Event) {
+    event.preventDefault();
+    const which = closeTarget.current;
+    closeTarget.current = "button";
+    const target =
+      which === "alert"
+        ? (shipAlert.current ?? conflictAlert.current ?? shipResults.current?.querySelector<HTMLElement>("[role=alert]"))
+        : which === "button" && shipButton.current?.isConnected
+          ? shipButton.current
+          : null;
+    (target ?? document.getElementById("page-title"))?.focus();
+  }
+
   async function save() {
     if (saveHeld || !editable) return;
     lastTry.current = "save";
@@ -531,7 +668,13 @@ function OrderView({
         kind={denied === 403 ? "forbidden" : "not-found"}
         href={ordersPath(organization)}
         linkLabel="주문 목록으로 돌아가기"
-        message={denied === 403 ? "이 주문은 관리자와 영업 담당만 고칠 수 있습니다." : undefined}
+        message={
+          denied === 403
+            ? deniedByShip
+              ? "전체 출고는 관리자와 창고 담당만 할 수 있습니다."
+              : "이 주문은 관리자와 영업 담당만 고칠 수 있습니다."
+            : undefined
+        }
       />
     );
   }
@@ -643,7 +786,16 @@ function OrderView({
   ) : canShip ? (
     <div data-bottom-bar className="bottom-bar flex items-center gap-2 max-md:justify-between">
       <span className="hidden text-body-strong text-strong max-md:inline">{`품목 ${order.lines.length}개`}</span>
-      <Button variant="primary" onClick={onShipAll} className="min-w-30 max-md:min-w-36">
+      <Button
+        ref={shipButton}
+        variant="primary"
+        aria-haspopup="dialog"
+        onClick={openShip}
+        loading={shipSending}
+        loadingLabel="기록 중"
+        disabled={shipHeld}
+        className="min-w-30 max-md:min-w-36"
+      >
         전체 출고
       </Button>
     </div>
@@ -694,6 +846,22 @@ function OrderView({
         {flash && <DraftSavedAlert orderNo={flash} />}
         {confirmedShown && (
           <InlineAlert ref={successAlert} tabIndex={-1} tone="success" data-slot="confirm-success-alert" title="주문을 확정했습니다" />
+        )}
+        {shippedShown && (
+          <InlineAlert
+            tone="success"
+            tabIndex={-1}
+            data-slot="ship-success-alert"
+            title="전체 출고를 기록했습니다"
+            actions={
+              <Button asChild size="sm">
+                <a href={confirmedOrdersHref(orgId)}>확정 주문 목록으로</a>
+              </Button>
+            }
+          >
+            <span className="font-mono text-mono">{order.orderNo}</span>
+            {` 주문이 출고 완료 상태가 됐습니다. 품목 ${formatCount(order.lines.length)}개의 실재고와 예약을 차감했습니다.`}
+          </InlineAlert>
         )}
         {conflict && (
           <StateConflictAlert
@@ -752,6 +920,33 @@ function OrderView({
           onResubmit={() => void (lastTry.current === "save" ? save() : confirmOrder())}
           onRecheck={() => void recheckConfirm()}
         />
+        <div ref={shipResults} data-slot="ship-results" className="contents">
+          {shipShortage && (
+            <ShipShortageAlert
+              alertRef={shipAlert}
+              shortages={shipShortage.rows}
+              requestId={shipShortage.requestId}
+              code={shipShortage.code}
+              status={shipShortage.status}
+            />
+          )}
+          <WriteAlerts
+            action="ship"
+            write={ship}
+            kind={shipKind}
+            pending={shipPending}
+            unconfirmed={shipUnconfirmed}
+            checking={shipChecking}
+            alertRef={shipAlert}
+            keyHref={keyConflictHref}
+            problem={shipState.outcome?.problem}
+            requestId={shipState.outcome?.requestId}
+            onResubmit={() => {
+              if (lastShipVersion.current !== null) void shipOrder(lastShipVersion.current);
+            }}
+            onRecheck={() => void recheckShip()}
+          />
+        </div>
 
         {editable && dirty && (
           <InlineAlert tone="info" data-slot="unsaved-alert" title="저장하지 않은 수정이 있습니다">
@@ -787,6 +982,28 @@ function OrderView({
       </div>
 
       <OrderHistory orgId={orgId} orderId={orderId} status={order.status} />
+
+      {(role === "ADMIN" || role === "WAREHOUSE") && (
+        <ShipDialog
+          open={shipOpen}
+          onOpenChange={(next) => {
+            if (next) openShip();
+            else {
+              closeTarget.current = "button";
+              setShipOpen(false);
+            }
+          }}
+          orderNo={order.orderNo}
+          lineCount={order.lines.length}
+          read={refreshOrder}
+          sending={shipSending}
+          blocked={shipHeld}
+          onConfirm={(fresh) => void shipOrder(fresh.version)}
+          onStale={shipStale}
+          onLost={shipLost}
+          onCloseAutoFocus={afterShipClose}
+        />
+      )}
 
       <AlertDialog open={discarding} onOpenChange={setDiscarding}>
         <AlertDialogContent
@@ -832,7 +1049,7 @@ function WriteAlerts({
   onResubmit,
   onRecheck,
 }: {
-  action: "save" | "confirm";
+  action: "save" | "confirm" | "ship";
   write: UseWrite;
   kind: WriteOutcome["classification"]["kind"] | undefined;
   pending: { sentAt: number; requestId?: string; canRecheck: boolean } | undefined;
@@ -848,7 +1065,7 @@ function WriteAlerts({
   const status = write.state.status;
   const name = label[action];
   // 「주문은 바뀌지 않았습니다」 (the order is not changed) is DESIGN's sentence for the confirm; a save says the input is kept.
-  const order = action === "confirm";
+  const order = action !== "save";
   return (
     <>
       {status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={onResubmit} loading={false} />}
@@ -882,6 +1099,8 @@ function WriteAlerts({
           checking={checking}
           notSent={kind === "not-sent"}
           onRecheck={onRecheck}
+          lead={action === "ship" ? "서버 응답이 끊겨 출고가 기록됐는지 모릅니다." : undefined}
+          trail={action === "ship" ? "새로고침해도 이 알림은 남습니다." : undefined}
         />
       )}
     </>

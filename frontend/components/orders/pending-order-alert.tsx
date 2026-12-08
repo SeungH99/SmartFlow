@@ -20,6 +20,8 @@ export function PendingOrderAlert({
   notSent,
   onRecheck,
   alertRef,
+  lead,
+  trail,
 }: {
   // 「초안 저장」 or 「주문 확정」.
   label: string;
@@ -30,6 +32,11 @@ export function PendingOrderAlert({
   notSent: boolean;
   onRecheck: () => void;
   alertRef?: Ref<HTMLDivElement>;
+  // A first sentence before the lock sentence. SB-09-2 number 5 writes it for the ship:
+  // 「서버 응답이 끊겨 출고가 기록됐는지 모릅니다.」
+  lead?: string;
+  // And one after it (the same sheet: 「새로고침해도 이 알림은 남습니다.」), shown while the check is still open.
+  trail?: string;
 }) {
   return (
     <InlineAlert
@@ -58,9 +65,11 @@ export function PendingOrderAlert({
         ) : undefined
       }
     >
+      {lead && `${lead} `}
       {canRecheck
         ? "결과를 확인할 때까지 이 주문은 고칠 수 없습니다. [결과 확인]으로 한 번 확인할 수 있습니다."
         : "결과 확인은 한 번 썼고, 이 주문은 계속 고칠 수 없습니다. 요청 ID를 관리자에게 알려 주세요."}
+      {canRecheck && trail && ` ${trail}`}
       {notSent && <> 결과 확인 요청을 보내지 못했습니다. 연결 상태를 확인한 후 다시 누르세요.</>}
     </InlineAlert>
   );

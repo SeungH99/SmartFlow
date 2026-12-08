@@ -158,6 +158,12 @@ export function ordersListHref(orgId: string): string {
   return `/o/${encodeURIComponent(orgId)}/orders`;
 }
 
+// [확정 주문 목록으로] of the ship success alert (DESIGN Dialog 포커스, Decisions 128): the order list with the confirmed filter, whatever the
+// role's own first filter is (G12: `status` in the address).
+export function confirmedOrdersHref(orgId: string): string {
+  return `${ordersListHref(orgId)}?status=CONFIRMED`;
+}
+
 // Where a saved draft goes: the new order's detail (ERP-S07), which takes the one-time note and tells 「초안 주문 …을 저장했습니다」.
 // A 2xx the screen could not read has no order id to go to, so the person goes to the list.
 export function draftDoneHref(orgId: string, orderId?: string): string {
