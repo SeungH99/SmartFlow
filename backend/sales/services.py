@@ -2,7 +2,8 @@
 
 create_order와 update_order는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
 confirm_order와 ship_order도 같다. 확정과 출고는 같은 모양의 함수 셋(lock_order, ensure_order_state, *_locked_order)으로
-나뉘어 있고, T6의 일괄 출고는 주문을 id 오름차순으로 lock_order한 뒤 ship_locked_order를 쓴다.
+나뉘어 있다. T6의 일괄 출고(lock_orders, ensure_orders_state, ship_orders)는 주문 행을 id 오름차순 한 쿼리로 잠그고
+주문마다 잔고를 잠그지 않고 모든 품목의 잔고를 한 번에 잠근다.
 재고 변경은 inventory.services의 함수로만 한다.
 """
 
@@ -130,7 +131,7 @@ def update_order(organization_id, order_id, version, lines):
 def lock_order(organization_id, order_id):
     """주문 행을 FOR UPDATE로 잠근다(조직 조건 포함). 현재 조직에 없으면(다른 조직 포함) 404다.
 
-    잠금 순서(R19): 키 행 -> 이 주문 행 -> inventory의 잔고 행들. T6의 일괄 출고는 주문 id 오름차순으로 부른다.
+    잠금 순서(R19): 키 행 -> 이 주문 행 -> inventory의 잔고 행들. 일괄 출고는 이 함수가 아니라 lock_orders를 쓴다.
     """
     order = SalesOrder.objects.select_for_update().filter(org_id=organization_id, id=order_id).first()
     if order is None:
@@ -194,3 +195,66 @@ def ship_order(organization_id, membership, order_id, version):
     """주문 행을 잠그고 출고한다. 잠금 순서(R19): 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
     order = lock_order(organization_id, order_id)
     return ship_locked_order(organization_id, membership, order, version)
+
+
+def lock_orders(organization_id, order_ids):
+    """주문 행들을 id 오름차순 한 쿼리로 FOR UPDATE 잠근다(R35, 조직 조건 포함). 잠근 행 수가 다르면 404다.
+
+    잠금 순서: 키 행 -> 모든 주문 행(id 오름차순) -> 모든 잔고 행(product_id 오름차순). 주문은 삭제되지 않으므로
+    정상 흐름에서는 행 수가 같고, 다르면 방어적으로 정보 없는 404다.
+    """
+    unique_ids = set(order_ids)
+    orders = list(
+        SalesOrder.objects.select_for_update().filter(org_id=organization_id, id__in=unique_ids).order_by("id")
+    )
+    if len(orders) != len(unique_ids):
+        raise NotFound()
+    return orders
+
+
+def ensure_orders_state(orders, versions):
+    """잠근 주문들이 모두 CONFIRMED이고 제출한 version과 같은지 확인한다(R34). versions는 {주문 id: version}이다.
+
+    맞지 않는 주문을 모두 모아 저장되는 409 ORDER_STATE_CONFLICT 하나로 낸다. 항목 값은 order_state_conflict와
+    같은 규칙이고 순서는 orders의 순서(id 오름차순)다. 맞는 주문은 넣지 않는다.
+    """
+    conflicts = []
+    for order in orders:
+        version = versions[order.id]
+        if order.status != OrderStatus.CONFIRMED or order.version != version:
+            detail = order_state_conflict(order, OrderStatus.CONFIRMED, version).extra
+            conflicts.append({"id": str(order.id), **detail})
+    if conflicts:
+        raise DeterministicConflict("ORDER_STATE_CONFLICT", extra={"conflicts": conflicts})
+
+
+def ship_orders(organization_id, membership, items):
+    """CONFIRMED 주문 여러 건을 한 번에 출고한다. items는 id 오름차순의 (UUID, version) 목록이다(R37).
+
+    잠금 순서(R35): 주문 행들(id 오름차순, 한 쿼리) -> 상태와 버전 확인(409면 잔고를 잠그지 않는다) -> 모든 품목의
+    잔고 행들(product_id 오름차순, 한 쿼리). 주문마다 ship_locked_order를 부르지 않는다(교착 방지, inventory.services 참고).
+    모든 주문이 같은 shipped_at, updated_at(재고 함수가 잠금을 모두 얻은 뒤 읽은 시각)을 갖는다(R21).
+    전이한 주문 목록(id 오름차순)을 돌려준다.
+    """
+    versions = dict(items)
+    orders = lock_orders(organization_id, versions)
+    ensure_orders_state(orders, versions)
+
+    lines = list(
+        OrderLine.objects.filter(org_id=organization_id, order_id__in=[order.id for order in orders]).order_by(
+            "order_id", "position", "id"
+        )
+    )
+    with_lines = {line.order_id for line in lines}
+    if any(order.id not in with_lines for order in orders):
+        raise StorageIntegrityError(f"order_lines_invalid org={organization_id} orders={len(orders)}")
+    shipped = inventory_services.ship_batch_lines(organization_id, membership, lines)
+
+    for order in orders:
+        order.status = OrderStatus.SHIPPED
+        order.version += 1
+        order.shipped_at = shipped.now
+        order.shipped_by_user_id = membership.user_id
+        order.updated_at = shipped.now
+        order.save(update_fields=["status", "version", "shipped_at", "shipped_by_user", "updated_at"])
+    return orders

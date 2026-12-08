@@ -21,13 +21,14 @@ def make_order(
     created_at=T_ORDER,
     version=1,
     ledger=True,
+    order_id=None,
 ):
     """주문과 품목을 만든다.
 
     lines는 (sku, quantity) 목록이고 이 순서가 position 1..n이다. user는 User이고 없으면 조직의 ADMIN 멤버다
     (SHIPPED의 출고자). CONFIRMED는 확정 시각과 품목별 RESERVE 행, SHIPPED는 거기에 출고 시각과 품목별 SHIP 행을
     만들고, ledger=True이면 원장이 말하는 순변화를 잔고에도 반영한다(CHECK를 지키도록 on_hand가 모자라면 올린다).
-    정확한 잔고가 필요한 테스트는 호출 뒤에 직접 맞춘다.
+    정확한 잔고가 필요한 테스트는 호출 뒤에 직접 맞춘다. order_id를 주면 그 UUID가 주문 id다(id 순서를 정해야 할 때).
     """
     status = OrderStatus(status)
     if user is None:
@@ -35,7 +36,9 @@ def make_order(
     updated_at = updated_at or created_at
     confirmed_at = created_at + datetime.timedelta(minutes=10) if status != OrderStatus.DRAFT else None
     shipped_at = created_at + datetime.timedelta(minutes=20) if status == OrderStatus.SHIPPED else None
+    extra = {"id": order_id} if order_id is not None else {}
     order = SalesOrder.objects.create(
+        **extra,
         org_id=org_id,
         order_no=order_no or f"SO-TEST-{uuid.uuid4().hex[:12].upper()}",
         status=status,

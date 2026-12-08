@@ -190,7 +190,7 @@ def ship_order_lines(organization_id, membership, lines):
     """주문 품목 전체를 한 번에 출고한다. lines는 id, product_id, quantity를 가진 주문 품목 목록이다.
 
     - 잔고 행을 product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다(R19). 호출하는 쪽이 주문 행을 먼저 잠가야 한다.
-      T6의 일괄 출고는 주문을 id 오름차순으로 잠근 뒤 주문마다 이 함수를 부른다.
+      일괄 출고는 주문마다 이 함수를 부르지 않고 ship_batch_lines로 모든 잔고를 한 번에 잠근다(교착 방지).
       돌려받은 행 수가 품목 수와 다르면 StorageIntegrityError(500)이고 0 잔고를 암묵적으로 만들지 않는다.
     - 품목마다 on_hand >= 수량이고 reserved >= 수량이어야 한다. 아니면 확정이 예약을 남겼다는 계약이 깨진 것이므로
       StorageIntegrityError(500)이다. 검사는 쓰기 전에 끝나므로 아무것도 바뀌지 않는다.
@@ -226,4 +226,53 @@ def ship_order_lines(organization_id, membership, lines):
     for line in ordered:
         movements.append(record_ship_movement(organization_id, membership, line, now))
         apply_shipped(organization_id, balances[line.product_id], line.quantity, now)
+    return ShipResult(now=now, movements=movements)
+
+
+def ship_batch_lines(organization_id, membership, lines):
+    """여러 주문의 품목 전체를 한 번에 출고한다(T6 일괄 출고). lines는 모든 주문의 품목을 합친 목록이다.
+
+    잠금 순서(R35): 호출하는 쪽이 키 행과 모든 주문 행(id 오름차순)을 먼저 잠근다. 이 함수는 모든 주문의 잔고 행을
+    product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다. 주문마다 ship_order_lines를 부르지 않는 이유(교착): 주문마다
+    잔고를 잠그면 먼저 처리한 주문의 큰 product_id 잔고를 쥔 채 다음 주문의 작은 product_id 잔고를 기다리게 된다.
+    단건 확정과 출고는 자기 잔고를 product_id 오름차순으로 한 번에 잠그므로 두 요청이 서로를 기다려 교착(40P01)한다.
+    전체 상품 집합을 한 쿼리로 정렬해 잠그면 모든 명령의 잔고 잠금 순서가 product_id로 같아져 순환이 없다.
+
+    - 서로 다른 주문이 같은 상품을 담을 수 있으므로 검사는 품목 하나씩이 아니라 상품별 수량 합계로 한다.
+      합계가 on_hand나 reserved보다 크면 StorageIntegrityError(500)이다(DB CHECK의 IntegrityError까지 가지 않는다).
+    - 돌려받은 잔고 행 수가 서로 다른 상품 수와 다르면 StorageIntegrityError(500)이고 0 잔고를 암묵적으로 만들지 않는다.
+    - 검사는 쓰기 전에 끝난다. 정상이면 품목마다 SHIP 원장 1행을 쓰고 상품마다 잔고에 합계를 한 번 반영한다.
+    - 시각은 잠금을 모두 얻은 뒤 한 번 읽어 원장 occurred_at과 잔고 updated_at에 쓰고 ShipResult.now로 돌려준다(R21).
+    """
+    if membership.org_id != organization_id:
+        raise ValueError("멤버십이 요청한 조직과 다릅니다.")
+    ordered = sorted(lines, key=lambda line: (line.product_id, line.id))
+    if not ordered:
+        raise StorageIntegrityError(f"order_lines_invalid org={organization_id} lines=0")
+
+    totals = {}
+    for line in ordered:
+        totals[line.product_id] = totals.get(line.product_id, 0) + line.quantity
+
+    locked = list(
+        StockBalance.objects.select_for_update()
+        .filter(org_id=organization_id, product_id__in=list(totals))
+        .order_by("product_id")
+    )
+    if len(locked) != len(totals):
+        raise StorageIntegrityError(
+            f"stock_balance_missing org={organization_id} products={len(totals)} rows={len(locked)}"
+        )
+    balances = {balance.product_id: balance for balance in locked}
+
+    for product_id, total in totals.items():
+        balance = balances[product_id]
+        if balance.on_hand < total or balance.reserved < total:
+            raise StorageIntegrityError(f"reserved_below_shipment org={organization_id} product={product_id}")
+
+    # 잠금을 얻은 뒤의 시각을 쓴다(R21).
+    now = timezone.now()
+    movements = [record_ship_movement(organization_id, membership, line, now) for line in ordered]
+    for balance in locked:
+        apply_shipped(organization_id, balance, totals[balance.product_id], now)
     return ShipResult(now=now, movements=movements)
