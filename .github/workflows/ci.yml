@@ -166,3 +166,18 @@ jobs:
         run: |
           docker compose ps -a
           docker compose logs --tail 200
+
+  # A7 온보딩: 빈 Compose 프로젝트(smartflow-a7, 포트 3100)에서 DB, 마이그레이션, API, UI가 순서대로 준비되고
+  # 인증 조회와 거래가 되며 seed_demo를 다시 실행해도 데이터가 보존되는지 확인한다. 단계 이름과 시간은 로그에 남는다.
+  onboarding:
+    name: 온보딩(A7)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 예제 값으로 .env 생성
+        run: cp .env.example .env
+
+      - name: A7 스크립트 실행
+        run: bash scripts/a7-onboarding.sh
