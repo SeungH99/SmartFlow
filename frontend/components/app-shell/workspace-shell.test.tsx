@@ -195,9 +195,10 @@ describe("세 형태", () => {
     );
   });
 
-  test("본문은 가로로 넘치는 것을 자른다: 들어오는 이력 패널이 문서 폭을 넓혀 화면이 옆으로 튀지 않는다(이슈 #54)", () => {
+  test("도킹 이력 패널이 있는 동안만 본문의 가로 넘침을 자른다: 들어오는 패널이 문서 폭을 넓혀 화면이 옆으로 튀지 않는다(이슈 #54)", () => {
     render(shell());
-    expect(classes(screen.getByRole("main"))).toContain("overflow-x-clip");
+    expect(classes(screen.getByRole("main"))).toContain("has-[[data-history-open]]:overflow-x-clip");
+    expect(classes(screen.getByRole("main"))).not.toContain("overflow-x-clip");
   });
 });
 

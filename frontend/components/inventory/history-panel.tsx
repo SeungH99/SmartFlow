@@ -75,10 +75,16 @@ export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onCl
   const titleRef = useRef<HTMLHeadingElement>(null);
   const docked = mode !== "sheet";
 
+  // Whether the docked panel was already open at the last focus move.
+  const wasOpen = useRef(false);
   useEffect(() => {
-    // preventScroll: the panel is still sliding in from beyond the right edge. Without it the browser scrolls the page
-    // sideways to show the title and the whole screen jumps left and back (issue #54).
-    if (docked && open) titleRef.current?.focus({ preventScroll: true });
+    if (docked && open) {
+      // Just opened: the panel is still sliding in from beyond the right edge. Without preventScroll the browser scrolls the
+      // page sideways to show the title and the whole screen jumps left and back (issue #54). Switching rows while it is
+      // already open keeps the normal focus, so a title above the viewport is scrolled back into view.
+      titleRef.current?.focus(wasOpen.current ? undefined : { preventScroll: true });
+    }
+    wasOpen.current = docked && open;
   }, [docked, open, focusToken]);
 
   if (!docked) {

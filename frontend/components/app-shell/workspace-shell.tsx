@@ -56,9 +56,10 @@ export function WorkspaceShell({ organization, canSwitch, userId, displayName, c
           <MobileNavigation open={drawerOpen} onOpenChange={(open) => { setDrawerOpen(open); if (!open) setFocusSwitch(false); }} focusSwitch={focusSwitch} />
           <SideNav />
           <Rail />
-          {/* overflow-x-clip: the docked history panel slides in from beyond main's right edge. Clip keeps that from widening the
-              document (no sideways scroll, issue #54) and, unlike hidden, makes no scroll container, so sticky children still stick. */}
-          <main id="main" aria-labelledby="page-title" className="min-w-0 max-w-(--content-max) flex-1 overflow-x-clip p-6 has-[[data-history-open]]:max-w-none max-md:p-4">
+          {/* 도킹 이력 패널이 있는 동안만 가로 넘침을 자른다(이슈 #54). 패널은 main의 오른쪽 밖에서 미끄러져 들어오므로, 자르지
+              않으면 그동안 문서가 넓어져 화면이 옆으로 밀린다. clip은 hidden과 달리 스크롤 컨테이너를 만들지 않아 sticky가 그대로다.
+              다른 때는 자르지 않는다. 좁은 폭이나 200% 확대에서 넘치는 내용은 가로 스크롤로 닿을 수 있어야 한다. */}
+          <main id="main" aria-labelledby="page-title" className="min-w-0 max-w-(--content-max) flex-1 p-6 has-[[data-history-open]]:max-w-none has-[[data-history-open]]:overflow-x-clip max-md:p-4">
             {children}
           </main>
         </div>
