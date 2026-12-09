@@ -25,9 +25,19 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
    # 배포 역할의 신뢰 조건에 넣을 값. 저장소마다 형식이 다르므로 조회해서 씁니다.
    gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
 
+   # AMI ID는 만들 때 한 번 조회해 고정합니다. 업데이트 때 최신 AMI로 바뀌어 인스턴스가 교체되는 일을 막습니다.
+   aws ssm get-parameter --region ap-southeast-2 --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value --output text
+
    # 템플릿에 한글이 있으므로 Windows에서는 AWS_CLI_FILE_ENCODING=UTF-8을 먼저 설정합니다.
-   aws cloudformation deploy --region ap-southeast-2 --stack-name <스택 이름>      --template-file deploy/aws/skeleton.yaml --capabilities CAPABILITY_IAM      --parameter-overrides GitHubRepository=<owner/repo> GitHubOidcSubjectPrefix=<위에서 조회한 값>
+   aws cloudformation deploy --region ap-southeast-2 --stack-name <스택 이름>      --template-file deploy/aws/skeleton.yaml --capabilities CAPABILITY_IAM      --parameter-overrides GitHubRepository=<owner/repo> GitHubOidcSubjectPrefix=<위에서 조회한 값> ImageId=<위에서 조회한 AMI ID>
    ```
+
+   인스턴스 유형의 기본값은 t3.medium이고 루트 볼륨은 30GB입니다. KnowledgeHub AI를 같은 인스턴스에 올리기로 해서 정한 값입니다(2026-12-09). 새로 만드는 스택 기준입니다.
+
+   이미 있는 스택을 업데이트할 때:
+   - `ImageId`는 최신 AMI를 다시 조회하지 말고 실행 중인 인스턴스의 값(`aws ec2 describe-instances --instance-ids <ID> --query 'Reservations[].Instances[].ImageId' --output text`)을 넘깁니다. 값이 달라지면 인스턴스가 교체됩니다.
+   - `aws cloudformation deploy`는 넘기지 않은 파라미터에 이전 값을 씁니다. 인스턴스 유형을 바꾸려면 `InstanceType=t3.medium`을 명시합니다. 유형만 바뀌면 교체 없이 중지 후 시작합니다.
+   - 루트 볼륨 크기를 바꾸는 업데이트(이 템플릿에서는 20GB에서 30GB로)는 인스턴스를 교체합니다. 데이터를 옮기는 계획 없이 적용하지 않습니다. 실행할 때는 `--no-execute-changeset`로 change set을 먼저 만들고 Instance의 Replacement 값을 확인합니다.
 
    인스턴스의 첫 부팅 스크립트(docker, Compose, 저장소 clone)는 실패해도 스택 생성이 성공으로 끝납니다. SSM 세션에서 `/var/log/cloud-init-output.log`를 확인합니다.
 2. 도메인 등록업체에서 배포할 호스트 이름의 A 레코드를 Elastic IP로 설정합니다.
@@ -92,5 +102,5 @@ sudo SMARTFLOW_TAG=$(sudo cat /opt/smartflow/state/LAST_GOOD) docker compose ps
 - DB 스냅샷은 인스턴스 디스크에만 있습니다. S3 백업은 아직 없습니다.
 - smoke는 로그인에 성공한 뒤의 세션 쿠키를 확인하지 않습니다. 같은 설정을 쓰는 CSRF 쿠키의 속성과, 없는 계정의 로그인 거부만 확인합니다.
 - CloudFormation 스택을 지우면 인스턴스 디스크의 DB 데이터도 사라집니다.
-- 스택을 업데이트하면 최신 AMI를 다시 조회해 인스턴스가 교체될 수 있습니다. 옛 인스턴스는 지워지지 않고 남아 계속 과금되므로, 업데이트 전에 change set을 확인하고 교체된 뒤에는 데이터를 옮기고 직접 종료합니다.
+- `ImageId`나 루트 볼륨(크기, 유형)을 바꾸는 업데이트는 인스턴스를 교체합니다. 옛 인스턴스는 지워지지 않고 남아 계속 과금되므로, 업데이트 전에 change set을 확인하고 교체된 뒤에는 데이터를 옮기고 직접 종료합니다.
 - 배포 역할은 인스턴스에서 root로 명령을 실행할 수 있습니다. `main` 브랜치에 push할 수 있는 사람이 곧 서버를 바꿀 수 있는 사람입니다.
