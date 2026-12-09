@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -102,9 +102,7 @@ test("tokens.css에서 semantic 변수를 읽는다", () => {
   assert.equal(textStyles.length, 14);
 });
 
-test("tokens.css는 v2 다크 값만 담고 라이트 블록과 v1 primitive가 없다", () => {
-  // 라이트 값은 T17이 옮긴다(Design/ds/project/tokens.css의 [data-theme="light"] 블록).
-  assert.doesNotMatch(tokens.replace(/\/\*[\s\S]*?\*\//g, ""), /data-theme="light"/);
+test("tokens.css의 :root는 v2 다크 값이고 v1 primitive가 없다", () => {
   assert.doesNotMatch(tokens, /--(?:gray|lavender|cyan)-\d/);
   assert.doesNotMatch(tokens, /jetbrains/i);
   // semantic 값은 모두 primitive를 var()로 가리킨다. 그림자만 값을 직접 쓴다.
@@ -115,6 +113,123 @@ test("tokens.css는 v2 다크 값만 담고 라이트 블록과 v1 primitive가 
   assert.equal(semantic["--shadow-popover"], "0 8px 24px rgba(2, 4, 8, 0.5)");
   assert.equal(semantic["--shadow-overlay"], "0 16px 48px rgba(2, 4, 8, 0.6)");
   assert.equal(semantic["--focus-ring"], "var(--sky-500)");
+});
+
+// ---------- 라이트 테마(T17, Decisions 132) ----------
+
+// 라이트 값의 원본은 Design/ds/project/tokens.css의 [data-theme="light"]다. Design/은 CI에 없으므로 값을 여기에도 적는다.
+const lightSemantic = {
+  "--bg-canvas": "var(--fog-25)", "--bg-surface-1": "var(--white)", "--bg-surface-2": "var(--fog-50)",
+  "--bg-surface-3": "var(--fog-130)", "--bg-surface-4": "var(--fog-150)", "--bg-inverse": "var(--night-850)",
+  "--bg-scrim": "var(--black-a40)", "--border-hairline": "var(--fog-110)", "--border-panel": "var(--fog-160)",
+  "--border-control": "var(--night-430)", "--border-control-hover": "var(--night-540)",
+  "--text-strong": "var(--night-950)", "--text-default": "var(--night-650)", "--text-muted": "var(--night-560)",
+  "--text-subtle": "var(--night-530)", "--text-disabled": "var(--fog-300)", "--text-on-accent": "var(--white)",
+  "--text-on-inverse": "var(--white)", "--text-link": "var(--sky-840)", "--text-link-hover": "var(--sky-880)",
+  "--accent": "var(--sky-820)", "--accent-hover": "var(--sky-850)", "--accent-active": "var(--sky-880)",
+  "--focus-ring": "var(--sky-820)", "--success-text": "var(--green-850)", "--success-bg": "var(--green-50)",
+  "--success-border": "var(--green-700)", "--info-text": "var(--sky-840)", "--info-bg": "var(--sky-50)",
+  "--info-border": "var(--sky-700)", "--warning-text": "var(--amber-850)", "--warning-bg": "var(--amber-50)",
+  "--warning-border": "var(--amber-700)", "--danger-text": "var(--red-700)", "--danger-bg": "var(--red-50)",
+  "--danger-border": "var(--red-550)", "--danger-solid": "var(--red-650)", "--danger-solid-hover": "var(--red-720)",
+  "--danger-solid-active": "var(--red-850)",
+  "--shadow-popover": "0 8px 24px rgba(16, 24, 40, 0.12)", "--shadow-overlay": "0 16px 48px rgba(16, 24, 40, 0.18)",
+};
+const lightPrimitives = {
+  "--fog-25": "#f2f4f7", "--fog-50": "#eef1f5", "--fog-110": "#e3e7ed", "--fog-130": "#e1e6ee", "--fog-150": "#d4dbe5",
+  "--fog-160": "#d0d6df", "--fog-300": "#a3a9b4", "--night-430": "#7a8190", "--night-530": "#5f6676", "--night-540": "#5c6371",
+  "--night-560": "#555c6a", "--black-a40": "rgba(10, 13, 20, 0.4)", "--sky-50": "#e7f1fb", "--sky-700": "#5286b8",
+  "--sky-820": "#0b6cc0", "--sky-840": "#0a62ad", "--sky-850": "#095ea8", "--sky-880": "#084e8c", "--green-50": "#e8f5ed",
+  "--green-700": "#4f9469", "--green-850": "#18703c", "--amber-50": "#fbf2df", "--amber-700": "#9c7832", "--amber-850": "#7f5300",
+  "--red-50": "#fcebe9", "--red-550": "#cf6b62", "--red-650": "#c0392b", "--red-700": "#b3261e", "--red-720": "#a83226",
+  "--red-850": "#8f2a20",
+};
+const lightByAttribute = declarations(tokens, /\[data-theme="light"\]\s*\{/);
+const lightBySystem = declarations(tokens, /:root:not\(\[data-theme\]\)\s*\{/);
+// 선언의 이름과 값을 쓴 순서대로 읽는다(선언 순서도 두 블록이 같아야 한다).
+const entries = (block) => Object.entries(block);
+
+test("라이트 값은 [data-theme=\"light\"]와 기기 설정(prefers-color-scheme: light, 속성 없음) 두 곳에 있고 서로 같다", () => {
+  assert.deepEqual(entries(lightBySystem), entries(lightByAttribute));
+  // 두 번째 블록은 기기가 밝은 설정이고 data-theme 속성이 없을 때만 걸린다. 명시한 다크는 이 규칙에 걸리지 않는다.
+  assert.match(squash(tokens), /@media \(prefers-color-scheme: light\) \{ :root:not\(\[data-theme\]\) \{ color-scheme: light;/);
+  assert.equal(tokens.match(/\[data-theme="light"\]\s*\{/g).length, 1);
+  assert.equal(tokens.match(/:root:not\(\[data-theme\]\)\s*\{/g).length, 1);
+  assert.equal(tokens.match(/prefers-color-scheme/g).length, 2, "주석의 설명 한 번과 미디어 쿼리 한 번");
+  // 나중에 오는 규칙이 이긴다: 라이트는 다크 :root 뒤에 있다. 속성 규칙([data-theme="light"])은 :root와 구체성이 같다.
+  assert.ok(tokens.indexOf('[data-theme="light"] {') > tokens.indexOf('[data-theme="dark"] {'));
+  assert.ok(tokens.indexOf("@media (prefers-color-scheme: light)") > tokens.indexOf('[data-theme="dark"] {'));
+});
+
+test("라이트 값은 디자인 시스템의 [data-theme=\"light\"] 블록과 같다(semantic 색 39개와 그림자 2개, primitive 30개)", () => {
+  assert.equal(Object.keys(lightSemantic).length, 39 + 2);
+  assert.equal(Object.keys(lightPrimitives).length, 30);
+  assert.deepEqual(lightByAttribute, { ...lightPrimitives, ...lightSemantic });
+  // color-scheme은 원본에 없다. 브라우저 기본 컨트롤(스크롤바, 입력)을 테마에 맞춰 밝게 그리려고 더했다. 두 블록 모두에 있다.
+  assert.match(squash(tokens), /\[data-theme="light"\] \{ color-scheme: light;/);
+  assert.match(squash(tokens), /:root:not\(\[data-theme\]\) \{ color-scheme: light;/);
+});
+
+test("라이트는 다크와 같은 semantic 이름을 모두 다시 매핑하고 primitive는 값만 바꾸지 않는다", () => {
+  const light = Object.keys(lightByAttribute).filter((name) => Object.hasOwn(lightSemantic, name));
+  assert.deepEqual(sorted(light), sorted(Object.keys(semantic)));
+  // 라이트의 primitive 이름은 다크 primitive와 겹치지 않는다(겹치면 다크 값이 바뀐다). 겹치는 night-850, night-650, white는 다크에서 가져다 쓴다.
+  const rootPrimitives = declarations(tokens, /:root\s*\{/);
+  for (const name of Object.keys(lightPrimitives)) assert.equal(name in rootPrimitives, false, name);
+  // 라이트가 가리키는 var()는 라이트 primitive나 다크 :root의 primitive(white, night-650, night-850, night-950)로 풀린다.
+  for (const value of Object.values(lightSemantic)) {
+    const name = value.match(/^var\((--[\w-]+)\)$/)?.[1];
+    if (name) assert.ok(name in lightPrimitives || name in rootPrimitives, value);
+  }
+  assert.match(squash(tokens), /:root, \[data-theme="dark"\] \{ color-scheme: dark;/);
+});
+
+test("디자인 시스템 원본이 이 저장소에 있으면 라이트 블록이 원본과 같다", { skip: !existsSync(new URL("../../Design/ds/project/tokens.css", import.meta.url)) }, () => {
+  const source = read("../../Design/ds/project/tokens.css");
+  const original = declarations(source, /\[data-theme="light"\]\s*\{/);
+  assert.deepEqual(lightByAttribute, original);
+});
+
+// WCAG 상대 휘도 대비. 라이트 값을 옮기다 틀린 글자를 잡는 표본 검사다(전체 96쌍은 Design/contrast-check.md 9절).
+function luminance(hex) {
+  const [red, green, blue] = [1, 3, 5].map((index) => {
+    const channel = Number.parseInt(hex.slice(index, index + 2), 16) / 255;
+    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+function contrast(foreground, background) {
+  const [high, low] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+  return (high + 0.05) / (low + 0.05);
+}
+// 라이트 semantic 이름의 색을 hex로 푼다. 다크 :root에서 가져오는 primitive(white, night-650 등)도 푼다.
+const rootPrimitiveValues = declarations(tokens, /:root\s*\{/);
+function lightHex(name) {
+  const ref = lightSemantic[name].match(/^var\((--[\w-]+)\)$/)[1];
+  return lightPrimitives[ref] ?? rootPrimitiveValues[ref];
+}
+
+test("라이트 대비 표본: 본문 7:1, 보조 글자 4.5:1, 경계와 강조 3:1(contrast-check.md 9절)", () => {
+  const surfaces = ["--bg-canvas", "--bg-surface-1", "--bg-surface-2", "--bg-surface-3"];
+  for (const surface of surfaces) {
+    for (const text of ["--text-strong", "--text-default"]) assert.ok(contrast(lightHex(text), lightHex(surface)) >= 7, `${text} on ${surface}`);
+    for (const text of ["--text-muted", "--text-subtle", "--text-link"]) {
+      if (text === "--text-link" && surface === "--bg-surface-3") continue;
+      assert.ok(contrast(lightHex(text), lightHex(surface)) >= 4.5, `${text} on ${surface}`);
+    }
+  }
+  assert.ok(contrast(lightHex("--text-on-accent"), lightHex("--accent")) >= 4.5, "주요 버튼 라벨");
+  assert.ok(contrast(lightHex("--text-on-accent"), lightHex("--accent-active")) >= 7);
+  assert.ok(contrast(lightHex("--text-on-inverse"), lightHex("--bg-inverse")) >= 7);
+  for (const surface of ["--bg-canvas", "--bg-surface-1", "--bg-surface-2"]) {
+    for (const edge of ["--border-control", "--accent", "--focus-ring"]) assert.ok(contrast(lightHex(edge), lightHex(surface)) >= 3, `${edge} on ${surface}`);
+  }
+  for (const tone of ["success", "info", "warning", "danger"]) {
+    assert.ok(contrast(lightHex(`--${tone}-text`), lightHex(`--${tone}-bg`)) >= 4.5, `${tone} 글자`);
+    assert.ok(contrast(lightHex(`--${tone}-border`), lightHex(`--${tone}-bg`)) >= 3, `${tone} 테두리`);
+  }
+  // 여유가 가장 적은 쌍: bg-surface-3 위 text-subtle 4.59:1.
+  assert.ok(Math.abs(contrast(lightHex("--text-subtle"), lightHex("--bg-surface-3")) - 4.59) < 0.01);
 });
 
 test("간격 토큰은 4px 단위 여덟 개뿐이고 20px와 40px가 없다", () => {

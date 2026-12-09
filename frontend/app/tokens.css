@@ -1,10 +1,9 @@
-/* SmartFlow ERP, design tokens v2 (dark, default theme)
+/* SmartFlow ERP, design tokens v2 (dark is the default theme, light is the second)
  * This file is the source of truth for token values (Design/DESIGN.md).
  * Values come from Design/ds/project/tokens.css (v2).
- * Light values: the [data-theme="light"] block of Design/ds/project/tokens.css.
- *   They are ported in T17, together with the theme switch.
+ * Light values: the [data-theme="light"] block of Design/ds/project/tokens.css, ported in T17 (section 2b).
  * Layer 1 primitive: raw values. Never reference from components.
- * Layer 2 semantic: what components use. A future light theme re-points
+ * Layer 2 semantic: what components use. The light theme re-points
  *   these under [data-theme="light"] without touching components.
  * Components do not read these variables directly. globals.css exposes the
  *   semantic layer as Tailwind utilities (@theme inline), and
@@ -96,6 +95,169 @@
   --danger-solid-active: var(--red-600);
   --shadow-popover: 0 8px 24px rgba(2, 4, 8, 0.5);
   --shadow-overlay: 0 16px 48px rgba(2, 4, 8, 0.6);
+}
+
+/* ---------- 2b. semantic (light) ----------
+ * Values: the [data-theme="light"] block of Design/ds/project/tokens.css (Decisions 132, contrast-check.md section 9).
+ * The mapping is written twice and tests/design-tokens.test.mjs checks that the two blocks are identical:
+ *   1. [data-theme="light"]: the user chose light (cookie "theme", read in app/layout.tsx).
+ *   2. prefers-color-scheme: light with no data-theme attribute: "system" follows the device.
+ * An explicit data-theme="dark" matches neither, so dark wins over a light device.
+ * color-scheme is not in the design-system source; it is added so native controls and scrollbars follow the theme. */
+[data-theme="light"] {
+  color-scheme: light;
+  /* primitive (light) */
+  --fog-25: #f2f4f7;
+  --fog-50: #eef1f5;
+  --fog-110: #e3e7ed;
+  --fog-130: #e1e6ee;
+  --fog-150: #d4dbe5;
+  --fog-160: #d0d6df;
+  --fog-300: #a3a9b4;
+  --night-430: #7a8190;
+  --night-530: #5f6676;
+  --night-540: #5c6371;
+  --night-560: #555c6a;
+  --black-a40: rgba(10, 13, 20, 0.4);
+  --sky-50: #e7f1fb;
+  --sky-700: #5286b8;
+  --sky-820: #0b6cc0;
+  --sky-840: #0a62ad;
+  --sky-850: #095ea8;
+  --sky-880: #084e8c;
+  --green-50: #e8f5ed;
+  --green-700: #4f9469;
+  --green-850: #18703c;
+  --amber-50: #fbf2df;
+  --amber-700: #9c7832;
+  --amber-850: #7f5300;
+  --red-50: #fcebe9;
+  --red-550: #cf6b62;
+  --red-650: #c0392b;
+  --red-700: #b3261e;
+  --red-720: #a83226;
+  --red-850: #8f2a20;
+  /* semantic */
+  --bg-canvas: var(--fog-25);
+  --bg-surface-1: var(--white);
+  --bg-surface-2: var(--fog-50);
+  --bg-surface-3: var(--fog-130);
+  --bg-surface-4: var(--fog-150);
+  --bg-inverse: var(--night-850);
+  --bg-scrim: var(--black-a40);
+  --border-hairline: var(--fog-110);
+  --border-panel: var(--fog-160);
+  --border-control: var(--night-430);
+  --border-control-hover: var(--night-540);
+  --text-strong: var(--night-950);
+  --text-default: var(--night-650);
+  --text-muted: var(--night-560);
+  --text-subtle: var(--night-530);
+  --text-disabled: var(--fog-300);
+  --text-on-accent: var(--white);
+  --text-on-inverse: var(--white);
+  --text-link: var(--sky-840);
+  --text-link-hover: var(--sky-880);
+  --accent: var(--sky-820);
+  --accent-hover: var(--sky-850);
+  --accent-active: var(--sky-880);
+  --focus-ring: var(--sky-820);
+  --success-text: var(--green-850);
+  --success-bg: var(--green-50);
+  --success-border: var(--green-700);
+  --info-text: var(--sky-840);
+  --info-bg: var(--sky-50);
+  --info-border: var(--sky-700);
+  --warning-text: var(--amber-850);
+  --warning-bg: var(--amber-50);
+  --warning-border: var(--amber-700);
+  --danger-text: var(--red-700);
+  --danger-bg: var(--red-50);
+  --danger-border: var(--red-550);
+  --danger-solid: var(--red-650);
+  --danger-solid-hover: var(--red-720);
+  --danger-solid-active: var(--red-850);
+  --shadow-popover: 0 8px 24px rgba(16, 24, 40, 0.12);
+  --shadow-overlay: 0 16px 48px rgba(16, 24, 40, 0.18);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    /* primitive (light) */
+    --fog-25: #f2f4f7;
+    --fog-50: #eef1f5;
+    --fog-110: #e3e7ed;
+    --fog-130: #e1e6ee;
+    --fog-150: #d4dbe5;
+    --fog-160: #d0d6df;
+    --fog-300: #a3a9b4;
+    --night-430: #7a8190;
+    --night-530: #5f6676;
+    --night-540: #5c6371;
+    --night-560: #555c6a;
+    --black-a40: rgba(10, 13, 20, 0.4);
+    --sky-50: #e7f1fb;
+    --sky-700: #5286b8;
+    --sky-820: #0b6cc0;
+    --sky-840: #0a62ad;
+    --sky-850: #095ea8;
+    --sky-880: #084e8c;
+    --green-50: #e8f5ed;
+    --green-700: #4f9469;
+    --green-850: #18703c;
+    --amber-50: #fbf2df;
+    --amber-700: #9c7832;
+    --amber-850: #7f5300;
+    --red-50: #fcebe9;
+    --red-550: #cf6b62;
+    --red-650: #c0392b;
+    --red-700: #b3261e;
+    --red-720: #a83226;
+    --red-850: #8f2a20;
+    /* semantic */
+    --bg-canvas: var(--fog-25);
+    --bg-surface-1: var(--white);
+    --bg-surface-2: var(--fog-50);
+    --bg-surface-3: var(--fog-130);
+    --bg-surface-4: var(--fog-150);
+    --bg-inverse: var(--night-850);
+    --bg-scrim: var(--black-a40);
+    --border-hairline: var(--fog-110);
+    --border-panel: var(--fog-160);
+    --border-control: var(--night-430);
+    --border-control-hover: var(--night-540);
+    --text-strong: var(--night-950);
+    --text-default: var(--night-650);
+    --text-muted: var(--night-560);
+    --text-subtle: var(--night-530);
+    --text-disabled: var(--fog-300);
+    --text-on-accent: var(--white);
+    --text-on-inverse: var(--white);
+    --text-link: var(--sky-840);
+    --text-link-hover: var(--sky-880);
+    --accent: var(--sky-820);
+    --accent-hover: var(--sky-850);
+    --accent-active: var(--sky-880);
+    --focus-ring: var(--sky-820);
+    --success-text: var(--green-850);
+    --success-bg: var(--green-50);
+    --success-border: var(--green-700);
+    --info-text: var(--sky-840);
+    --info-bg: var(--sky-50);
+    --info-border: var(--sky-700);
+    --warning-text: var(--amber-850);
+    --warning-bg: var(--amber-50);
+    --warning-border: var(--amber-700);
+    --danger-text: var(--red-700);
+    --danger-bg: var(--red-50);
+    --danger-border: var(--red-550);
+    --danger-solid: var(--red-650);
+    --danger-solid-hover: var(--red-720);
+    --danger-solid-active: var(--red-850);
+    --shadow-popover: 0 8px 24px rgba(16, 24, 40, 0.12);
+    --shadow-overlay: 0 16px 48px rgba(16, 24, 40, 0.18);
+  }
 }
 
 /* ---------- 3. scale (theme-independent) ---------- */

@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 
 vi.mock("@/lib/auth", () => ({ logout: vi.fn(), readSession: vi.fn() }));
+vi.mock("@/lib/theme-actions", () => ({ setTheme: vi.fn() }));
 
 import { LogoutButton } from "./logout-button";
 import { OrganizationsUnavailable } from "./organizations-unavailable";
@@ -22,9 +23,17 @@ test("머리글은 양 끝 배치, 44px 이상, 밑줄과 테두리가 없다", 
   expect(screen.getByRole("button", { name: "로그아웃" })).not.toBeNull();
 });
 
-test("로그인 화면의 머리글은 오른쪽이 비어 있다(테마 버튼은 T17)", () => {
+test("로그인 화면의 머리글 오른쪽에는 테마 버튼 하나만 있다", () => {
   render(<AccountPage title="로그인"><p>본문</p></AccountPage>);
-  expect(screen.getByRole("banner").querySelectorAll("button")).toHaveLength(0);
+  const buttons = screen.getByRole("banner").querySelectorAll("button");
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].getAttribute("aria-label")).toBe("테마: 시스템");
+});
+
+test("조직 선택의 머리글에서는 테마 버튼이 [로그아웃] 왼쪽에 있다", () => {
+  render(<AccountPage title="조직 선택" actions={<LogoutButton />}><p>본문</p></AccountPage>);
+  const buttons = [...screen.getByRole("banner").querySelectorAll("button")];
+  expect(buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual(["테마: 시스템", expect.stringMatching(/^로그아웃/)]);
 });
 
 test("건너뛰기 링크는 첫 Tab 정지이고 화면 밖에 있다가 포커스를 받으면 보인다", () => {
@@ -77,8 +86,10 @@ test("조직 목록 조회 실패는 danger 알림, 다시 시도, 요청 ID와 
   expect(alert.textContent).toContain("요청 ID req_2b71c0e4 · 2026-12-03 09:02:14");
   const retry = screen.getByRole("button", { name: "다시 시도" });
   expect(classes(retry)).toEqual(expect.arrayContaining(["rounded-btn", "bg-surface-3", "px-3"]));
-  // 로그인은 유지되므로 머리글에 [로그아웃]이 있다.
-  expect(screen.getByRole("banner").querySelector("button")!.textContent).toContain("로그아웃");
+  // 로그인은 유지되므로 머리글에 [로그아웃]이 있고, 그 왼쪽에 테마 버튼이 있다.
+  const [themeButton, logoutButton] = [...screen.getByRole("banner").querySelectorAll("button")];
+  expect(themeButton.getAttribute("aria-label")).toBe("테마: 시스템");
+  expect(logoutButton.textContent).toContain("로그아웃");
 });
 
 test("요청 ID가 없으면 시각만 적고 지어내지 않는다", () => {
