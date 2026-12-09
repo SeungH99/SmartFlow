@@ -5,12 +5,14 @@
 # 스택은 AWS에 쓰기 권한이 있는 사람이 만든다. IAM 역할을 만들므로 CAPABILITY_IAM이 필요하다.
 #   aws cloudformation deploy --region ap-southeast-2 --stack-name <스택 이름> \
 #     --template-file deploy/aws/skeleton.yaml --capabilities CAPABILITY_IAM \
-#     --parameter-overrides GitHubRepository=<owner/repo> GitHubOidcSubjectPrefix=<sub 접두사>
+#     --parameter-overrides GitHubRepository=<owner/repo> GitHubOidcSubjectPrefix=<sub 접두사> ImageId=<AMI ID>
+# AMI ID는 만들 때 한 번 조회해 고정한다(ImageId 파라미터의 주석).
 # 이 파일에는 한글이 있다. Windows의 AWS CLI는 파일을 로캘 인코딩으로 읽으므로 AWS_CLI_FILE_ENCODING=UTF-8을 설정한다.
 #
 # 알아 둘 것:
 # - 스택을 지우면 인스턴스와 루트 볼륨이 함께 지워진다. DB 데이터가 루트 볼륨에 있으므로 데이터도 사라진다.
-# - 스택을 업데이트하면 인스턴스가 교체될 수 있다(LatestAmiId 파라미터의 주석). 업데이트 전에 change set으로 확인한다.
+# - ImageId와 루트 볼륨의 크기·유형을 바꾸는 업데이트는 인스턴스를 교체한다. 업데이트 전에 change set으로 확인한다.
+#   인스턴스 유형만 바꾸는 업데이트는 교체 없이 중지 후 시작한다.
 # - .env는 만들지 않는다. 비밀값이 들어가므로 사람이 SSM 세션에서 직접 쓴다(deploy/README.md).
 
 AWSTemplateFormatVersion: '2010-09-09'
@@ -44,21 +46,23 @@ Parameters:
 
   InstanceType:
     Type: String
-    Default: t3.small
+    Default: t3.medium
     AllowedValues:
       - t3.micro
       - t3.small
       - t3.medium
       - t3.large
+    # t3.medium(4GB)은 ERP와 KnowledgeHub AI를 같은 인스턴스에 올리기로 한 결정(2026-12-08)과 배포 시작 시점의 선택(2026-12-09)이다.
     Description: EC2 인스턴스 유형이다. AMI와 Compose 바이너리가 x86_64용이므로 x86_64 유형만 허용한다.
 
-  # CloudFormation은 스택을 만들 때와 업데이트할 때마다 이 SSM 공개 파라미터를 다시 조회한다.
-  # 새 AMI가 나온 뒤에 스택을 업데이트하면 ImageId가 바뀌어 인스턴스가 교체된다. 다른 것을 고치려는 업데이트도 마찬가지다.
-  # 새 인스턴스는 빈 디스크로 시작한다. 업데이트 전에 change set에서 Instance의 Replacement 값을 확인한다.
-  LatestAmiId:
-    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
-    Description: Amazon Linux 2023 x86_64 최신 AMI를 가리키는 SSM 공개 파라미터의 이름이다. 기본값을 그대로 쓴다.
+  # AMI ID를 고정 값으로 받는다. 예전에는 SSM 공개 파라미터를 받아 업데이트 때마다 최신 AMI를 다시 조회했고,
+  # 그러면 다른 것을 고치려는 업데이트도 인스턴스를 교체해 루트 볼륨의 DB가 새 디스크로 바뀌었다.
+  # 스택을 만들 때 한 번 조회해 넘기고, 업데이트 때는 같은 값을 그대로 쓴다(--parameter-overrides에서 빼면 이전 값을 쓴다).
+  #   aws ssm get-parameter --region ap-southeast-2 --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value --output text
+  # OS 보안 업데이트는 인스턴스 안의 dnf로 한다. AMI를 바꾸는 일은 데이터를 옮긴 뒤 계획해서 한다.
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    Description: Amazon Linux 2023 x86_64 AMI ID다. 위 주석의 명령으로 조회한 값을 넣는다.
 
 Mappings:
   # Docker Compose CLI 플러그인의 버전과 체크섬이다. 버전을 바꿀 때는 두 값을 함께 바꾼다.
@@ -120,14 +124,15 @@ Resources:
   # 지우기 전에 /opt/smartflow/state/snapshots의 DB 스냅샷을 인스턴스 밖으로 옮긴다.
   # 스택 업데이트로 인스턴스가 교체될 때는 옛 인스턴스를 지우지 않고 남긴다(UpdateReplacePolicy: Retain).
   # 남은 인스턴스는 스택 밖에서 계속 과금된다. 데이터를 옮긴 뒤 직접 종료한다.
-  # ImageId(LatestAmiId의 주석)나 루트 볼륨의 크기와 유형이 바뀌면 인스턴스가 교체된다.
+  # ImageId나 루트 볼륨의 크기와 유형이 바뀌면 인스턴스가 교체된다.
+  # 루트 볼륨은 30GB다. KnowledgeHub AI의 문서와 벡터 인덱스를 같은 디스크에 둔다(2026-12-09 사용자 결정).
   # 종료 방지(DisableApiTermination)는 켜지 않는다.
   Instance:
     Type: AWS::EC2::Instance
     DeletionPolicy: Delete
     UpdateReplacePolicy: Retain
     Properties:
-      ImageId: !Ref LatestAmiId
+      ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
       IamInstanceProfile: !Ref InstanceProfile
       # SubnetId를 적지 않으면 EC2가 기본 VPC의 기본 서브넷 중 하나를 고른다.
@@ -139,7 +144,7 @@ Resources:
         - DeviceName: /dev/xvda
           Ebs:
             VolumeType: gp3
-            VolumeSize: 20
+            VolumeSize: 30
             Encrypted: true
             DeleteOnTermination: true
       # IMDSv2만 허용한다.

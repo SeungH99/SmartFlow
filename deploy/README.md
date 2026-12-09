@@ -25,9 +25,14 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
    # 배포 역할의 신뢰 조건에 넣을 값. 저장소마다 형식이 다르므로 조회해서 씁니다.
    gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
 
+   # AMI ID는 만들 때 한 번 조회해 고정합니다. 업데이트 때 최신 AMI로 바뀌어 인스턴스가 교체되는 일을 막습니다.
+   aws ssm get-parameter --region ap-southeast-2 --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value --output text
+
    # 템플릿에 한글이 있으므로 Windows에서는 AWS_CLI_FILE_ENCODING=UTF-8을 먼저 설정합니다.
-   aws cloudformation deploy --region ap-southeast-2 --stack-name <스택 이름>      --template-file deploy/aws/skeleton.yaml --capabilities CAPABILITY_IAM      --parameter-overrides GitHubRepository=<owner/repo> GitHubOidcSubjectPrefix=<위에서 조회한 값>
+   aws cloudformation deploy --region ap-southeast-2 --stack-name <스택 이름>      --template-file deploy/aws/skeleton.yaml --capabilities CAPABILITY_IAM      --parameter-overrides GitHubRepository=<owner/repo> GitHubOidcSubjectPrefix=<위에서 조회한 값> ImageId=<위에서 조회한 AMI ID>
    ```
+
+   인스턴스 유형의 기본값은 t3.medium이고 루트 볼륨은 30GB입니다. KnowledgeHub AI를 같은 인스턴스에 올리기로 해서 정한 값입니다(2026-12-09). 업데이트 때 `ImageId`를 빼면 처음 값을 그대로 씁니다. `ImageId`나 루트 볼륨을 바꾸는 업데이트는 인스턴스를 교체하므로 change set에서 먼저 확인합니다.
 
    인스턴스의 첫 부팅 스크립트(docker, Compose, 저장소 clone)는 실패해도 스택 생성이 성공으로 끝납니다. SSM 세션에서 `/var/log/cloud-init-output.log`를 확인합니다.
 2. 도메인 등록업체에서 배포할 호스트 이름의 A 레코드를 Elastic IP로 설정합니다.
