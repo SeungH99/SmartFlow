@@ -571,6 +571,24 @@ describe("history panel", () => {
     expect(column().classList.contains(cap)).toBe(false);
   });
 
+  test("1024-1279px (narrow dock): the panel is docked but the table column gets no cap", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(min-width: 1024px)",
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    try {
+      screenFor();
+      await userEvent.click(historyButton("TWL-4001"));
+      expect(await within(panel()).findByRole("heading", { name: "재고 변경 이력" })).toBeTruthy();
+      expect(panel().classList.contains("w-panel-narrow")).toBe(true);
+      expect(document.querySelector("[data-slot='stock-column']")!.className).not.toContain("max-w-");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("below 1024px it is a Sheet that takes the focus on its title and gives it back on close", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: false,

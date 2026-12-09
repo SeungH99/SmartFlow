@@ -25,7 +25,8 @@ import { cn } from "@/lib/utils";
 // ERP-S03 history panel (DESIGN HistoryPanel, SB S03 sheets). One body, two frames:
 //   docked  from 1024px: a column at the right of the page, 440px from 1280px and 360px from 1024px. It is not modal,
 //           it carries data-history-open (the shell folds the navigation to the rail while it is open at 1024-1279px),
-//           and the focus is not trapped.
+//           and the focus is not trapped. From 1280px the attribute also lifts <main>'s content-max so the panel can stick to the
+//           window's edge (Decisions 144): the screen that draws the panel must cap its own content column (inventory-screen does).
 //   sheet   below 1024px: the Sheet drawer on the right, min(440px, 100%) wide, modal, the focus is trapped, Esc closes.
 // Opening moves the focus to the panel title. Closing hands it to `onRestoreFocus` (the row's history button).
 

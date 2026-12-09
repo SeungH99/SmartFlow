@@ -6,8 +6,17 @@ import { orgBase } from "./helpers/ui";
 // 표는 내비(240) + content-max(1440) = 1680px 안에서 왼쪽 정렬 그대로이고, 1680px보다 넓은 창에서는 표와 패널 사이가 비어 벌어진다.
 
 const navWidth = 240;
-const contentMax = 1440;
-const panelWidth = 440;
+// 표 열 폭의 기대값은 CSS 토큰에서 읽는다(content-max, panel-width, space-6). 본문의 p-6은 space-6이다.
+async function tokenPx(page: Page, name: string) {
+  return page.evaluate((token) => {
+    const probe = document.createElement("div");
+    probe.style.width = `var(${token})`;
+    document.body.append(probe);
+    const px = probe.getBoundingClientRect().width;
+    probe.remove();
+    return px;
+  }, name);
+}
 
 async function box(page: Page, selector: string) {
   return page.evaluate((target) => {
@@ -27,37 +36,47 @@ for (const width of [1280, 1440, 1680, 1920, 2560]) {
     const panel = page.getByRole("complementary", { name: "재고 변경 이력" });
     await expect(panel).toBeVisible();
 
+    const contentMax = await tokenPx(page, "--content-max");
+    const panelWidth = await tokenPx(page, "--panel-width");
+    const gutter = await tokenPx(page, "--space-6");
+    const columnWidth = contentMax - panelWidth - gutter * 2;
+    // 스크롤바가 있으면 창의 안쪽 폭(clientWidth)이 기준이다.
     const viewport = await page.evaluate(() => document.documentElement.clientWidth);
     const panelBox = (await box(page, "[data-slot='history-panel']"))!;
     const tableBox = (await box(page, "[data-slot='stock-list']"))!;
-    expect(viewport).toBe(width);
-    // 패널의 오른쪽 끝 = 창의 오른쪽 끝, 폭 440px.
-    expect(panelBox.right).toBe(width);
+    const columnBox = (await box(page, "[data-slot='stock-column']"))!;
+    const bandRight = navWidth + contentMax;
+    // 패널의 오른쪽 끝 = 창(스크롤바를 뺀 안쪽 폭)의 오른쪽 끝, 폭 panel-width.
+    expect(panelBox.right).toBe(viewport);
     expect(panelBox.width).toBe(panelWidth);
     // 표는 왼쪽 정렬 그대로이고, 내비 + content-max 안에서 패널 앞에서 끝난다(1680px 이하는 지금과 같은 자리).
-    expect(tableBox.x).toBe(navWidth + 24);
+    expect(tableBox.x).toBe(navWidth + gutter);
     expect(tableBox.right).toBeLessThanOrEqual(panelBox.x);
-    expect(tableBox.right).toBeLessThanOrEqual(navWidth + contentMax);
+    expect(tableBox.right).toBeLessThanOrEqual(bandRight);
     // 가로 스크롤은 없다.
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport);
     // 위아래로 꽉 찬다.
-    const panelHeight = await page.evaluate(() => document.querySelector("[data-slot='history-panel']")!.getBoundingClientRect());
-    expect(panelHeight.top).toBe(0);
-    expect(panelHeight.height).toBe(900);
+    const rect = await page.evaluate(() => document.querySelector("[data-slot='history-panel']")!.getBoundingClientRect());
+    expect(rect.top).toBe(0);
+    expect(rect.height).toBe(900);
 
-    if (width > navWidth + contentMax) {
+    if (viewport >= bandRight) {
+      // 1680px 이상: 표 열은 content-max - panel-width - 2 * space-6 이고, 남는 폭은 표와 패널 사이로 간다.
+      expect(columnBox.width).toBe(columnWidth);
+      expect(panelBox.x - columnBox.right).toBe(viewport - bandRight + gutter);
+    }
+    if (viewport > bandRight) {
       // 더 넓은 창: 표와 패널 사이는 바탕으로 벌어진다.
-      expect(panelBox.x - tableBox.right).toBe(width - panelWidth - (navWidth + 24 + 952));
-      expect(panelBox.x - tableBox.right).toBeGreaterThan(24);
-    } else if (width === navWidth + contentMax) {
-      // 1680px: 표와 패널 사이 간격은 24px 그대로다.
-      expect(panelBox.x - tableBox.right).toBe(24);
+      expect(panelBox.x - tableBox.right).toBeGreaterThan(gutter);
+    } else {
+      // 1680px 이하: 표 열이 패널 앞까지 차고 간격은 space-6 그대로다.
+      expect(panelBox.x - columnBox.right).toBe(gutter);
     }
 
     // 패널을 닫으면 표는 content-max 안의 전체 폭으로 돌아온다.
     await panel.getByRole("button", { name: "이력 패널 닫기" }).click();
     await expect(panel).toHaveCount(0);
     const closed = (await box(page, "[data-slot='stock-list']"))!;
-    expect(closed.right).toBe(Math.min(width, navWidth + contentMax) - 24);
+    expect(closed.right).toBe(Math.min(viewport, bandRight) - gutter);
   });
 }
