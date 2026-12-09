@@ -271,6 +271,17 @@ export function parseShipBatch(data: unknown): { id: string; version: number }[]
   return orders;
 }
 
+// The SKU picker modal (Decisions 147, 148) reads GET stock-balances/ with `q`, `stock_state` and page_size=8. That response
+// also carries `as_of`: the server time the page was read, i.e. the moment its numbers (`available`) are true. The order
+// modal shows `available` as "판매 가능 (참고)" next to this time; the receipt modal shows only available/out from it.
+export type SkuPickerPage = Page<StockBalance> & { asOf: string };
+
+export function parseSkuPickerPage(data: unknown): SkuPickerPage | null {
+  const page = parseStockBalancePage(data);
+  if (page === null || !isRecord(data) || !isTimestamp(data.as_of)) return null;
+  return { ...page, asOf: data.as_of };
+}
+
 export const parseProductPage = (data: unknown) => parsePage(data, parseProduct);
 export const parseStockBalancePage = (data: unknown) => parsePage(data, parseStockBalance);
 export const parseStockMovementPage = (data: unknown) => parsePage(data, parseStockMovement);

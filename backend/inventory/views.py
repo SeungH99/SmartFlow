@@ -1,12 +1,12 @@
-from django.db.models import F
+from django.db.models import F, Q
 from rest_framework.exceptions import NotFound
 from rest_framework.generics import ListAPIView
 from rest_framework.views import APIView
 
-from catalog.models import Product
+from catalog.models import Product, normalize_sku
 from config.api_exceptions import InvalidInput
 from config.pagination import DATETIME, STR, UUID, Keyset, KeysetPagination
-from config.query_params import parse_uuid, read_sku_prefix, read_uuid_filters
+from config.query_params import parse_uuid, read_search_text, read_sku_prefix, read_uuid_filters
 from idempotency.service import read_idempotency_key, run_idempotent
 from inventory import services
 from inventory.models import Receipt, StockBalance, StockMovement
@@ -19,7 +19,15 @@ STOCK_STATES = ("AVAILABLE", "OUT_OF_STOCK")
 
 
 class StockBalanceList(OrganizationScopedMixin, ListAPIView):
+    """재고 잔고 목록. SKU 선택 모달(Decisions 147)도 이 목록을 읽는다.
+
+    쿼리: sku(SKU 접두), q(SKU 접두 또는 상품 이름 부분 일치, 대소문자 무시), stock_state(AVAILABLE 판매 가능 1 이상,
+    OUT_OF_STOCK 0, 없으면 전체), cursor, page_size. 응답에 as_of(이 쪽을 읽은 서버 시각)가 더해진다.
+    모든 상품은 잔고 행을 가진다(없으면 입고가 STORAGE_INTEGRITY_ERROR). 그래서 이 목록이 상품 전체다.
+    """
+
     allowed_roles = ANY_ROLE
+    include_as_of = True
     serializer_class = StockBalanceSerializer
     pagination_class = KeysetPagination
     # product.sku ASC, product.id ASC. 상품 조인은 키 조건과 정렬에만 쓰고, 응답용 select_related는 쪽의 행에만 건다.
@@ -40,6 +48,13 @@ class StockBalanceList(OrganizationScopedMixin, ListAPIView):
         prefix = read_sku_prefix(params)
         if prefix:
             queryset = queryset.filter(product__sku__startswith=prefix)
+        text = read_search_text(params)
+        if text:
+            # SKU는 저장 때 대문자로 정규화되므로 접두 검색은 대문자 값으로 하고(SKU 인덱스를 쓴다), 이름은 대소문자 무시
+            # 부분 일치다. 두 lookup 모두 LIKE 와일드카드(% _)를 이스케이프한다.
+            queryset = queryset.filter(
+                Q(product__sku__startswith=normalize_sku(text)) | Q(product__name__icontains=text)
+            )
         if stock_state is not None:
             # alias는 SELECT에 싣지 않아 count와 키 조회에 열이 더해지지 않는다.
             queryset = queryset.alias(available=F("on_hand") - F("reserved"))

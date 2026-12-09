@@ -160,6 +160,36 @@ export function skuSearchPath(orgId: string, prefix: string): string {
   return `${base(orgId)}stock-balances/?${query.toString()}`;
 }
 
+// ---------------------------------------------------------------------------------------------
+// The SKU picker modal (Decisions 147, 148, 150): one list read, GET stock-balances/, 8 rows a page.
+
+export const skuPickerPageSize = 8;
+
+// "available" = 판매 가능 1 or more (stock_state=AVAILABLE), "out" = 판매 가능 0 (OUT_OF_STOCK), "all" = no filter.
+export type SkuPickerStatus = "all" | "available" | "out";
+
+const skuPickerStockState: Record<SkuPickerStatus, string | null> = {
+  all: null,
+  available: "AVAILABLE",
+  out: "OUT_OF_STOCK",
+};
+
+// `q` matches a SKU prefix or a product-name substring, case-insensitively (the server trims it, at most 200 characters).
+// `cursor` is the previous response's next_cursor or previous_cursor, passed as received. When `q` or `status` changes, the
+// caller drops the cursor and reads the first page again (API 명세서 3절 목록).
+export function skuPickerPath(
+  orgId: string,
+  options: { q?: string; status?: SkuPickerStatus; cursor?: string | null } = {},
+): string {
+  const query = new URLSearchParams({ page_size: String(skuPickerPageSize) });
+  const text = (options.q ?? "").trim();
+  if (text) query.set("q", text);
+  const stockState = skuPickerStockState[options.status ?? "all"];
+  if (stockState !== null) query.set("stock_state", stockState);
+  if (options.cursor) query.set("cursor", options.cursor);
+  return `${base(orgId)}stock-balances/?${query.toString()}`;
+}
+
 export function stockListPath(orgId: string): string {
   return `/o/${encodeURIComponent(orgId)}/inventory`;
 }
