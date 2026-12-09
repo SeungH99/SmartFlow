@@ -39,6 +39,7 @@ import {
   type ListState,
 } from "@/lib/list-query";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { cn } from "@/lib/utils";
 import { useWrite } from "@/lib/use-write";
 import { browserWriteStore } from "@/lib/write-store";
 import { currentPanelMode, HistoryPanel, usePanelMode } from "./history-panel";
@@ -373,10 +374,21 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
   const status = busy ? "재고를 불러오는 중" : (notice ?? (data && !failure ? <ListStatus count={data.count} at={query.dataUpdatedAt} /> : undefined));
   const initialList = !filtered;
   const showFlash = flash ?? saved;
+  // The docked 440px panel is drawn (not the narrow 360px one, not the Sheet, and not after it was closed).
+  const wideDockedOpen = !!panel?.open && !!panelRow && mode === "wide";
 
   return (
     <div className="flex items-start gap-6">
-      <div className="flex min-w-0 flex-1 flex-col gap-6 max-md:gap-4">
+      <div
+        data-slot="stock-column"
+        className={cn(
+          "flex min-w-0 flex-1 flex-col gap-6 max-md:gap-4",
+          // Docked wide and open: data-history-open makes the shell lift <main>'s content-max (the panel sticks to the window's
+          // edge), so this column keeps the width it has inside content-max: content-max minus the panel and main's p-6 on both
+          // sides (2 * space-6) (Decisions 144). Narrow mode needs no cap: main is below content-max there.
+          wideDockedOpen && "max-w-[calc(var(--content-max)-var(--panel-width)-var(--space-6)*2)]",
+        )}
+      >
         <PageHead
           title="재고"
           actions={

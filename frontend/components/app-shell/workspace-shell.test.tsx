@@ -187,6 +187,13 @@ describe("세 형태", () => {
     expect(document.querySelector("[data-shell]")!.firstElementChild).toBe(skip);
     expect(screen.getByRole("main").id).toBe("main");
   });
+
+  test("본문은 content-max까지이고, 도킹 이력 패널이 열려 있으면 상한이 풀린다(Decisions 144)", () => {
+    render(shell());
+    expect(classes(screen.getByRole("main"))).toEqual(
+      expect.arrayContaining(["max-w-(--content-max)", "has-[[data-history-open]]:max-w-none"]),
+    );
+  });
 });
 
 describe("사용자 메뉴", () => {

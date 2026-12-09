@@ -25,7 +25,8 @@ import { cn } from "@/lib/utils";
 // ERP-S03 history panel (DESIGN HistoryPanel, SB S03 sheets). One body, two frames:
 //   docked  from 1024px: a column at the right of the page, 440px from 1280px and 360px from 1024px. It is not modal,
 //           it carries data-history-open (the shell folds the navigation to the rail while it is open at 1024-1279px),
-//           and the focus is not trapped.
+//           and the focus is not trapped. From 1280px the attribute also lifts <main>'s content-max so the panel can stick to the
+//           window's edge (Decisions 144): the screen that draws the panel must cap its own content column (inventory-screen does).
 //   sheet   below 1024px: the Sheet drawer on the right, min(440px, 100%) wide, modal, the focus is trapped, Esc closes.
 // Opening moves the focus to the panel title. Closing hands it to `onRestoreFocus` (the row's history button).
 
@@ -110,8 +111,9 @@ export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onCl
       aria-labelledby="history-title"
       className={cn(
         // Edge to edge in the page column: the page padding is taken back, so the panel reaches the top, the bottom and the
-        // right edge like the sheet. It stays in view while the list scrolls.
-        "motion-drawer-right sticky top-0 -my-6 -mr-6 flex h-dvh shrink-0 flex-col border-l border-panel bg-surface-1 max-md:-my-4 max-md:-mr-4",
+        // right edge like the sheet. It stays in view while the list scrolls. ml-auto: when the window is wider than the
+        // table column and the panel (above 1680px) the gap between them is canvas and the panel keeps the window's edge.
+        "motion-drawer-right sticky top-0 -my-6 -mr-6 ml-auto flex h-dvh shrink-0 flex-col border-l border-panel bg-surface-1 max-md:-my-4 max-md:-mr-4",
         mode === "wide" ? "w-panel" : "w-panel-narrow",
       )}
     >
