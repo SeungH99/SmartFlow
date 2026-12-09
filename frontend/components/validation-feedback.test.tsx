@@ -27,7 +27,79 @@ describe("shakeFields", () => {
   });
 });
 
+// 브라우저가 보내는 애니메이션 알림. jsdom에는 AnimationEvent가 없어서 Event에 이름을 달아 보낸다.
+const animationEvent = (type: "animationend" | "animationcancel") =>
+  Object.assign(new Event(type, { bubbles: true }), { animationName: "motion-shake" });
+
+describe("the class goes when the shake is over", () => {
+  test("animationend and animationcancel take motion-shake off, so a display toggle or a motion setting change cannot replay it", () => {
+    render(<input id="a" />);
+    const field = document.getElementById("a")!;
+    shakeFields(["a"]);
+    expect(field.classList.contains("motion-shake")).toBe(true);
+    field.dispatchEvent(animationEvent("animationend"));
+    expect(field.classList.contains("motion-shake")).toBe(false);
+    shakeFields(["a"]);
+    expect(field.classList.contains("motion-shake")).toBe(true);
+    field.dispatchEvent(animationEvent("animationcancel"));
+    expect(field.classList.contains("motion-shake")).toBe(false);
+  });
+
+  test("another animation of the field or a child does not end the shake, and the next press shakes again", () => {
+    render(
+      <div id="a">
+        <span id="child" />
+      </div>,
+    );
+    const field = document.getElementById("a")!;
+    shakeFields(["a"]);
+    document.getElementById("child")!.dispatchEvent(animationEvent("animationend"));
+    field.dispatchEvent(Object.assign(new Event("animationend"), { animationName: "other" }));
+    expect(field.classList.contains("motion-shake")).toBe(true);
+    const watch = watchShake(field);
+    field.dispatchEvent(animationEvent("animationend"));
+    shakeFields(["a"]);
+    expect(watch.count()).toBe(1);
+  });
+
+  test("the late cancel of the animation a restart cut is ignored while the new one runs", () => {
+    render(<input id="a" />);
+    const field = document.getElementById("a")!;
+    field.getAnimations = () => [{ animationName: "motion-shake", playState: "running" } as unknown as Animation];
+    shakeFields(["a"]);
+    shakeFields(["a"]);
+    field.dispatchEvent(animationEvent("animationcancel"));
+    expect(field.classList.contains("motion-shake")).toBe(true);
+    // Nothing runs any more: the cancel is a real one.
+    field.getAnimations = () => [];
+    field.dispatchEvent(animationEvent("animationcancel"));
+    expect(field.classList.contains("motion-shake")).toBe(false);
+  });
+
+  test("under reduced motion no animation ever starts, so the class is taken off at the next frame", async () => {
+    render(<input id="a" />);
+    const field = document.getElementById("a")!;
+    field.getAnimations = () => [];
+    shakeFields(["a"]);
+    expect(field.classList.contains("motion-shake")).toBe(true);
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    expect(field.classList.contains("motion-shake")).toBe(false);
+  });
+});
+
 describe("ValidationLive and useValidationFeedback", () => {
+  test("sync reads a changed message once, nothing for the words fail just read, and empties on an empty message", () => {
+    const { result } = renderHook(() => useValidationFeedback());
+    act(() => result.current.fail("수량: 수량을 입력하세요.", []));
+    const afterFail = result.current.announcement;
+    act(() => result.current.sync("수량: 수량을 입력하세요."));
+    expect(result.current.announcement).toBe(afterFail);
+    act(() => result.current.sync("수량: 1개 이상으로 입력하세요."));
+    expect(result.current.announcement).toEqual({ message: "수량: 1개 이상으로 입력하세요.", token: afterFail.token + 1 });
+    act(() => result.current.sync(""));
+    expect(result.current.announcement.message).toBe("");
+  });
+
   test("an assertive, atomic line (not a status) that is always on the page and holds the message of the last failure", () => {
     const { result } = renderHook(() => useValidationFeedback());
     const view = render(<ValidationLive announcement={result.current.announcement} />);

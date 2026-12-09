@@ -26,7 +26,7 @@ function PasswordInput({ visible, onVisibleChange, className, disabled, ...props
   }
 
   return (
-    <div data-slot="password-input" className="flex items-center gap-1">
+    <div data-slot="password-input" data-shake className="flex items-center gap-1">
       {/* 보이는 동안에는 type="text"다. 브라우저와 확장이 일반 글처럼 고치거나 맞춤법 서버로 보내지 않게 세 속성을 고정한다. */}
       <Input
         {...props}

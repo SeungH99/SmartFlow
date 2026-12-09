@@ -108,7 +108,8 @@ export function ReceiptForm() {
   const search = useSkuSearch({ text, enabled: listOpen });
 
   const quantity = parseQuantity(qtyText);
-  const skuClientError = submitted && !picked ? "SKU를 목록에서 선택하세요." : null;
+  const skuMessage = "SKU를 목록에서 선택하세요.";
+  const skuClientError = submitted && !picked ? skuMessage : null;
   const qtyClientError = (submitted || (qtyBlurred && qtyText !== "")) && !quantity.ok ? quantity.message : null;
   const skuError = serverErrors?.sku ?? skuClientError;
   const qtyError = serverErrors?.quantity ?? qtyClientError;
@@ -121,6 +122,11 @@ export function ReceiptForm() {
   // A check of the browser side that stops the send: the focus stays on the pressed button, an assertive line reads the
   // messages once and the blocked fields shake (DESIGN Decisions 145, 146).
   const validation = useValidationFeedback();
+  // What the checks of this screen say now, once a send was tried. The line follows it while the person fixes the input: it reads
+  // what is left when that changes (nothing at all for what the press just read) and goes empty when nothing is left.
+  const clientSentence =
+    submitted && !serverErrors ? [skuClientError && `SKU: ${skuClientError}`, qtyClientError && `수량: ${qtyClientError}`].filter(Boolean).join(" ") : "";
+  useEffect(() => validation.sync(clientSentence), [validation.sync, clientSentence]);
 
   const state = write.state;
   const outcome = state.outcome;
@@ -224,18 +230,12 @@ export function ReceiptForm() {
     if (locked) return;
     setSubmitted(true);
     setServerErrors(null);
-    const blocked: string[] = [];
-    const messages: string[] = [];
-    if (!picked) {
-      blocked.push(ids.sku);
-      messages.push("SKU: SKU를 목록에서 선택하세요.");
-    }
-    if (!quantity.ok) {
-      blocked.push(ids.qty);
-      messages.push(`수량: ${quantity.message}`);
-    }
     if (!picked || !quantity.ok) {
-      validation.fail(messages.join(" "), blocked);
+      // Only an empty required field shakes (Decisions 146). A quantity of 0 or a SKU typed but not picked has its border, its
+      // sentence and the announcement, and stays still.
+      const empty = [text.trim() === "" && ids.sku, qtyText.trim() === "" && ids.qty].filter((id): id is string => Boolean(id));
+      const messages = [!picked && `SKU: ${skuMessage}`, !quantity.ok && `수량: ${quantity.message}`].filter(Boolean);
+      validation.fail(messages.join(" "), empty);
       return;
     }
     validation.clear();

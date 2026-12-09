@@ -264,6 +264,46 @@ describe("the checks before anything is sent", () => {
     expect(region().textContent).toBe("");
   });
 
+  test("after a failed press the line follows the edits: a changed or vanished summary is read once, a repeated press reads the same words again", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    await addLine(user, 1);
+    await addLine(user, 2);
+    await addLine(user, 3);
+    await submit(user);
+    const all = "1행 수량: 수량을 입력하세요. 2행 수량: 수량을 입력하세요. 3행 수량: 수량을 입력하세요.";
+    expect(region().textContent).toBe(all);
+    // The press read it once; the summary that came with it adds no second reading.
+    expect(document.querySelectorAll("[role=alert]")).toHaveLength(0);
+    const first = region().firstElementChild;
+    // An edit after the press: the count of the summary changes and the line says what is left, with no press.
+    await user.type(qtyOf(1, 1), "4");
+    expect(region().textContent).toBe("2행 수량: 수량을 입력하세요. 3행 수량: 수량을 입력하세요.");
+    expect(region().firstElementChild).not.toBe(first);
+    expect((await shown("invalid-input-alert")).textContent).toContain("입력을 확인하세요 (2개)");
+    // One left: the summary goes away and the line still says it.
+    await user.type(qtyOf(2, 2), "4");
+    expect(region().textContent).toBe("3행 수량: 수량을 입력하세요.");
+    expect(alertOf("invalid-input-alert")).toBeNull();
+    // Nothing left: nothing stays in the line.
+    await user.type(qtyOf(3, 3), "4");
+    expect(region().textContent).toBe("");
+  });
+
+  test("a successful [품목 추가] and a valid press leave nothing in the assertive line", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    await submit(user);
+    expect(region().textContent).toBe("품목: 품목을 1개 이상 추가해야 저장할 수 있습니다.");
+    await addLine(user, 1);
+    // The list sentence is answered; the new line has no quantity yet, so the line now says that one.
+    expect(region().textContent).toBe("1행 수량: 수량을 입력하세요.");
+    await user.type(qtyOf(1, 1), "3");
+    expect(region().textContent).toBe("");
+  });
+
   test("a decimal and a number over the limit use DESIGN's sentences", async () => {
     const user = userEvent.setup();
     render(formTree());

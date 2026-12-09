@@ -332,6 +332,43 @@ describe("the quantity", () => {
     expect([sku.count(), qty.count()]).toEqual([2, 3]);
   });
 
+  test("only an EMPTY field shakes: a quantity of 0 and a SKU typed but not picked keep border, sentence and announcement and stay still", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const skuField = skuBox().closest<HTMLElement>("[data-shake]")!;
+    const qtyField = qtyBox().closest<HTMLElement>("[data-shake]")!;
+    const sku = watchShake(skuField);
+    const qty = watchShake(qtyField);
+    await user.type(skuBox(), "TWL");
+    await user.type(qtyBox(), "0");
+    await submit(user);
+    expect([sku.count(), qty.count()]).toEqual([0, 0]);
+    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+    expect(qtyBox().getAttribute("aria-invalid")).toBe("true");
+    expect(document.querySelector("[aria-live=assertive]")!.textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 1개 이상으로 입력하세요.");
+    // Emptied, they shake.
+    await user.clear(skuBox());
+    await user.clear(qtyBox());
+    await submit(user);
+    expect([sku.count(), qty.count()]).toEqual([1, 1]);
+  });
+
+  test("after a failed press the line follows the fixing: what is left is read when it changes, and nothing is left when all is fixed", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    await submit(user);
+    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    await user.type(qtyBox(), "0");
+    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 1개 이상으로 입력하세요.");
+    await user.clear(qtyBox());
+    await user.type(qtyBox(), "5");
+    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요.");
+    await pickProduct(user);
+    expect(region().textContent).toBe("");
+    expect(api.apiWrite).not.toHaveBeenCalled();
+  });
+
   test("a server 400 still moves the focus to the first error field", async () => {
     const user = userEvent.setup();
     api.apiWrite.mockResolvedValue(

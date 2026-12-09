@@ -138,6 +138,12 @@ export function DraftForm() {
     }
   }, [outcome]);
 
+  // What the checks say now, once a save was tried (and the server has no 400 of its own to show). The line follows it while the
+  // person fixes the lines: it reads what is left when that changes, nothing for what the press just read, and goes empty when
+  // nothing is left (also when the local summary appears or its count changes by an edit after the press).
+  const localSentence = submitted && !(server && kind === "invalid-input") ? lineProblemSentence(lines, errors) : "";
+  useEffect(() => validation.sync(localSentence), [validation.sync, localSentence]);
+
   function goTo(target: string | null) {
     if (target === null) return;
     if (target === "list") editor.current?.focusSearch();

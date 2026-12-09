@@ -56,7 +56,9 @@ export type LinesEditorHandle = {
   focusSearch: () => void;
   // The quantity input of a line.
   focusQuantity: (key: string) => void;
-  // The fields a failed check of the screen blocked (the empty list, the lines with a message) shake once. No focus moves.
+  // The empty fields a failed check of the screen blocked (an empty list, an empty quantity) shake once. A field that has a value
+  // the check refuses (0, a decimal, too many, a product twice) keeps its border and message and stays still (Decisions 146).
+  // No focus moves.
   shake: (found: { list: string | null; rows: Record<string, string> }) => void;
 };
 
@@ -182,7 +184,11 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   useImperativeHandle(ref, () => ({
     focusSearch: focusSearchQuietly,
     focusQuantity: (key) => document.getElementById(qtyId(key))?.focus(),
-    shake: (found) => shakeFields([...(found.list ? [ids.search] : []), ...Object.keys(found.rows).map(qtyId)]),
+    shake: (found) =>
+      shakeFields([
+        ...(found.list && shown.length === 0 ? [ids.search] : []),
+        ...lines.filter((line) => !line.removed && found.rows[line.key] !== undefined && line.quantityText.trim() === "").map((line) => qtyId(line.key)),
+      ]),
   }));
 
   // ---- changing the lines ------------------------------------------------------------------------------------------
@@ -190,12 +196,13 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     if (locked || atLimit) return;
     if (!picked) {
       setPickError(lineMessages.pickFirst);
-      validation.fail(`SKU 검색: ${lineMessages.pickFirst}`, [ids.search]);
+      // Only an empty search shakes; a text typed but never picked has its message and stays still.
+      validation.fail(`SKU 검색: ${lineMessages.pickFirst}`, text.trim() === "" ? [ids.search] : []);
       return;
     }
     if (taken.has(picked.product.id)) {
       setPickError(lineMessages.duplicate);
-      validation.fail(`SKU 검색: ${lineMessages.duplicate}`, [ids.search]);
+      validation.fail(`SKU 검색: ${lineMessages.duplicate}`, []);
       return;
     }
     // A product whose saved line was deleted comes back as that line, not as a second line of the same product.
@@ -205,6 +212,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
       setText("");
       setPicked(null);
       setPickError(null);
+      validation.clear();
       return;
     }
     counter.current += 1;
@@ -216,6 +224,8 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     setText("");
     setPicked(null);
     setPickError(null);
+    // The message of the failed press is answered: a line that stays would be read again by whoever browses the page.
+    validation.clear();
     setTarget({ kind: "quantity", key, token: (target?.token ?? 0) + 1 });
   }
 

@@ -267,7 +267,11 @@ test("빈 필드는 실패한 제출마다 한 번 흔들리고 다음 실패에
   const user = userEvent.setup();
   render(<LoginForm />);
   const shake = watchShake(account());
-  const other = watchShake(password());
+  // 비밀번호는 입력과 보기 토글이 함께 흔들린다(감싸는 요소가 흔들린다).
+  const other = watchShake(password().closest<HTMLElement>("[data-shake]")!);
+  expect(other.stop).toBeTypeOf("function");
+  expect(password().closest("[data-slot=password-input]")).toBe(password().closest("[data-shake]"));
+  expect(toggle().closest("[data-shake]")).toBe(password().closest("[data-shake]"));
   expect(shake.count()).toBe(0);
 
   await user.click(screen.getByRole("button", { name: "로그인" }));

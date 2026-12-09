@@ -372,6 +372,27 @@ describe("editing and saving", () => {
     expect(confirmButton().className).toContain("bg-accent");
   });
 
+  test("after a failed press the line follows the edits, and [수정 취소] empties it", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await editFirstQuantity(user, "0");
+    await user.clear(qty(3, 2));
+    await user.click(saveButton());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    expect(region().textContent).toBe("1행 수량: 1개 이상으로 입력하세요. 2행 수량: 수량을 입력하세요.");
+    // An edit changes the problems: the line reads what is left, once, with no press.
+    await user.type(qty(3, 2), "5");
+    expect(region().textContent).toBe("1행 수량: 1개 이상으로 입력하세요.");
+    await user.clear(qty(3, 2));
+    expect(region().textContent).toBe("1행 수량: 1개 이상으로 입력하세요. 2행 수량: 수량을 입력하세요.");
+    // The edits are thrown away: the words about them go too.
+    await user.click(screen.getByRole("button", { name: "수정 취소" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "수정 버리기" }));
+    expect(qty(1, 1).value).toBe("120");
+    expect(region().textContent).toBe("");
+  });
+
   test("a 400 puts each message on its line by the index in the request, and the focus on the first", async () => {
     const user = userEvent.setup();
     render(tree("SALES"));
@@ -404,9 +425,10 @@ describe("editing and saving", () => {
     // The summary is a group: the assertive line is the only reader.
     expect(slot("invalid-input-alert")!.getAttribute("role")).toBe("group");
     expect(screen.queryByRole("alert")).toBeNull();
-    expect([zero.count(), empty.count()]).toEqual([1, 1]);
+    // Only the EMPTY quantity shakes (Decisions 146); the 0 has its border, its sentence and the announcement and stays still.
+    expect([zero.count(), empty.count()]).toEqual([0, 1]);
     await user.click(saveButton());
-    expect([zero.count(), empty.count()]).toEqual([2, 2]);
+    expect([zero.count(), empty.count()]).toEqual([0, 2]);
     expect(document.activeElement).toBe(saveButton());
   });
 });

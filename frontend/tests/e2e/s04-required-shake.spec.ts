@@ -59,4 +59,9 @@ test("빈 입고 폼에서 [입고 저장]: 포커스는 버튼에 남고 목록
   // 실패한 제출마다 다시 시작한다: 위에서 애니메이션을 끝내 두었어도(shakeOf가 취소한다) 누르면 또 흔들린다.
   await save.click();
   expect(await shakeOf(skuField)).toMatchObject({ name: "motion-shake", duration: 300 });
+
+  // 끝까지 재생되게 두면 클래스가 떨어진다(남아 있으면 모션 설정을 바꿀 때 다시 재생된다).
+  await save.click();
+  await expect(skuField).not.toHaveClass(/motion-shake/);
+  await expect(quantityField).not.toHaveClass(/motion-shake/);
 });
