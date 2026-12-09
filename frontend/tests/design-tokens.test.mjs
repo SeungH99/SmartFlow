@@ -239,12 +239,12 @@ test("간격 토큰은 4px 단위 여덟 개뿐이고 20px와 40px가 없다", (
   for (const name of ["--space-5", "--space-10"]) assert.equal(name in scaleTokens, false, name);
 });
 
-test("모션 토큰 15개는 v2 값 그대로다", () => {
+test("모션 토큰은 v2 값 15개와 필수 칸 흔들림의 shift-shake 하나다", () => {
   const motion = {
     "--dur-press": "90ms", "--dur-hover": "150ms", "--dur-control": "200ms", "--dur-overlay": "300ms",
     "--loop-spin": "800ms", "--loop-pulse": "1600ms", "--hold-toast": "4000ms", "--fade-row-mark": "1600ms",
     "--ease-enter": "cubic-bezier(0.2, 0.8, 0.2, 1)", "--ease-move": "cubic-bezier(0.65, 0, 0.35, 1)",
-    "--shift-dialog": "8px", "--shift-popover": "4px", "--shift-btn": "1px",
+    "--shift-dialog": "8px", "--shift-popover": "4px", "--shift-btn": "1px", "--shift-shake": "4px",
     "--scale-btn-press": "0.985", "--opacity-pulse-min": "0.45",
   };
   const names = ["dur-", "loop-", "hold-", "fade-", "ease-", "shift-", "scale-", "opacity-"];
@@ -496,6 +496,27 @@ test("page-enter는 이동 없이 투명도만 dur-control, ease-enter로 들어
   assert.match(css, /\.page-enter \{ animation: motion-enter var\(--dur-control\) var\(--ease-enter\); \}/);
 });
 
+test("motion-shake는 가로 이동만 0, -4, 4, -3, 3, 0으로 dur-overlay(300ms) 한 번 흔들고 reduced-motion에서는 없다", () => {
+  const [shake] = atRules(globals, "utility").filter(({ name }) => name === "motion-shake");
+  assert.ok(shake, "motion-shake 유틸리티가 없다");
+  assert.equal(scaleTokens["--shift-shake"], "4px");
+  assert.equal(scaleTokens["--dur-overlay"], "300ms");
+  // 숫자를 직접 쓰지 않는다. 거리는 shift-shake, 시간은 dur-overlay, 곡선은 ease-move다.
+  assert.doesNotMatch(shake.body, /\d+px|\d+ms/);
+  assert.match(squash(shake.body), /@media \(prefers-reduced-motion: no-preference\) \{ animation: motion-shake var\(--dur-overlay\) var\(--ease-move\); \}/);
+  assert.doesNotMatch(shake.body, /infinite|forwards|opacity|scale|rotate/);
+  // 단계: 0%, 20%, 40%, 60%, 80%, 100%가 0, -1, 1, -0.75, 0.75, 0배의 shift-shake다.
+  const frames = squash(atRules(globals, "keyframes").find(({ name }) => name === "motion-shake").body);
+  assert.match(frames, /^0%, 100% \{ transform: translateX\(0\); \}/);
+  assert.match(frames, /20% \{ transform: translateX\(calc\(var\(--shift-shake\) \* -1\)\); \}/);
+  assert.match(frames, /40% \{ transform: translateX\(var\(--shift-shake\)\); \}/);
+  assert.match(frames, /60% \{ transform: translateX\(calc\(var\(--shift-shake\) \* -0\.75\)\); \}/);
+  assert.match(frames, /80% \{ transform: translateX\(calc\(var\(--shift-shake\) \* 0\.75\)\); \}/);
+  // 컴파일하면 클래스가 CSS를 만들고, reduced-motion이 아닐 때만 건다.
+  const css = squash(compiler.build(["motion-shake"]));
+  assert.match(css, /@media \(prefers-reduced-motion: no-preference\) \{ \.motion-shake \{ animation: motion-shake var\(--dur-overlay\) var\(--ease-move\); \} \}/);
+});
+
 test("세그먼트 알약은 등록한 길이 속성이 dur-control, ease-move로 옮겨 가고 칸의 ink 층을 알약 모양으로 자른다", () => {
   // 알약의 자리 속성은 길이로 등록해야 transition이 된다. 칸이 clip-path에서 읽으므로 상속한다.
   for (const name of ["--seg-x", "--seg-w"]) {
@@ -535,6 +556,8 @@ test("진입·퇴장 모션은 토큰 시간의 keyframes이고 투명도와 이
   const motion = atRules(globals, "utility").filter(({ name }) => name.startsWith("motion-"));
   assert.deepEqual(sorted(motion.map(({ name }) => name)), sorted(tokenNames.motion.map((name) => `motion-${name}`)));
   for (const { name, body } of motion) {
+    // motion-shake는 진입·퇴장이 아니라 한 번 흔드는 모션이다. 아래 별도 시험이 본다.
+    if (name === "motion-shake") continue;
     const animations = [...body.matchAll(/animation:\s*([^;]+);/g)].map(([, value]) => value);
     assert.equal(animations.length, 2, `${name}: 진입과 퇴장`);
     // 진입은 닫힘이 아닌 모든 상태(open, delayed-open, instant-open)에, 퇴장은 닫힘 상태에 건다.
@@ -555,7 +578,7 @@ test("진입·퇴장 모션은 토큰 시간의 keyframes이고 투명도와 이
   assert.match(shifts("motion-toast"), /--motion-y: var\(--shift-dialog\)/);
   assert.equal([...shifts("motion-popover").matchAll(/var\(--shift-popover\)/g)].length, 4);
   const keyframes = atRules(globals, "keyframes");
-  assert.deepEqual(sorted(keyframes.map(({ name }) => name)), ["motion-enter", "motion-exit", "pulse", "row-mark-fade"]);
+  assert.deepEqual(sorted(keyframes.map(({ name }) => name)), ["motion-enter", "motion-exit", "motion-shake", "pulse", "row-mark-fade"]);
   for (const { name, body } of keyframes) {
     const properties = [...body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map(([, property, value]) => [property, value]);
     // pulse는 Tailwind 기본을 덮어쓴 맥박이다. 투명도만 바꾼다.
@@ -566,6 +589,11 @@ test("진입·퇴장 모션은 토큰 시간의 keyframes이고 투명도와 이
     // row-mark-fade: 방금 바뀐 행의 틴트. 등록한 색 속성 하나만 보간하고 숫자나 위치는 건드리지 않는다.
     if (name === "row-mark-fade") {
       assert.deepEqual(properties, [["--row-mark", "var(--success-bg)"], ["--row-mark", "transparent"]], name);
+      continue;
+    }
+    // motion-shake: 가로 이동만. 각 단계가 transform 하나다(별도 시험이 값을 본다).
+    if (name === "motion-shake") {
+      assert.ok(properties.every(([property]) => property === "transform"), name);
       continue;
     }
     assert.deepEqual(properties.map(([property]) => property), ["opacity", "transform"], name);

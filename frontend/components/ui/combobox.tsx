@@ -232,7 +232,7 @@ export function SkuCombobox({
           : `검색 결과 ${formatCount(options.length)}개. ${words.hint}`;
 
   return (
-    <div data-slot="sku-combobox" className="relative scroll-mt-16">
+    <div data-slot="sku-combobox" data-shake className="relative scroll-mt-16">
       <Popover open={showList}>
         <PopoverAnchor asChild>
           <div className="relative flex items-center">

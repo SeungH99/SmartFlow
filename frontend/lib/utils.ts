@@ -25,7 +25,7 @@ export const tokenNames = {
   ease: ["enter", "move"],
   layer: ["sticky", "nav", "popover", "panel", "dialog", "toast"],
   duration: ["press", "hover", "control", "overlay"],
-  motion: ["scrim", "dialog", "drawer-left", "drawer-right", "sheet", "popover", "toast"],
+  motion: ["scrim", "dialog", "drawer-left", "drawer-right", "sheet", "popover", "toast", "shake"],
 } as const;
 
 // tailwind-merge는 모르는 text-* 클래스를 글자 색으로 본다. 글자 크기 이름을 등록하지 않으면

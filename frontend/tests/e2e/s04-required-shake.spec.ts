@@ -1,0 +1,62 @@
+import type { Locator } from "@playwright/test";
+import { expect, test } from "./fixtures";
+import { orgBase } from "./helpers/ui";
+
+// 이슈 #56: 빈 입고 폼에서 [입고 저장]을 누르면 포커스는 버튼에 남고, 선택 목록은 열리지 않으며, 빈 칸 둘이 한 번씩 흔들린다.
+// 이 파일만 모션을 켠다(설정의 기본은 reduce다). 흔들림은 CSS 애니메이션이라 Web Animations API로 이름, 시간, 이동을 읽는다.
+test.use({ reducedMotion: "no-preference" });
+
+type Shake = { name: string; duration: number; x: number | null };
+
+// 이 칸의 motion-shake 애니메이션. 20% 지점(60ms)에 멈춰 세우고 그때의 가로 이동을 읽는다(0, -4, 4, -3, 3, 0의 두 번째 값은 -4px).
+async function shakeOf(wrapper: Locator): Promise<Shake | null> {
+  return wrapper.evaluate((element) => {
+    const found = element.getAnimations().find((animation) => (animation as CSSAnimation).animationName === "motion-shake");
+    if (!found) return null;
+    const duration = Number(found.effect?.getComputedTiming().duration);
+    found.pause();
+    found.currentTime = duration * 0.2;
+    const transform = getComputedStyle(element).transform;
+    const x = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41;
+    found.cancel();
+    return { name: "motion-shake", duration, x };
+  });
+}
+
+test("빈 입고 폼에서 [입고 저장]: 포커스는 버튼에 남고 목록은 닫혀 있으며 빈 칸 둘이 흔들린다", async ({ pageAs }) => {
+  const page = await pageAs("warehouse");
+  await page.goto(`${orgBase}/receipts/new`);
+  const save = page.getByRole("button", { name: "입고 저장" });
+  const sku = page.getByRole("combobox", { name: /SKU/ });
+  const quantity = page.getByRole("textbox", { name: /수량/ });
+  const skuField = page.locator("[data-slot=sku-combobox]");
+  const quantityField = page.locator("[data-shake]").filter({ has: quantity });
+
+  await save.click();
+
+  // 포커스는 누른 버튼에 그대로이고 SKU 선택 목록은 열리지 않는다.
+  await expect(save).toBeFocused();
+  await expect(sku).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+
+  // 테두리와 문구는 그대로 있고, assertive 영역이 한 번 읽는다.
+  await expect(sku).toHaveAttribute("aria-invalid", "true");
+  await expect(quantity).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByText("SKU를 목록에서 선택하세요.", { exact: true })).toBeVisible();
+  await expect(page.getByText("수량을 입력하세요.", { exact: true })).toBeVisible();
+  await expect(page.locator("[data-slot=validation-live]")).toHaveText("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+
+  // 두 칸이 300ms 동안 -4px까지 움직이는 motion-shake를 가진다. 안쪽 값(-3, 3)은 CSS 시험이 본다.
+  // 첫 클릭의 애니메이션은 읽는 사이에 끝났을 수 있어서 한 번 더 눌러 새로 시작한 것을 읽는다.
+  await save.click();
+  const [first, second] = await Promise.all([shakeOf(skuField), shakeOf(quantityField)]);
+  for (const shake of [first, second]) {
+    expect(shake).toMatchObject({ name: "motion-shake", duration: 300 });
+    expect(shake!.x).toBeCloseTo(-4, 1);
+  }
+  await expect(save).toBeFocused();
+
+  // 실패한 제출마다 다시 시작한다: 위에서 애니메이션을 끝내 두었어도(shakeOf가 취소한다) 누르면 또 흔들린다.
+  await save.click();
+  expect(await shakeOf(skuField)).toMatchObject({ name: "motion-shake", duration: 300 });
+});

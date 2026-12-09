@@ -11,6 +11,7 @@ import type { ApiResult } from "@/lib/api";
 import { draftFlashKey, orderReturnKey, saveDraftFlash } from "@/lib/orders";
 import { AuthRequiredContext, QueryProvider } from "@/lib/query";
 import { browserWriteStore } from "@/lib/write-store";
+import { watchShake } from "../../tests/shake-watch";
 import { OrderDetail } from "./order-detail";
 
 const orgId = "org-1";
@@ -383,6 +384,30 @@ describe("editing and saving", () => {
     await waitFor(() => expect(screen.getByText("수량이 너무 큽니다.")).toBeTruthy());
     expect(document.activeElement).toBe(qty(3, 2));
     expect(qty(1, 1).value).toBe("400");
+  });
+
+  test("a failed check of the screen moves no focus: it stays on [초안 저장], one assertive line reads the problems, the empty quantity shakes again on each press", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await editFirstQuantity(user, "0");
+    await user.clear(qty(3, 2));
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    expect(document.querySelectorAll("[aria-live=assertive]")).toHaveLength(1);
+    const zero = watchShake(qty(1, 1).closest<HTMLElement>("[data-shake]")!);
+    const empty = watchShake(qty(3, 2).closest<HTMLElement>("[data-shake]")!);
+    await user.click(saveButton());
+    expect(document.activeElement).toBe(saveButton());
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    expect(screen.getByText("1개 이상으로 입력하세요.")).toBeTruthy();
+    expect(region().textContent).toBe("1행 수량: 1개 이상으로 입력하세요. 2행 수량: 수량을 입력하세요.");
+    // The summary is a group: the assertive line is the only reader.
+    expect(slot("invalid-input-alert")!.getAttribute("role")).toBe("group");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect([zero.count(), empty.count()]).toEqual([1, 1]);
+    await user.click(saveButton());
+    expect([zero.count(), empty.count()]).toEqual([2, 2]);
+    expect(document.activeElement).toBe(saveButton());
   });
 });
 

@@ -17,6 +17,9 @@ type InlineAlertProps = Omit<ComponentProps<"div">, "title" | "role"> & {
   meta?: ReactNode;
   // 재시도 같은 다음 행동.
   actions?: ReactNode;
+  // 같은 문구를 다른 aria-live="assertive" 영역이 이미 읽었다(브라우저 쪽 검증 실패, validation-feedback).
+  // role="alert"가 한 번 더 읽지 않도록 group으로 그린다. 시각과 포커스는 그대로다.
+  announcedElsewhere?: boolean;
 };
 
 // DESIGN InlineAlert: 틴트 면 + 1px 테두리 + 16px 아이콘. 왼쪽 색 세로줄은 쓰지 않는다. toast가 아니라
@@ -24,14 +27,14 @@ type InlineAlertProps = Omit<ComponentProps<"div">, "title" | "role"> & {
 // 제출 실패를 알리는 danger와 warning은 role="alert"이고 tabindex="-1"이라 포커스를 받을 수 있다.
 // (DESIGN 쓰기 결과: 409 상태 충돌, 503 결과 미확정은 warning이고 포커스를 알림으로 보낸다.)
 // 성공과 안내는 role="status"다.
-function InlineAlert({ tone, title, meta, actions, className, children, ...props }: InlineAlertProps) {
+function InlineAlert({ tone, title, meta, actions, announcedElsewhere, className, children, ...props }: InlineAlertProps) {
   const { icon, box, ink } = tones[tone];
   const urgent = tone === "danger" || tone === "warning";
   return (
     <div
       data-slot="inline-alert"
       data-tone={tone}
-      role={urgent ? "alert" : "status"}
+      role={announcedElsewhere ? "group" : urgent ? "alert" : "status"}
       tabIndex={urgent ? -1 : undefined}
       className={cn(
         "grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 rounded-md border px-4 py-3 text-body text-default",

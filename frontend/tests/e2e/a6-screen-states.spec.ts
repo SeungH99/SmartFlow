@@ -64,10 +64,13 @@ for (const [name, viewport] of viewports) {
     await expect(page.getByRole("listbox", { name: "SKU 검색 결과" })).toContainText("일치하는 SKU가 없습니다. 코드를 다시 확인하세요.");
     await tabTo(page, /^품목 추가/);
     await page.keyboard.press("Enter");
-    await expect(page.getByText("SKU를 목록에서 선택하세요.")).toBeVisible();
-    await expect(combo).toBeFocused();
+    await expect(page.getByText("SKU를 목록에서 선택하세요.", { exact: true })).toBeVisible();
+    // 검증이 막아도 포커스는 누른 [품목 추가]에 남고 목록은 열리지 않는다(Decisions 145).
+    await expect(page.getByRole("button", { name: /^품목 추가/ })).toBeFocused();
+    await expect(combo).toHaveAttribute("aria-expanded", "false");
 
-    // 글자를 지우고 화살표로 내려가 이 상품에서 Enter로 고른다.
+    // 포커스는 [품목 추가]에 있으니 Shift+Tab으로 검색 칸에 돌아온다. 글자를 지우고 화살표로 내려가 이 상품에서 Enter로 고른다.
+    await tabToLocator(page, combo, { back: true });
     await page.keyboard.press("Control+A");
     await page.keyboard.press("Backspace");
     await page.keyboard.press("ArrowDown");
@@ -101,13 +104,13 @@ for (const [name, viewport] of viewports) {
     await page.keyboard.press("Tab");
     await expect(page.getByText("1,000,000개 이하로 입력하세요.")).toBeVisible();
 
-    // 비운 채 저장해 보면 서버로 보내지 않고 그 칸에 안내와 포커스가 간다.
+    // 비운 채 저장해 보면 서버로 보내지 않고 그 칸에 안내가 난다. 포커스는 누른 버튼에 남는다(Decisions 145).
     await tabToLocator(page, quantity, { back: true });
     await page.keyboard.press("Control+A");
     await page.keyboard.press("Backspace");
     await page.getByRole("button", { name: "초안 저장" }).press("Enter");
-    await expect(page.getByText("수량을 입력하세요.").first()).toBeVisible();
-    await expect(quantity).toBeFocused();
+    await expect(page.getByText("수량을 입력하세요.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "초안 저장" })).toBeFocused();
     await expect(page).toHaveURL(/\/orders\/new/);
     expect(posts, "검사에 걸린 입력은 서버로 보내지 않는다").toHaveLength(0);
     if (viewport.width < 768) await expectNoHorizontalScroll(page);

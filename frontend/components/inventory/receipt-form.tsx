@@ -12,6 +12,7 @@ import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { SkuCombobox, type SkuOption } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
+import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import {
   InvalidInputAlert,
   KeyConflictAlert,
@@ -117,6 +118,9 @@ export function ReceiptForm() {
   const alertRef = useRef<HTMLDivElement>(null);
   const [href, setHref] = useState<string | null>(null);
   const [focusField, setFocusField] = useState<{ id: string; token: number } | null>(null);
+  // A check of the browser side that stops the send: the focus stays on the pressed button, an assertive line reads the
+  // messages once and the blocked fields shake (DESIGN Decisions 145, 146).
+  const validation = useValidationFeedback();
 
   const state = write.state;
   const outcome = state.outcome;
@@ -159,7 +163,8 @@ export function ReceiptForm() {
     if (href) leaveTo(href);
   }, [href]);
 
-  // The focus goes to the alert a result puts up (DESIGN: 포커스는 알림). A 400 sends it to the first field instead.
+  // The focus goes to the alert a result puts up (DESIGN: 포커스는 알림). A 400 sends it to the first field instead; the checks of
+  // this screen before a send move no focus at all.
   useEffect(() => {
     if (!outcome) return;
     if (["storage-busy", "not-sent", "rejected", "business-conflict", "key-conflict", "unconfirmed"].includes(outcome.classification.kind)) {
@@ -219,14 +224,21 @@ export function ReceiptForm() {
     if (locked) return;
     setSubmitted(true);
     setServerErrors(null);
+    const blocked: string[] = [];
+    const messages: string[] = [];
     if (!picked) {
-      focusFirst(ids.sku);
-      return;
+      blocked.push(ids.sku);
+      messages.push("SKU: SKU를 목록에서 선택하세요.");
     }
     if (!quantity.ok) {
-      focusFirst(ids.qty);
+      blocked.push(ids.qty);
+      messages.push(`수량: ${quantity.message}`);
+    }
+    if (!picked || !quantity.ok) {
+      validation.fail(messages.join(" "), blocked);
       return;
     }
+    validation.clear();
     handle(await write.submit({ product_id: picked.product.id, quantity: quantity.value }));
   }
 
@@ -377,7 +389,7 @@ export function ReceiptForm() {
             <label htmlFor={ids.qty} className="text-label text-muted">
               수량 <span className="ml-1 font-normal text-subtle">필수 · 개</span>
             </label>
-            <div className="relative flex max-w-50 items-center">
+            <div data-shake className="relative flex max-w-50 items-center">
               <Input
                 id={ids.qty}
                 type="text"
@@ -419,6 +431,7 @@ export function ReceiptForm() {
           <p role="status" aria-live="polite" className="sr-only">
             {sendingFirst || href !== null ? "입고를 저장하는 중입니다" : ""}
           </p>
+          <ValidationLive announcement={validation.announcement} />
         </form>
       </div>
     </>

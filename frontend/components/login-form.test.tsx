@@ -6,6 +6,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 const auth = vi.hoisted(() => ({ login: vi.fn(), readSession: vi.fn(), entryPath: vi.fn(() => "/") }));
 vi.mock("@/lib/auth", () => auth);
 
+import { watchShake } from "../tests/shake-watch";
 import { LoginForm } from "./login-form";
 
 beforeEach(() => {
@@ -220,21 +221,76 @@ test("탭은 계정, 비밀번호, 보기 토글, 로그인 순서로 간다", a
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "로그인" }));
 });
 
-test("빈 필드 검증은 그 입력을 오류로 표시하고 포커스를 준다", async () => {
+test("빈 필드 검증은 그 입력을 오류로 표시하되 포커스를 옮기지 않는다", async () => {
   const user = userEvent.setup();
   render(<LoginForm />);
 
   await user.click(screen.getByRole("button", { name: "로그인" }));
   expect(account().getAttribute("aria-invalid")).toBe("true");
   expect(account().getAttribute("aria-describedby")).toBe("login-error");
-  expect(document.activeElement).toBe(account());
+  // 포커스는 누른 버튼에 그대로 있다(DESIGN Decisions 145).
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "로그인" }));
   expect(auth.login).not.toHaveBeenCalled();
 
   await user.type(account(), "admin");
   await user.click(screen.getByRole("button", { name: "로그인" }));
   expect(password().getAttribute("aria-invalid")).toBe("true");
   expect(account().hasAttribute("aria-invalid")).toBe(false);
-  expect(document.activeElement).toBe(password());
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "로그인" }));
+});
+
+test("빈 필드 오류는 assertive 영역이 한 번 읽고, 눈에 보이는 알림은 다시 읽지 않는다", async () => {
+  const user = userEvent.setup();
+  render(<LoginForm />);
+  const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+  expect(region().textContent).toBe("");
+
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  expect(region().textContent).toBe("계정을 입력하세요.");
+  // 보이는 알림은 같은 문구를 담지만 role="alert"가 아니라서 두 번 읽히지 않는다.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(document.querySelectorAll("[role=alert], [aria-live=assertive]")).toHaveLength(1);
+  expect(document.getElementById("login-error")!.textContent).toContain("계정을 입력하세요.");
+
+  // 같은 문구로 다시 실패해도 새 노드라서 다시 읽는다.
+  const first = region().firstElementChild;
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  expect(region().firstElementChild).not.toBe(first);
+  expect(region().textContent).toBe("계정을 입력하세요.");
+
+  await user.type(account(), "admin");
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  expect(region().textContent).toBe("비밀번호를 입력하세요.");
+});
+
+test("빈 필드는 실패한 제출마다 한 번 흔들리고 다음 실패에서 처음부터 다시 흔들린다", async () => {
+  const user = userEvent.setup();
+  render(<LoginForm />);
+  const shake = watchShake(account());
+  const other = watchShake(password());
+  expect(shake.count()).toBe(0);
+
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  expect(shake.count()).toBe(1);
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  expect(shake.count()).toBe(2);
+  // 비어 있지 않은 칸은 흔들리지 않는다.
+  expect(other.count()).toBe(0);
+
+  await user.type(account(), "admin");
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  expect(shake.count()).toBe(2);
+  expect(other.count()).toBe(1);
+});
+
+test("서버 쪽 실패는 그대로 알림이 포커스를 받는다", async () => {
+  const user = userEvent.setup();
+  auth.login.mockResolvedValue("invalid");
+  render(<LoginForm />);
+  await fill(user);
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  expect(document.activeElement).toBe(await screen.findByRole("alert"));
+  expect(document.querySelector("[aria-live=assertive]")!.textContent).toBe("");
 });
 
 test("연결 실패도 알림이 포커스를 받는다", async () => {

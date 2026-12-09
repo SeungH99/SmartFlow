@@ -224,3 +224,8 @@ export function lineProblemList(
   for (const message of extra) list.push({ label: "입력", message, target: null });
   return list;
 }
+
+// The problems of the screen's own check as one sentence for the assertive line (DESIGN Decisions 145): "품목: ... 1행 수량: ...".
+export function lineProblemSentence(lines: readonly DraftLine[], errors: LineErrors): string {
+  return lineProblemList(lines, errors).map((problem) => `${problem.label}: ${problem.message}`).join(" ");
+}

@@ -5,6 +5,7 @@ import { InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
+import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import { entryPath, login, readSession } from "@/lib/auth";
 
 type LoginError = "username" | "password" | "credentials" | "csrf" | "network" | "session" | null;
@@ -39,14 +40,14 @@ export function LoginForm() {
   const username = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
+  // 빈 칸 검증이 실패하면 포커스를 옮기지 않고(누른 버튼에 둔다) assertive 영역이 한 번 읽고 그 칸이 흔들린다(DESIGN Decisions 145, 146).
+  const validation = useValidationFeedback();
   // 요청 중에도 입력은 잠그지 않는다. 같은 동작만 막으면 되므로 버튼만 막는다(DESIGN Decisions 35, 2026-12-06 사용자 결정).
   const loading = phase === "login" || phase === "session";
 
   useEffect(() => {
-    if (error === "username") username.current?.focus();
-    else if (error === "password") password.current?.focus();
-    // 인증 실패를 포함해 제출이 실패하면 알림이 포커스를 받는다(DESIGN InlineAlert, 시안 ERP-S01 7번).
-    else if (error) feedback.current?.focus();
+    // 빈 칸 오류는 포커스를 옮기지 않는다. 인증 실패와 서버 쪽 실패는 알림이 포커스를 받는다(DESIGN InlineAlert, 시안 ERP-S01 7번).
+    if (error && error !== "username" && error !== "password") feedback.current?.focus();
   }, [error]);
 
   // 비밀번호를 지울 때는 보기 상태도 함께 되돌린다(DESIGN Decisions 34). 요청 중에 다시 켰더라도 다음에 치는 비밀번호가 드러나지 않는다.
@@ -81,9 +82,10 @@ export function LoginForm() {
     if (!account || !secret) {
       const field = !account ? "username" : "password";
       setError(field);
-      (field === "username" ? username : password).current?.focus();
+      validation.fail(messages[field], [field]);
       return;
     }
+    validation.clear();
 
     busy.current = true;
     setError(null);
@@ -118,10 +120,11 @@ export function LoginForm() {
   return (
     <>
       {error && (
-        <InlineAlert tone="danger" id="login-error" ref={feedback} title={messages[error]}>
+        <InlineAlert tone="danger" id="login-error" ref={feedback} title={messages[error]} announcedElsewhere={error === "username" || error === "password"}>
           {error === "credentials" && credentialsBody}
         </InlineAlert>
       )}
+      <ValidationLive announcement={validation.announcement} />
       <p className="sr-only" role="status">
         {phase === "login" ? "로그인하는 중입니다" : phase === "session" ? "소속을 불러오는 중" : ""}
       </p>
