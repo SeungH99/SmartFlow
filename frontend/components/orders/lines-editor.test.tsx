@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -9,6 +9,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeo
 import type { ApiResult } from "@/lib/api";
 import { visibleLineErrors, type DraftLine } from "@/lib/order-lines";
 import { QueryProvider } from "@/lib/query";
+import { watchShake } from "../../tests/shake-watch";
 import { LinesEditor, type LinesEditorHandle } from "./lines-editor";
 
 const orgId = "org-1";
@@ -143,14 +144,15 @@ describe("adding a line", () => {
     expect(cells[1].querySelector(".text-warning-text")).toBeNull();
   });
 
-  test("[품목 추가] with nothing picked says to pick from the list, puts the focus on the search and adds nothing", async () => {
+  test("[품목 추가] with nothing picked says to pick from the list, moves no focus (it stays on the button) and adds nothing", async () => {
     const user = userEvent.setup();
     render(<Harness />);
     await user.click(addButton());
     expect(screen.getByText("SKU를 목록에서 선택하세요.")).toBeTruthy();
     expect(skuBox().getAttribute("aria-invalid")).toBe("true");
-    expect(document.activeElement).toBe(skuBox());
+    expect(document.activeElement).toBe(addButton());
     // The list stays shut so it does not cover the message.
+    expect(skuBox().getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(rowKeys()).toEqual([]);
     // A typed text that was never picked is no SKU either.
@@ -159,6 +161,77 @@ describe("adding a line", () => {
     await user.click(addButton());
     expect(screen.getByText("SKU를 목록에서 선택하세요.")).toBeTruthy();
     expect(rowKeys()).toEqual([]);
+  });
+
+  test("the message of a failed [품목 추가] is read once by an assertive line and the search shakes again on every failed press", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    const shake = watchShake(skuBox().closest<HTMLElement>("[data-shake]")!);
+    expect(region().textContent).toBe("");
+    await user.click(addButton());
+    expect(region().textContent).toBe("SKU 검색: SKU를 목록에서 선택하세요.");
+    expect(shake.count()).toBe(1);
+    const first = region().firstElementChild;
+    await user.click(addButton());
+    expect(region().firstElementChild).not.toBe(first);
+    expect(shake.count()).toBe(2);
+  });
+
+  test("the handle shakes only EMPTY fields: the search of an empty list and an empty quantity; 0, a repeated product and a list with lines stay still; no focus moves", () => {
+    let handle: LinesEditorHandle | null = null;
+    function Probe({ initial }: { initial: DraftLine[] }) {
+      const [lines, setLines] = useState<DraftLine[]>(initial);
+      return (
+        <QueryProvider userId={userId} orgId={orgId}>
+          <LinesEditor ref={(node) => { handle = node; }} lines={lines} onChange={setLines} errors={{ list: null, rows: {} }} />
+        </QueryProvider>
+      );
+    }
+    const keyOf = (n: number) => document.querySelectorAll("[data-line-key]")[n - 1].getAttribute("data-line-key")!;
+    const view = render(<Probe initial={[line(1, "0"), line(2, ""), line(3, "5")]} />);
+    const watched = [1, 2, 3].map((n) => watchShake(qtyOf(n).closest("[data-shake]")!));
+    const search = watchShake(skuBox().closest("[data-shake]")!);
+    addButton().focus();
+    act(() =>
+      handle!.shake({
+        list: "품목은 20개까지 추가할 수 있습니다.",
+        rows: { [keyOf(1)]: "1개 이상으로 입력하세요.", [keyOf(2)]: "수량을 입력하세요.", [keyOf(3)]: "이미 추가된 품목입니다." },
+      }),
+    );
+    expect([search.count(), ...watched.map((watch) => watch.count())]).toEqual([0, 0, 1, 0]);
+    expect(document.activeElement).toBe(addButton());
+    view.unmount();
+
+    render(<Probe initial={[]} />);
+    const empty = watchShake(skuBox().closest("[data-shake]")!);
+    act(() => handle!.shake({ list: "품목을 1개 이상 추가해야 저장할 수 있습니다.", rows: {} }));
+    expect(empty.count()).toBe(1);
+  });
+
+  test("a text typed but never picked keeps its message and the announcement but does not shake; only an empty search does", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial={[line(1)]} />);
+    const shake = watchShake(skuBox().closest<HTMLElement>("[data-shake]")!);
+    // Empty search, nothing picked: shakes.
+    await user.click(addButton());
+    expect(shake.count()).toBe(1);
+    // Text typed, never picked: the message and the line, no shake.
+    await user.type(skuBox(), "TWL-4003");
+    await user.click(addButton());
+    expect(screen.getByText("SKU를 목록에서 선택하세요.", { selector: "p[id]" })).toBeTruthy();
+    expect(shake.count()).toBe(1);
+  });
+
+  test("a successful [품목 추가] empties the assertive line of the failed press", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    await user.click(addButton());
+    expect(region().textContent).toBe("SKU 검색: SKU를 목록에서 선택하세요.");
+    await add(user, 1);
+    expect(rowKeys()).toHaveLength(1);
+    expect(region().textContent).toBe("");
   });
 
   test("a product that is on the order cannot be picked again: the option says so and is not taken", async () => {

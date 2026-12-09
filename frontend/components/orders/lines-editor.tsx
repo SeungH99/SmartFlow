@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useNarrow } from "@/components/use-narrow";
+import { ValidationLive, shakeFields, useValidationFeedback, type ValidationFeedback } from "@/components/validation-feedback";
 import { formatCount } from "@/lib/format";
 import {
   activeLines,
@@ -55,6 +56,10 @@ export type LinesEditorHandle = {
   focusSearch: () => void;
   // The quantity input of a line.
   focusQuantity: (key: string) => void;
+  // The empty fields a failed check of the screen blocked (an empty list, an empty quantity) shake once. A field that has a value
+  // the check refuses (0, a decimal, too many, a product twice) keeps its border and message and stays still (Decisions 146).
+  // No focus moves.
+  shake: (found: { list: string | null; rows: Record<string, string> }) => void;
 };
 
 type Props = {
@@ -74,6 +79,9 @@ type Props = {
   head?: "bar" | "own";
   // Rows with a danger tint (409 INSUFFICIENT_STOCK). Their message is in `errors.rows`.
   tinted?: ReadonlySet<string>;
+  // The form's own failed-check feedback (useValidationFeedback). With it the form draws the one assertive line and the editor's
+  // messages go there; without it the editor draws its own (a failed [품목 추가] is the only thing it announces).
+  validation?: ValidationFeedback;
   ref?: Ref<LinesEditorHandle>;
 };
 
@@ -115,7 +123,7 @@ export function ReferenceHelp({ side = "bottom", className }: { side?: "top" | "
   );
 }
 
-export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, onLeave, tracking = false, head = "bar", tinted, ref }: Props) {
+export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, onLeave, tracking = false, head = "bar", tinted, validation: shared, ref }: Props) {
   const base = useId();
   const narrow = useNarrow();
   const ids = { head: `${base}-head`, search: `${base}-search`, searchError: `${base}-search-error`, limit: `${base}-limit` };
@@ -134,6 +142,10 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   const [listOpen, setListOpen] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
   const search = useSkuSearch({ text, enabled: listOpen });
+  // [품목 추가] with nothing picked, or the product already on the order: the focus stays on the button, an assertive line reads
+  // the message once and the search shakes (DESIGN Decisions 145, 146).
+  const own = useValidationFeedback();
+  const validation = shared ?? own;
   const atLimit = shown.length >= maxOrderLines;
   const taken = new Set(shown.map((line) => line.productId));
 
@@ -172,6 +184,11 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   useImperativeHandle(ref, () => ({
     focusSearch: focusSearchQuietly,
     focusQuantity: (key) => document.getElementById(qtyId(key))?.focus(),
+    shake: (found) =>
+      shakeFields([
+        ...(found.list && shown.length === 0 ? [ids.search] : []),
+        ...lines.filter((line) => !line.removed && found.rows[line.key] !== undefined && line.quantityText.trim() === "").map((line) => qtyId(line.key)),
+      ]),
   }));
 
   // ---- changing the lines ------------------------------------------------------------------------------------------
@@ -179,12 +196,13 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     if (locked || atLimit) return;
     if (!picked) {
       setPickError(lineMessages.pickFirst);
-      focusSearchQuietly();
+      // Only an empty search shakes; a text typed but never picked has its message and stays still.
+      validation.fail(`SKU 검색: ${lineMessages.pickFirst}`, text.trim() === "" ? [ids.search] : []);
       return;
     }
     if (taken.has(picked.product.id)) {
       setPickError(lineMessages.duplicate);
-      focusSearchQuietly();
+      validation.fail(`SKU 검색: ${lineMessages.duplicate}`, []);
       return;
     }
     // A product whose saved line was deleted comes back as that line, not as a second line of the same product.
@@ -194,6 +212,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
       setText("");
       setPicked(null);
       setPickError(null);
+      validation.clear();
       return;
     }
     counter.current += 1;
@@ -205,6 +224,8 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     setText("");
     setPicked(null);
     setPickError(null);
+    // The message of the failed press is answered: a line that stays would be read again by whoever browses the page.
+    validation.clear();
     setTarget({ kind: "quantity", key, token: (target?.token ?? 0) + 1 });
   }
 
@@ -289,7 +310,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     const error = errors.rows[line.key];
     const excess = error ? 0 : referenceExcess(line);
     return (
-      <div className="relative flex w-44 shrink-0 items-center max-md:w-33">
+      <div data-shake className="relative flex w-44 shrink-0 items-center max-md:w-33">
         <Input
           id={qtyId(line.key)}
           type="text"
@@ -387,6 +408,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
           )}
         </div>
         {searchError && <FieldError id={ids.searchError}>{searchError}</FieldError>}
+        {!shared && <ValidationLive announcement={validation.announcement} />}
       </div>
 
       {shown.length === 0 && removed.length === 0 ? (

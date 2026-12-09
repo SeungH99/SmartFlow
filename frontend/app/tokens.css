@@ -306,6 +306,7 @@
   --shift-dialog: 8px;
   --shift-popover: 4px;
   --shift-btn: 1px;
+  --shift-shake: 4px;
   --scale-btn-press: 0.985;
   --opacity-pulse-min: 0.45;
   /* layout */

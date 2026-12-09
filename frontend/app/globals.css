@@ -496,6 +496,39 @@
   }
 }
 
+/* 필수 칸 흔들림(DESIGN Decisions 146): 필수 칸이 비어 제출이 막히면 그 칸이 한 번 좌우로 흔들린다.
+   가로 이동만 쓰고 크기와 투명도는 건드리지 않는다. 거리는 shift-shake(4px)이고 안쪽 두 번은 그 0.75배(3px)다.
+   0, -4, 4, -3, 3, 0. 시간은 dur-overlay(300ms), 곡선은 ease-move다. 클래스를 뗐다 붙여서 제출이 실패할 때마다 다시 시작한다
+   (components/validation-feedback.tsx). prefers-reduced-motion에서는 흔들지 않는다. 테두리와 문구만 바뀐다. */
+@keyframes motion-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+
+  20% {
+    transform: translateX(calc(var(--shift-shake) * -1));
+  }
+
+  40% {
+    transform: translateX(var(--shift-shake));
+  }
+
+  60% {
+    transform: translateX(calc(var(--shift-shake) * -0.75));
+  }
+
+  80% {
+    transform: translateX(calc(var(--shift-shake) * 0.75));
+  }
+}
+
+@utility motion-shake {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: motion-shake var(--dur-overlay) var(--ease-move);
+  }
+}
+
 /* 방금 바뀐 행 표시(DESIGN Motion, Decisions 93, 95, 96). 서버가 성공을 확인한 내 쓰기의 행에 success-bg 틴트를 한 번 깔고
    fade-row-mark(1600ms) 동안 ease-move로 빼 낸다. 최대 300ms 규칙의 하나뿐인 예외다. 숫자는 애니메이션하지 않는다.
    틴트는 배경색이 아니라 배경 이미지 층이다. 그래서 hover(bg-surface-2)와 선택(bg-surface-3)의 면은 그대로 두고

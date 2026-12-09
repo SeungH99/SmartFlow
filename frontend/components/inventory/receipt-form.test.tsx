@@ -9,6 +9,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeo
 import { ShellContext } from "@/components/app-shell/shell-context";
 import type { ApiResult } from "@/lib/api";
 import { receiptFlashKey, takeReceiptFlash } from "@/lib/inventory";
+import { watchShake } from "../../tests/shake-watch";
 import { AuthRequiredContext, QueryProvider } from "@/lib/query";
 import { browserWriteStore } from "@/lib/write-store";
 import { ReceiptForm } from "./receipt-form";
@@ -259,20 +260,129 @@ describe("the quantity", () => {
       expect(qtyBox().getAttribute("aria-invalid")).toBe("true");
       expect(qtyBox().getAttribute("aria-describedby")).toBe(error.id);
       expect(error.className).toContain("text-danger-text");
-      // The first error field has the focus.
-      expect(document.activeElement).toBe(qtyBox());
+      // The check of the screen moves no focus: it stays on the pressed button (DESIGN Decisions 145).
+      expect(document.activeElement).toBe(saveButton());
     }
     expect(api.apiWrite).not.toHaveBeenCalled();
   });
 
-  test("the first error field gets the focus: the SKU before the quantity", async () => {
+  test("a failed check moves no focus and opens no list: the SKU keeps its message and the focus stays on [입고 저장]", async () => {
     const user = userEvent.setup();
     render(formTree());
     await submit(user);
-    expect(document.activeElement).toBe(skuBox());
+    expect(document.activeElement).toBe(saveButton());
     expect(screen.getByText("SKU를 목록에서 선택하세요.")).toBeTruthy();
     expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+    expect(skuBox().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    // The list was never asked for: no read of the products went out because of the check.
+    expect(skuPaths()).toEqual([]);
     expect(api.apiWrite).not.toHaveBeenCalled();
+  });
+
+  test("the Enter of a field submits the same way: the focus stays in the field and no list opens", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await user.click(qtyBox());
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(qtyBox());
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+  });
+
+  test("the messages are read once by an assertive region, which is not a status; each failed press is read again", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    expect(region().textContent).toBe("");
+    expect(region().getAttribute("role")).toBeNull();
+    await submit(user);
+    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    expect(document.querySelectorAll("[aria-live=assertive]")).toHaveLength(1);
+    // The same words again are a new node, so a screen reader reads them again.
+    const first = region().firstElementChild;
+    await submit(user);
+    expect(region().firstElementChild).not.toBe(first);
+    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    // Only the blocked field is named; a valid input clears the line.
+    await pickProduct(user);
+    await submit(user);
+    expect(region().textContent).toBe("수량: 수량을 입력하세요.");
+    await user.type(qtyBox(), "5");
+    await submit(user);
+    expect(region().textContent).toBe("");
+  });
+
+  test("each blocked field shakes once per failed press and starts again on the next one; a valid field does not shake", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const skuField = skuBox().closest<HTMLElement>("[data-shake]")!;
+    const qtyField = qtyBox().closest<HTMLElement>("[data-shake]")!;
+    expect(skuField).not.toBe(qtyField);
+    const sku = watchShake(skuField);
+    const qty = watchShake(qtyField);
+    expect(sku.count()).toBe(0);
+    await submit(user);
+    expect([sku.count(), qty.count()]).toEqual([1, 1]);
+    await submit(user);
+    expect([sku.count(), qty.count()]).toEqual([2, 2]);
+    // With the SKU picked only the quantity blocks the send.
+    await pickProduct(user);
+    await submit(user);
+    expect([sku.count(), qty.count()]).toEqual([2, 3]);
+  });
+
+  test("only an EMPTY field shakes: a quantity of 0 and a SKU typed but not picked keep border, sentence and announcement and stay still", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const skuField = skuBox().closest<HTMLElement>("[data-shake]")!;
+    const qtyField = qtyBox().closest<HTMLElement>("[data-shake]")!;
+    const sku = watchShake(skuField);
+    const qty = watchShake(qtyField);
+    await user.type(skuBox(), "TWL");
+    await user.type(qtyBox(), "0");
+    await submit(user);
+    expect([sku.count(), qty.count()]).toEqual([0, 0]);
+    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+    expect(qtyBox().getAttribute("aria-invalid")).toBe("true");
+    expect(document.querySelector("[aria-live=assertive]")!.textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 1개 이상으로 입력하세요.");
+    // Emptied, they shake.
+    await user.clear(skuBox());
+    await user.clear(qtyBox());
+    await submit(user);
+    expect([sku.count(), qty.count()]).toEqual([1, 1]);
+  });
+
+  test("after a failed press the line follows the number of problems: a new wording of the same count is not read, a changed count is, zero clears", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    await submit(user);
+    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    const first = region().firstElementChild;
+    // Empty -> "0": still two problems, so the line neither changes nor is read again.
+    await user.type(qtyBox(), "0");
+    expect(qtyBox().getAttribute("aria-describedby")).not.toBeNull();
+    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().firstElementChild).toBe(first);
+    await user.clear(qtyBox());
+    expect(region().firstElementChild).toBe(first);
+    await user.type(qtyBox(), "5");
+    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요.");
+    await pickProduct(user);
+    expect(region().textContent).toBe("");
+    expect(api.apiWrite).not.toHaveBeenCalled();
+  });
+
+  test("a server 400 still moves the focus to the first error field", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(
+      problem(400, "INVALID_INPUT", { errors: [{ field: "/quantity", message: "수량이 너무 큽니다." }] }),
+    );
+    render(formTree());
+    await fill(user, "10");
+    await submit(user);
+    await waitFor(() => expect(document.activeElement).toBe(qtyBox()));
   });
 
   test("the thousands commas are shown when the field is left and taken out before the request", async () => {

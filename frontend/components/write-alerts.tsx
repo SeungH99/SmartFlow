@@ -45,6 +45,8 @@ export function InvalidInputAlert({ problems, requestId, alertRef, onGo, local =
       ref={alertRef}
       tone="danger"
       data-slot="invalid-input-alert"
+      // The screen's own checks are read once by the form's assertive region; a server 400 is read by this alert.
+      announcedElsewhere={local}
       title={`입력을 확인하세요 (${problems.length}개)`}
       meta={local ? undefined : <RequestMeta requestId={requestId} code="INVALID_INPUT" status={400} />}
     >

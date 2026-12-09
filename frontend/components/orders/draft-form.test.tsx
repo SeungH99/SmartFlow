@@ -11,6 +11,7 @@ import type { ApiResult } from "@/lib/api";
 import { draftFlashKey, takeDraftFlash } from "@/lib/orders";
 import { AuthRequiredContext, QueryProvider } from "@/lib/query";
 import { browserWriteStore } from "@/lib/write-store";
+import { watchShake } from "../../tests/shake-watch";
 import { DraftForm } from "./draft-form";
 
 const orgId = "org-1";
@@ -169,12 +170,14 @@ describe("the empty form", () => {
 });
 
 describe("the checks before anything is sent", () => {
-  test("no line: the sentence is on the item area, the focus goes to the search, nothing is sent", async () => {
+  test("no line: the sentence is on the item area, no focus moves, nothing is sent", async () => {
     const user = userEvent.setup();
     render(formTree());
     await submit(user);
     expect(screen.getByText("품목을 1개 이상 추가해야 저장할 수 있습니다.")).toBeTruthy();
-    expect(document.activeElement).toBe(skuBox());
+    // The focus stays on the pressed button and the search takes none: the list never opens (DESIGN Decisions 145).
+    expect(document.activeElement).toBe(saveButton());
+    expect(skuBox().getAttribute("aria-expanded")).toBe("false");
     expect(skuBox().getAttribute("aria-invalid")).toBe("true");
     // The list stays shut, so it does not cover the sentence under the search.
     expect(screen.queryByRole("listbox")).toBeNull();
@@ -187,7 +190,7 @@ describe("the checks before anything is sent", () => {
     expect(screen.queryByText("품목을 1개 이상 추가해야 저장할 수 있습니다.")).toBeNull();
   });
 
-  test("one bad quantity: on its line, the focus on it, no summary", async () => {
+  test("one bad quantity: on its line, no focus moves, no summary", async () => {
     const user = userEvent.setup();
     render(formTree());
     await addLine(user, 1);
@@ -195,7 +198,7 @@ describe("the checks before anything is sent", () => {
     await user.type(qtyOf(2, 2), "7");
     await submit(user);
     expect(screen.getByText("수량을 입력하세요.")).toBeTruthy();
-    expect(document.activeElement).toBe(qtyOf(1, 1));
+    expect(document.activeElement).toBe(saveButton());
     expect(screen.queryByRole("alert")).toBeNull();
     expect(api.apiWrite).not.toHaveBeenCalled();
   });
@@ -208,14 +211,18 @@ describe("the checks before anything is sent", () => {
     await user.type(qtyOf(2, 2), "0");
     await submit(user);
     const summary = await shown("invalid-input-alert");
-    expect(summary.getAttribute("role")).toBe("alert");
+    // The summary is read by the assertive line below, so it is a group and not a second alert.
+    expect(summary.getAttribute("role")).toBe("group");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.querySelector("[aria-live=assertive]")!.textContent).toBe("1행 수량: 수량을 입력하세요. 2행 수량: 1개 이상으로 입력하세요.");
     expect(summary.textContent).toContain("입력을 확인하세요 (2개)");
     expect(summary.textContent).toContain("1행 수량: 수량을 입력하세요.");
     expect(summary.textContent).toContain("2행 수량: 1개 이상으로 입력하세요.");
     expect(summary.textContent).not.toContain("요청 ID");
     expect(summary.textContent).not.toContain("INVALID_INPUT");
-    expect(document.activeElement).toBe(qtyOf(1, 1));
+    expect(document.activeElement).toBe(saveButton());
 
+    // A press on a link of the summary is the person's own move to the field.
     await user.click(within(summary).getByRole("link", { name: /2행 수량/ }));
     expect(document.activeElement).toBe(qtyOf(2, 2));
 
@@ -223,6 +230,94 @@ describe("the checks before anything is sent", () => {
     expect(alertOf("invalid-input-alert")).toBeNull();
     expect(screen.getByText("1개 이상으로 입력하세요.")).toBeTruthy();
     expect(api.apiWrite).not.toHaveBeenCalled();
+  });
+
+  test("the problems are read once by one assertive line, and each blocked field shakes again on every failed press", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    expect(region().textContent).toBe("");
+    const search = watchShake(skuBox().closest<HTMLElement>("[data-shake]")!);
+    await submit(user);
+    expect(region().textContent).toBe("품목: 품목을 1개 이상 추가해야 저장할 수 있습니다.");
+    expect(document.querySelectorAll("[aria-live=assertive]")).toHaveLength(1);
+    expect(search.count()).toBe(1);
+    const first = region().firstElementChild;
+    await submit(user);
+    expect(region().firstElementChild).not.toBe(first);
+    expect(search.count()).toBe(2);
+
+    await addLine(user, 1);
+    await addLine(user, 2);
+    await user.type(qtyOf(2, 2), "7");
+    const empty = watchShake(qtyOf(1, 1).closest<HTMLElement>("[data-shake]")!);
+    const filled = watchShake(qtyOf(2, 2).closest<HTMLElement>("[data-shake]")!);
+    await submit(user);
+    expect(region().textContent).toBe("1행 수량: 수량을 입력하세요.");
+    expect([empty.count(), filled.count()]).toEqual([1, 0]);
+    expect(search.count()).toBe(2);
+    await submit(user);
+    expect(empty.count()).toBe(2);
+
+    await user.type(qtyOf(1, 1), "3");
+    await submit(user);
+    expect(region().textContent).toBe("");
+  });
+
+  test("after a failed press the line follows the edits: a changed or vanished summary is read once, a repeated press reads the same words again", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    await addLine(user, 1);
+    await addLine(user, 2);
+    await addLine(user, 3);
+    await submit(user);
+    const all = "1행 수량: 수량을 입력하세요. 2행 수량: 수량을 입력하세요. 3행 수량: 수량을 입력하세요.";
+    expect(region().textContent).toBe(all);
+    // The press read it once; the summary that came with it adds no second reading.
+    expect(document.querySelectorAll("[role=alert]")).toHaveLength(0);
+    const first = region().firstElementChild;
+    // An edit after the press: the count of the summary changes and the line says what is left, with no press.
+    await user.type(qtyOf(1, 1), "4");
+    expect(region().textContent).toBe("2행 수량: 수량을 입력하세요. 3행 수량: 수량을 입력하세요.");
+    expect(region().firstElementChild).not.toBe(first);
+    expect((await shown("invalid-input-alert")).textContent).toContain("입력을 확인하세요 (2개)");
+    // One left: the summary goes away and the line still says it.
+    await user.type(qtyOf(2, 2), "4");
+    expect(region().textContent).toBe("3행 수량: 수량을 입력하세요.");
+    expect(alertOf("invalid-input-alert")).toBeNull();
+    // Nothing left: nothing stays in the line.
+    await user.type(qtyOf(3, 3), "4");
+    expect(region().textContent).toBe("");
+  });
+
+  test("a new wording of the same number of problems is not read: empty -> 0 keeps the line and its node", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    await addLine(user, 1);
+    await addLine(user, 2);
+    await submit(user);
+    const text = "1행 수량: 수량을 입력하세요. 2행 수량: 수량을 입력하세요.";
+    expect(region().textContent).toBe(text);
+    const node = region().firstElementChild;
+    await user.type(qtyOf(1, 1), "0");
+    expect(screen.getByText("1개 이상으로 입력하세요.")).toBeTruthy();
+    expect(region().textContent).toBe(text);
+    expect(region().firstElementChild).toBe(node);
+  });
+
+  test("a successful [품목 추가] and a valid press leave nothing in the assertive line", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    await submit(user);
+    expect(region().textContent).toBe("품목: 품목을 1개 이상 추가해야 저장할 수 있습니다.");
+    await addLine(user, 1);
+    // The list sentence is answered; the new line has no quantity yet, so the line now says that one.
+    expect(region().textContent).toBe("1행 수량: 수량을 입력하세요.");
+    await user.type(qtyOf(1, 1), "3");
+    expect(region().textContent).toBe("");
   });
 
   test("a decimal and a number over the limit use DESIGN's sentences", async () => {

@@ -35,6 +35,7 @@ import {
   type InputProblem,
 } from "@/components/write-alerts";
 import { useNarrow } from "@/components/use-narrow";
+import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import { apiFetch, type Problem } from "@/lib/api";
 import { ordersPath } from "@/lib/auth";
 import { parseOrderDetail, parseStockBalancePage, type OrderDetail as Order } from "@/lib/erp";
@@ -44,6 +45,7 @@ import {
   clientLineErrors,
   isDraftChanged,
   lineProblemList,
+  lineProblemSentence,
   linesFromOrder,
   excessRowCount,
   serverLineProblems,
@@ -292,6 +294,9 @@ function OrderView({
 
   // ---- the writes ---------------------------------------------------------------------------------------------------
   const update = useWrite({ action: "draft-update", target: orderId });
+  // The screen's own check before [초안 저장] sends: no focus moves, an assertive line reads the problems once, the blocked fields
+  // shake (DESIGN Decisions 145, 146).
+  const validation = useValidationFeedback();
   const confirm = useWrite({ action: "confirm", target: orderId, readOrder: () => apiFetch(orderPath(orgId, orderId)) });
   // 출고(ERP-S08): 쓰기는 대화상자의 버튼이 보내지만 이 페이지가 쥔다. 대화상자를 닫아도 응답한 결과가 페이지에 남는다.
   const ship = useWrite({ action: "ship", target: orderId, readOrder: () => apiFetch(orderPath(orgId, orderId)) });
@@ -621,9 +626,11 @@ function OrderView({
     setServer(null);
     const found = clientLineErrors(lines);
     if (found.list || Object.keys(found.rows).length > 0) {
-      focusFirst(found);
+      validation.fail(lineProblemSentence(activeLines(lines), found), [], lineProblemList(activeLines(lines), found).length);
+      editor.current?.shake(found);
       return;
     }
+    validation.clear();
     const body = updateRequestBody(lines, baseVersion.current);
     if (!body) return;
     await afterSave(await update.submit(body));
@@ -664,7 +671,18 @@ function OrderView({
     setDiscarding(false);
     seed(order);
     setConflict(null);
+    // The edits the line spoke of are gone.
+    validation.clear();
   }
+
+  // What the checks say now, once a save was tried (and the server has no 400 of its own to show). The line follows the NUMBER of
+  // problems while the person fixes the lines: it reads what is left when the number changes (the summary appears, grows or
+  // shrinks), nothing for the press itself or for a new wording of the same number, and goes empty, silently, at zero.
+  const localActive = submitted && !(server && updateKind === "invalid-input");
+  const localErrors = visibleLineErrors(lines, { submitted, touched, server });
+  const localSentence = localActive ? lineProblemSentence(activeLines(lines), localErrors) : "";
+  const localCount = localActive ? lineProblemList(activeLines(lines), localErrors).length : 0;
+  useEffect(() => validation.sync(localSentence, localCount), [validation.sync, localSentence, localCount]);
 
   // ---- drawing ------------------------------------------------------------------------------------------------------
   if (denied === 403 || denied === 404) {
@@ -979,7 +997,9 @@ function OrderView({
               tracking
               head="own"
               tinted={tinted}
+              validation={validation}
             />
+            <ValidationLive announcement={validation.announcement} />
           </form>
         ) : (
           <ReadOnlyLines order={order} narrow={narrow} />

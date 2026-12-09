@@ -8,6 +8,7 @@ import { useShell } from "@/components/app-shell/shell-context";
 import { DirtyGuard, leaveTo } from "@/components/dirty-guard";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import {
   InvalidInputAlert,
   KeyConflictAlert,
@@ -23,6 +24,7 @@ import {
   clientLineErrors,
   draftRequestBody,
   lineProblemList,
+  lineProblemSentence,
   maxOrderLines,
   serverLineProblems,
   visibleLineErrors,
@@ -44,7 +46,8 @@ import { PendingDraftAlert } from "./pending-draft-alert";
 //   400          each message goes to its line by the index in the request (the lines keep the order entered) and a summary links to them.
 //   other results as ERP-S04: CSRF, 409 key conflict, 503, not sent, a 4xx the table does not know, no answer (the form is locked).
 // The saving try also checks on the screen, before anything is sent: no line, an empty quantity, 0, a decimal, over 1,000,000. One
-// problem goes to its field; two or more also get the summary. The focus goes to the first problem.
+// problem goes to its field; two or more also get the summary. No focus moves (it stays on [초안 저장]); an assertive line reads the
+// problems once and the blocked fields shake (Decisions 145, 146).
 const label = "초안 저장";
 
 function pendingLineCount(userId: string, orgId: string): number | null {
@@ -86,6 +89,7 @@ export function DraftForm() {
   // ---- the write ---------------------------------------------------------------------------------------------------
   const write = useWrite({ action: "draft-create" });
   const alertRef = useRef<HTMLDivElement>(null);
+  const validation = useValidationFeedback();
   const [href, setHref] = useState<string | null>(null);
 
   const state = write.state;
@@ -133,6 +137,14 @@ export function DraftForm() {
       alertRef.current?.focus();
     }
   }, [outcome]);
+
+  // What the checks say now, once a save was tried (and the server has no 400 of its own to show). The line follows the NUMBER of
+  // problems while the person fixes the lines: it reads what is left when the number changes (the summary appears, grows or
+  // shrinks), nothing for the press itself or for a new wording of the same number, and goes empty, silently, at zero.
+  const localActive = submitted && !(server && kind === "invalid-input");
+  const localSentence = localActive ? lineProblemSentence(lines, errors) : "";
+  const localCount = localActive ? lineProblemList(lines, errors).length : 0;
+  useEffect(() => validation.sync(localSentence, localCount), [validation.sync, localSentence, localCount]);
 
   function goTo(target: string | null) {
     if (target === null) return;
@@ -191,9 +203,13 @@ export function DraftForm() {
     setServer(null);
     const found = clientLineErrors(lines);
     if (found.list || Object.keys(found.rows).length > 0) {
-      focusFirst(found);
+      // The screen's own check stops the send: no focus moves (it stays on the pressed button), the assertive line reads the
+      // messages once and the blocked fields shake (DESIGN Decisions 145, 146).
+      validation.fail(lineProblemSentence(lines, found), [], lineProblemList(lines, found).length);
+      editor.current?.shake(found);
       return;
     }
+    validation.clear();
     const body = draftRequestBody(lines);
     if (!body) return;
     handle(await write.submit(body));
@@ -336,10 +352,12 @@ export function DraftForm() {
             locked={locked}
             onEdit={editedLine}
             onLeave={(key) => setTouched((previous) => new Set(previous).add(key))}
+            validation={validation}
           />
           <p role="status" aria-live="polite" className="sr-only">
             {sendingFirst || href !== null ? "초안을 저장하는 중입니다" : ""}
           </p>
+          <ValidationLive announcement={validation.announcement} />
         </form>
       </div>
     </div>

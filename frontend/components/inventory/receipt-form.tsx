@@ -12,6 +12,7 @@ import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { SkuCombobox, type SkuOption } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
+import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import {
   InvalidInputAlert,
   KeyConflictAlert,
@@ -107,7 +108,8 @@ export function ReceiptForm() {
   const search = useSkuSearch({ text, enabled: listOpen });
 
   const quantity = parseQuantity(qtyText);
-  const skuClientError = submitted && !picked ? "SKU를 목록에서 선택하세요." : null;
+  const skuMessage = "SKU를 목록에서 선택하세요.";
+  const skuClientError = submitted && !picked ? skuMessage : null;
   const qtyClientError = (submitted || (qtyBlurred && qtyText !== "")) && !quantity.ok ? quantity.message : null;
   const skuError = serverErrors?.sku ?? skuClientError;
   const qtyError = serverErrors?.quantity ?? qtyClientError;
@@ -117,6 +119,16 @@ export function ReceiptForm() {
   const alertRef = useRef<HTMLDivElement>(null);
   const [href, setHref] = useState<string | null>(null);
   const [focusField, setFocusField] = useState<{ id: string; token: number } | null>(null);
+  // A check of the browser side that stops the send: the focus stays on the pressed button, an assertive line reads the
+  // messages once and the blocked fields shake (DESIGN Decisions 145, 146).
+  const validation = useValidationFeedback();
+  // What the checks of this screen say now, once a send was tried. The line follows the NUMBER of problems while the person fixes the
+  // input: it reads what is left when that number changes (nothing for the press itself, nor for a new wording of the same
+  // count) and goes empty, silently, when nothing is left.
+  const clientProblems = submitted && !serverErrors ? [skuClientError && `SKU: ${skuClientError}`, qtyClientError && `수량: ${qtyClientError}`].filter(Boolean) : [];
+  const clientSentence = clientProblems.join(" ");
+  const clientCount = clientProblems.length;
+  useEffect(() => validation.sync(clientSentence, clientCount), [validation.sync, clientSentence, clientCount]);
 
   const state = write.state;
   const outcome = state.outcome;
@@ -159,7 +171,8 @@ export function ReceiptForm() {
     if (href) leaveTo(href);
   }, [href]);
 
-  // The focus goes to the alert a result puts up (DESIGN: 포커스는 알림). A 400 sends it to the first field instead.
+  // The focus goes to the alert a result puts up (DESIGN: 포커스는 알림). A 400 sends it to the first field instead; the checks of
+  // this screen before a send move no focus at all.
   useEffect(() => {
     if (!outcome) return;
     if (["storage-busy", "not-sent", "rejected", "business-conflict", "key-conflict", "unconfirmed"].includes(outcome.classification.kind)) {
@@ -219,14 +232,15 @@ export function ReceiptForm() {
     if (locked) return;
     setSubmitted(true);
     setServerErrors(null);
-    if (!picked) {
-      focusFirst(ids.sku);
+    if (!picked || !quantity.ok) {
+      // Only an empty required field shakes (Decisions 146). A quantity of 0 or a SKU typed but not picked has its border, its
+      // sentence and the announcement, and stays still.
+      const empty = [text.trim() === "" && ids.sku, qtyText.trim() === "" && ids.qty].filter((id): id is string => Boolean(id));
+      const messages = [!picked && `SKU: ${skuMessage}`, !quantity.ok && `수량: ${quantity.message}`].filter(Boolean);
+      validation.fail(messages.join(" "), empty, messages.length);
       return;
     }
-    if (!quantity.ok) {
-      focusFirst(ids.qty);
-      return;
-    }
+    validation.clear();
     handle(await write.submit({ product_id: picked.product.id, quantity: quantity.value }));
   }
 
@@ -377,7 +391,7 @@ export function ReceiptForm() {
             <label htmlFor={ids.qty} className="text-label text-muted">
               수량 <span className="ml-1 font-normal text-subtle">필수 · 개</span>
             </label>
-            <div className="relative flex max-w-50 items-center">
+            <div data-shake className="relative flex max-w-50 items-center">
               <Input
                 id={ids.qty}
                 type="text"
@@ -419,6 +433,7 @@ export function ReceiptForm() {
           <p role="status" aria-live="polite" className="sr-only">
             {sendingFirst || href !== null ? "입고를 저장하는 중입니다" : ""}
           </p>
+          <ValidationLive announcement={validation.announcement} />
         </form>
       </div>
     </>
