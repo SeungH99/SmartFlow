@@ -19,22 +19,50 @@ permissions:
 env:
   DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-# 배포는 한 번에 하나만 한다. 진행 중인 배포를 취소하지 않는다.
-concurrency:
-  group: deploy
-  cancel-in-progress: false
+# 동시 실행 제한은 워크플로가 아니라 deploy job에 둔다. 워크플로에 두면 배포하지 않을 실행(실패한 CI 등)도
+# 그룹에 들어가 기다리던 배포를 취소한다. 건너뛴 job은 그룹에 들어가지 않는다.
 
 jobs:
-  build:
-    name: 이미지 빌드와 push
+  gate:
+    name: 배포 대상 확인
     # main이 아닌 브랜치에서 실행하면 이미지를 올리지 않는다. 배포 역할도 main에서만 맡을 수 있다.
-    # 자동 배포는 main push로 돈 CI가 성공했을 때만 한다. PR, 수동 CI, 실패한 CI는 배포하지 않는다.
+    # 자동 배포는 이 저장소의 main push로 돈 CI가 성공했을 때만 한다. PR, 수동 CI, 실패한 CI는 배포하지 않는다.
     if: >-
       github.ref == 'refs/heads/main' && (
         github.event_name == 'workflow_dispatch' || (
           github.event.workflow_run.conclusion == 'success' &&
           github.event.workflow_run.event == 'push' &&
-          github.event.workflow_run.head_branch == 'main'))
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.tip.outputs.deploy }}
+    steps:
+      # 오래된 CI 실행을 다시 돌려 성공하면 그 커밋이 운영을 되돌린다. 자동 배포는 검사한 커밋이
+      # 지금 main의 끝일 때만 한다. 그 뒤의 커밋은 자기 CI가 끝나면 배포된다.
+      - id: tip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" = "$DEPLOY_SHA" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "검사한 커밋 $DEPLOY_SHA 가 main의 끝($tip)이 아니다. 배포하지 않는다."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: 이미지 빌드와 push
+    needs: gate
+    if: needs.gate.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -74,6 +102,10 @@ jobs:
   deploy:
     name: EC2 배포
     needs: build
+    # 배포는 한 번에 하나만 한다. 진행 중인 배포를 취소하지 않는다. 기다리는 배포가 둘이면 나중에 들어온 쪽만 남는다.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

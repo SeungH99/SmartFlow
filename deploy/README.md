@@ -75,9 +75,10 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 
 Deploy 워크플로는 `main`에서만 AWS 역할을 맡을 수 있습니다.
 
-- **자동 배포:** `main`에 push된 커밋의 CI가 성공하면 Deploy가 그 커밋을 배포합니다(`workflow_run`). CI가 검사한 커밋(`head_sha`)을 배포하므로, 그 사이 `main`이 더 나아가도 검사하지 않은 커밋은 올라가지 않습니다. PR의 CI, 수동으로 돌린 CI, 실패한 CI는 배포하지 않습니다.
+- **자동 배포:** `main`에 push된 커밋의 CI가 성공하면 Deploy가 그 커밋을 배포합니다(`workflow_run`). CI가 검사한 커밋(`head_sha`)을 배포하므로 검사하지 않은 커밋은 올라가지 않습니다. 검사한 커밋이 그 시점 `main`의 끝이 아니면 배포하지 않습니다(오래된 CI를 다시 돌려 운영이 되돌아가는 것을 막음. 뒤의 커밋은 자기 CI가 끝나면 배포됩니다). PR의 CI, 수동으로 돌린 CI, 실패한 CI는 배포하지 않습니다.
 - **수동 배포:** Actions에서 Deploy를 `main`으로 실행하면 그 시점 `main`의 최신 커밋을 배포합니다. CI 결과를 기다리지 않으므로, main CI가 초록인 것을 본 뒤에 씁니다.
-- 배포는 한 번에 하나만 돕니다(concurrency `deploy`). 진행 중인 배포는 취소하지 않고, 기다리는 배포가 둘이면 GitHub가 오래된 쪽을 취소하고 최신 것만 남깁니다.
+- 배포 job은 한 번에 하나만 돕니다(job의 concurrency `deploy`). 진행 중인 배포는 취소하지 않습니다. 기다리는 배포가 둘이면 GitHub는 나중에 그룹에 들어온 쪽만 남깁니다. 배포하지 않는 실행은 job이 건너뛰어 그룹에 들어가지 않습니다.
+- CI의 concurrency 그룹에는 이벤트 이름이 들어 있어, `main`에서 CI를 수동으로 돌려도 push CI가 취소되지 않습니다.
 
 워크플로가 SSM으로 아래 명령을 실행합니다.
 
