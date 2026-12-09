@@ -353,15 +353,20 @@ describe("the quantity", () => {
     expect([sku.count(), qty.count()]).toEqual([1, 1]);
   });
 
-  test("after a failed press the line follows the fixing: what is left is read when it changes, and nothing is left when all is fixed", async () => {
+  test("after a failed press the line follows the number of problems: a new wording of the same count is not read, a changed count is, zero clears", async () => {
     const user = userEvent.setup();
     render(formTree());
     const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
     await submit(user);
     expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    const first = region().firstElementChild;
+    // Empty -> "0": still two problems, so the line neither changes nor is read again.
     await user.type(qtyBox(), "0");
-    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 1개 이상으로 입력하세요.");
+    expect(qtyBox().getAttribute("aria-describedby")).not.toBeNull();
+    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().firstElementChild).toBe(first);
     await user.clear(qtyBox());
+    expect(region().firstElementChild).toBe(first);
     await user.type(qtyBox(), "5");
     expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요.");
     await pickProduct(user);

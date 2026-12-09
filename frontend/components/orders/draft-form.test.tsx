@@ -291,6 +291,22 @@ describe("the checks before anything is sent", () => {
     expect(region().textContent).toBe("");
   });
 
+  test("a new wording of the same number of problems is not read: empty -> 0 keeps the line and its node", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
+    await addLine(user, 1);
+    await addLine(user, 2);
+    await submit(user);
+    const text = "1행 수량: 수량을 입력하세요. 2행 수량: 수량을 입력하세요.";
+    expect(region().textContent).toBe(text);
+    const node = region().firstElementChild;
+    await user.type(qtyOf(1, 1), "0");
+    expect(screen.getByText("1개 이상으로 입력하세요.")).toBeTruthy();
+    expect(region().textContent).toBe(text);
+    expect(region().firstElementChild).toBe(node);
+  });
+
   test("a successful [품목 추가] and a valid press leave nothing in the assertive line", async () => {
     const user = userEvent.setup();
     render(formTree());

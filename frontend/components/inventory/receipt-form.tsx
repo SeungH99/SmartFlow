@@ -122,11 +122,13 @@ export function ReceiptForm() {
   // A check of the browser side that stops the send: the focus stays on the pressed button, an assertive line reads the
   // messages once and the blocked fields shake (DESIGN Decisions 145, 146).
   const validation = useValidationFeedback();
-  // What the checks of this screen say now, once a send was tried. The line follows it while the person fixes the input: it reads
-  // what is left when that changes (nothing at all for what the press just read) and goes empty when nothing is left.
-  const clientSentence =
-    submitted && !serverErrors ? [skuClientError && `SKU: ${skuClientError}`, qtyClientError && `수량: ${qtyClientError}`].filter(Boolean).join(" ") : "";
-  useEffect(() => validation.sync(clientSentence), [validation.sync, clientSentence]);
+  // What the checks of this screen say now, once a send was tried. The line follows the NUMBER of problems while the person fixes the
+  // input: it reads what is left when that number changes (nothing for the press itself, nor for a new wording of the same
+  // count) and goes empty, silently, when nothing is left.
+  const clientProblems = submitted && !serverErrors ? [skuClientError && `SKU: ${skuClientError}`, qtyClientError && `수량: ${qtyClientError}`].filter(Boolean) : [];
+  const clientSentence = clientProblems.join(" ");
+  const clientCount = clientProblems.length;
+  useEffect(() => validation.sync(clientSentence, clientCount), [validation.sync, clientSentence, clientCount]);
 
   const state = write.state;
   const outcome = state.outcome;
@@ -235,7 +237,7 @@ export function ReceiptForm() {
       // sentence and the announcement, and stays still.
       const empty = [text.trim() === "" && ids.sku, qtyText.trim() === "" && ids.qty].filter((id): id is string => Boolean(id));
       const messages = [!picked && `SKU: ${skuMessage}`, !quantity.ok && `수량: ${quantity.message}`].filter(Boolean);
-      validation.fail(messages.join(" "), empty);
+      validation.fail(messages.join(" "), empty, messages.length);
       return;
     }
     validation.clear();

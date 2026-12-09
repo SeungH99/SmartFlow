@@ -60,7 +60,7 @@ export function shakeFields(ids: readonly string[]) {
   }
 }
 
-export type Announcement = { message: string; token: number };
+export type Announcement = { message: string; token: number; count: number };
 export type ValidationFeedback = ReturnType<typeof useValidationFeedback>;
 
 // 실패 알림 영역. 항상 그려 둔다(처음부터 있는 영역이어야 보조 기술이 바뀐 내용을 읽는다).
@@ -72,23 +72,25 @@ export function ValidationLive({ announcement }: { announcement: Announcement })
   );
 }
 
-// fail(message, ids): 제출이 막혔다. 알림 문구를 새 노드로 바꾸고(같은 문구여도 다시 읽는다) 칸을 흔든다. 흔들 칸은 호출하는 쪽이
-//   고른다(Decisions 146: 비어 있는 필수 칸만). 값이 있는데 틀린 칸은 테두리와 문구와 알림만 있고 흔들지 않는다.
-// sync(message): 제출한 뒤 입력을 고치다가 남은 문제가 바뀌었다. 문구가 달라졌을 때만 한 번 읽고 흔들지 않는다.
-//   fail이 방금 읽은 문구와 같으면 아무것도 하지 않아 눌렀을 때 두 번 읽지 않는다. 빈 문구는 clear와 같다.
-// clear(): 남은 문제가 없을 때(고쳤다, 제출이 통과했다, 수정을 취소했다) 문구를 비운다.
+// fail(message, ids, count): 제출이 막혔다. 알림 문구를 새 노드로 바꾸고(같은 문구여도 다시 읽는다) 칸을 흔든다. count는 문제의 수다.
+//   흔들 칸은 호출하는 쪽이 고른다(Decisions 146: 비어 있는 필수 칸만). 값이 있는데 틀린 칸은 테두리와 문구와 알림만 있고 흔들지 않는다.
+// sync(message, count): 제출한 뒤 입력을 고치는 동안 남은 문제를 따라간다. 키를 칠 때마다 읽으면 시끄러우므로 문제의 "수"가 바뀔 때만
+//   (요약이 나타나거나 늘거나 줄 때) 한 번 읽고 흔들지 않는다. 수가 같으면 문구가 바뀌어도(비어 있음에서 "0"으로) 읽지도 바꾸지도
+//   않는다. fail이 방금 읽은 수와 같으면 누른 직후에 다시 읽지 않는다. 0이면 소리 없이 비운다.
+// clear(): 남은 문제가 없을 때(제출이 통과했다, 수정을 취소했다, 품목을 더했다) 소리 없이 비운다.
 export function useValidationFeedback() {
-  const [announcement, setAnnouncement] = useState<Announcement>({ message: "", token: 0 });
-  const fail = useCallback((message: string, ids: readonly string[]) => {
-    setAnnouncement((previous) => ({ message, token: previous.token + 1 }));
+  const [announcement, setAnnouncement] = useState<Announcement>({ message: "", token: 0, count: 0 });
+  const fail = useCallback((message: string, ids: readonly string[], count = 1) => {
+    setAnnouncement((previous) => ({ message, token: previous.token + 1, count }));
     shakeFields(ids);
   }, []);
-  const sync = useCallback((message: string) => {
+  const sync = useCallback((message: string, count: number) => {
     setAnnouncement((previous) => {
-      if (previous.message === message) return previous;
-      return { message, token: message === "" ? previous.token : previous.token + 1 };
+      if (count === 0 || message === "") return previous.message === "" && previous.count === 0 ? previous : { message: "", token: previous.token, count: 0 };
+      if (previous.count === count) return previous;
+      return { message, token: previous.token + 1, count };
     });
   }, []);
-  const clear = useCallback(() => sync(""), [sync]);
+  const clear = useCallback(() => sync("", 0), [sync]);
   return { announcement, fail, sync, clear };
 }

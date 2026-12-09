@@ -138,11 +138,13 @@ export function DraftForm() {
     }
   }, [outcome]);
 
-  // What the checks say now, once a save was tried (and the server has no 400 of its own to show). The line follows it while the
-  // person fixes the lines: it reads what is left when that changes, nothing for what the press just read, and goes empty when
-  // nothing is left (also when the local summary appears or its count changes by an edit after the press).
-  const localSentence = submitted && !(server && kind === "invalid-input") ? lineProblemSentence(lines, errors) : "";
-  useEffect(() => validation.sync(localSentence), [validation.sync, localSentence]);
+  // What the checks say now, once a save was tried (and the server has no 400 of its own to show). The line follows the NUMBER of
+  // problems while the person fixes the lines: it reads what is left when the number changes (the summary appears, grows or
+  // shrinks), nothing for the press itself or for a new wording of the same number, and goes empty, silently, at zero.
+  const localActive = submitted && !(server && kind === "invalid-input");
+  const localSentence = localActive ? lineProblemSentence(lines, errors) : "";
+  const localCount = localActive ? lineProblemList(lines, errors).length : 0;
+  useEffect(() => validation.sync(localSentence, localCount), [validation.sync, localSentence, localCount]);
 
   function goTo(target: string | null) {
     if (target === null) return;
@@ -203,7 +205,7 @@ export function DraftForm() {
     if (found.list || Object.keys(found.rows).length > 0) {
       // The screen's own check stops the send: no focus moves (it stays on the pressed button), the assertive line reads the
       // messages once and the blocked fields shake (DESIGN Decisions 145, 146).
-      validation.fail(lineProblemSentence(lines, found), []);
+      validation.fail(lineProblemSentence(lines, found), [], lineProblemList(lines, found).length);
       editor.current?.shake(found);
       return;
     }

@@ -88,16 +88,30 @@ describe("the class goes when the shake is over", () => {
 });
 
 describe("ValidationLive and useValidationFeedback", () => {
-  test("sync reads a changed message once, nothing for the words fail just read, and empties on an empty message", () => {
+  test("sync follows the NUMBER of problems: same count with new wording is silent, a count change reads once, zero clears silently", () => {
     const { result } = renderHook(() => useValidationFeedback());
-    act(() => result.current.fail("수량: 수량을 입력하세요.", []));
+    act(() => result.current.fail("1행 수량: 수량을 입력하세요. 2행 수량: 수량을 입력하세요.", [], 2));
     const afterFail = result.current.announcement;
-    act(() => result.current.sync("수량: 수량을 입력하세요."));
+    // What the press just read: nothing more.
+    act(() => result.current.sync("1행 수량: 수량을 입력하세요. 2행 수량: 수량을 입력하세요.", 2));
     expect(result.current.announcement).toBe(afterFail);
-    act(() => result.current.sync("수량: 1개 이상으로 입력하세요."));
-    expect(result.current.announcement).toEqual({ message: "수량: 1개 이상으로 입력하세요.", token: afterFail.token + 1 });
-    act(() => result.current.sync(""));
-    expect(result.current.announcement.message).toBe("");
+    // The same two problems in new words (empty -> "0"): no new reading, the node stays as it is.
+    act(() => result.current.sync("1행 수량: 1개 이상으로 입력하세요. 2행 수량: 수량을 입력하세요.", 2));
+    expect(result.current.announcement).toBe(afterFail);
+    // One problem fewer: one new reading.
+    act(() => result.current.sync("2행 수량: 수량을 입력하세요.", 1));
+    expect(result.current.announcement).toEqual({ message: "2행 수량: 수량을 입력하세요.", token: afterFail.token + 1, count: 1 });
+    // One more again: one new reading.
+    const afterOne = result.current.announcement;
+    act(() => result.current.sync("a b c", 3));
+    expect(result.current.announcement).toEqual({ message: "a b c", token: afterOne.token + 1, count: 3 });
+    // Zero: cleared, the token stays (no new node, so nothing is read).
+    const afterThree = result.current.announcement;
+    act(() => result.current.sync("", 0));
+    expect(result.current.announcement).toEqual({ message: "", token: afterThree.token, count: 0 });
+    const cleared = result.current.announcement;
+    act(() => result.current.clear());
+    expect(result.current.announcement).toBe(cleared);
   });
 
   test("an assertive, atomic line (not a status) that is always on the page and holds the message of the last failure", () => {
