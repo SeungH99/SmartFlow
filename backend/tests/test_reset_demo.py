@@ -1,0 +1,346 @@
+"""이슈 #46 reset_demo 검증: 데모 조직 둘을 고정 시나리오로 되돌리되 다른 조직은 건드리지 않는다.
+
+시나리오는 입고, 주문 작성, 확정, 출고를 도메인 서비스로 만들므로 장부(잔고와 원장)가 맞는지를
+기존 assert_books_balance로 확인한다. 세션은 Django의 DB 세션 저장소를 쓴다.
+"""
+
+import datetime
+import io
+import uuid
+from collections import Counter
+
+import pytest
+from django.contrib.sessions.models import Session
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import Client
+from django.utils import timezone
+
+from catalog.models import Product
+from idempotency.models import IdempotencyRecord
+from inventory import services as inventory_services
+from inventory.models import MovementType, Receipt, StockBalance, StockMovement
+from order_helpers import make_order
+from organizations.management.commands import reset_demo
+from organizations.models import Membership, Organization, Role, User
+from sales.models import OrderLine, SalesOrder
+
+from test_auth import ORG_A_ID, ORG_B_ID, fast_password_hashing  # noqa: F401
+from test_order_confirm import assert_books_balance
+
+pytestmark = pytest.mark.django_db
+
+PASSWORD = "LocalFixtureOnly-731!"
+
+# (on_hand, reserved). 고정 시나리오의 기대 잔고다. 판매 가능 수량은 on_hand - reserved다.
+BALANCES = {
+    ORG_A_ID: {
+        "TWL-4080-GY": (130, 30),
+        "MUG-350-CR": (70, 25),
+        "PLW-5070-BG": (35, 0),
+        "BSK-RTN-M": (10, 8),
+        "PLT-26-WH": (48, 0),
+        "RUG-120-NV": (0, 0),
+    },
+    ORG_B_ID: {
+        "TWL-4080-GY": (50, 20),
+        "CUP-200-WH": (25, 0),
+        "MAT-6090-GR": (0, 0),
+    },
+}
+STATUS_COUNTS = {
+    ORG_A_ID: {"SHIPPED": 2, "CONFIRMED": 2, "DRAFT": 2},
+    ORG_B_ID: {"SHIPPED": 1, "CONFIRMED": 1, "DRAFT": 1},
+}
+RECEIPT_COUNTS = {ORG_A_ID: 5, ORG_B_ID: 2}
+MOVEMENT_COUNTS = {ORG_A_ID: 16, ORG_B_ID: 7}
+
+
+@pytest.fixture(autouse=True)
+def demo_password(monkeypatch):
+    monkeypatch.setenv("DEMO_PASSWORD", PASSWORD)
+
+
+def reset(*args):
+    out = io.StringIO()
+    call_command("reset_demo", *(args or ("--yes",)), stdout=out)
+    return out.getvalue()
+
+
+def balances_of(org_id):
+    return {
+        balance.product.sku: (balance.on_hand, balance.reserved)
+        for balance in StockBalance.objects.filter(org_id=org_id).select_related("product")
+    }
+
+
+def fingerprint():
+    """시각과 UUID를 뺀, 실행마다 같아야 하는 상태: 번호, 상태, 품목, 잔고, 행 수."""
+    orders = [
+        (
+            order.org_id,
+            order.order_no,
+            order.status,
+            order.version,
+            tuple(
+                (line.position, line.product.sku, line.quantity)
+                for line in order.lines.select_related("product").order_by("position")
+            ),
+        )
+        for order in SalesOrder.objects.order_by("org_id", "order_no")
+    ]
+    receipts = [
+        (r.org_id, r.receipt_no, r.product.sku, r.quantity)
+        for r in Receipt.objects.select_related("product").order_by("org_id", "receipt_no")
+    ]
+    return {
+        "orders": orders,
+        "receipts": receipts,
+        "balances": {org_id: balances_of(org_id) for org_id in BALANCES},
+        "movement_types": sorted(
+            Counter(StockMovement.objects.values_list("org_id", "type")).items(), key=lambda item: str(item)
+        ),
+        "idempotency": IdempotencyRecord.objects.count(),
+    }
+
+
+def make_outsider():
+    """데모가 아닌 조직과 사용자. 데모와 같은 SKU의 상품, 주문, 입고, 원장, 멱등 키, 세션을 갖는다."""
+    org = Organization.objects.create(name="가상 외부 조직")
+    user = User.objects.create_user("outsider", password="OutsiderOnly-100!")
+    membership = Membership.objects.create(org=org, user=user, role=Role.ADMIN)
+    products = [Product.objects.create(org=org, sku=sku, name=sku) for sku in ("TWL-4080-GY", "OUT-1")]
+    for product in products:
+        StockBalance.objects.create(org=org, product=product)
+    inventory_services.receive(org.id, membership, products[0].id, 40)
+    make_order(org.id, [("TWL-4080-GY", 3)], status="CONFIRMED", user=user)
+    make_order(org.id, [("OUT-1", 2)], status="DRAFT", user=user)
+    IdempotencyRecord.objects.create(
+        org=org, user=user, operation="orders.create", target_key="collection", key=uuid.uuid4(), request_hash="x" * 64
+    )
+    client = Client()
+    client.force_login(user)
+    return org, user
+
+
+def outsider_snapshot(org):
+    def rows(queryset):
+        return list(queryset.order_by("pk").values())
+
+    return {
+        "org": rows(Organization.objects.filter(pk=org.pk)),
+        "users": rows(User.objects.filter(username="outsider")),
+        "memberships": rows(Membership.objects.filter(org=org)),
+        "products": rows(Product.objects.filter(org=org)),
+        "balances": rows(StockBalance.objects.filter(org=org)),
+        "receipts": rows(Receipt.objects.filter(org=org)),
+        "movements": rows(StockMovement.objects.filter(org=org)),
+        "orders": rows(SalesOrder.objects.filter(org=org)),
+        "lines": rows(OrderLine.objects.filter(org=org)),
+        "keys": rows(IdempotencyRecord.objects.filter(org=org)),
+        "sessions": sorted(Session.objects.values_list("session_key", flat=True)),
+    }
+
+
+def test_builds_the_fixed_scenario_with_balanced_books(evidence):
+    output = reset()
+
+    for org_id in BALANCES:
+        assert balances_of(org_id) == BALANCES[org_id]
+        statuses = Counter(SalesOrder.objects.filter(org_id=org_id).values_list("status", flat=True))
+        assert dict(statuses) == STATUS_COUNTS[org_id]
+        assert Receipt.objects.filter(org_id=org_id).count() == RECEIPT_COUNTS[org_id]
+        assert StockMovement.objects.filter(org_id=org_id).count() == MOVEMENT_COUNTS[org_id]
+        # 재고 없는 상품이 있고, 전량 예약돼 판매할 수 없는 상품은 없다(판매 가능 수량이 음수인 행도 없다).
+        assert any(on_hand == 0 for on_hand, _ in BALANCES[org_id].values())
+        assert all(on_hand >= reserved >= 0 for on_hand, reserved in balances_of(org_id).values())
+    assert_books_balance()
+    # 출고한 주문의 품목마다 SHIP 한 행, 출고하지 않은 주문에는 SHIP이 없다.
+    for line in OrderLine.objects.select_related("order"):
+        ships = StockMovement.objects.filter(order_line=line, type=MovementType.SHIP).count()
+        assert ships == (1 if line.order.status == "SHIPPED" else 0)
+    shipped = SalesOrder.objects.filter(status="SHIPPED")
+    assert all(order.shipped_by_user_id and order.shipped_at for order in shipped)
+
+    # 입고와 주문 번호는 조직마다 1부터 이어진다(서비스의 번호 규칙).
+    year = timezone.now().astimezone(datetime.timezone.utc).year
+    for org_id, count in RECEIPT_COUNTS.items():
+        numbers = sorted(Receipt.objects.filter(org_id=org_id).values_list("receipt_no", flat=True))
+        assert numbers == [f"RC-{year}-{n:06d}" for n in range(1, count + 1)]
+    orders_a = list(SalesOrder.objects.filter(org_id=ORG_A_ID).order_by("order_no"))
+    assert [order.order_no for order in orders_a] == [f"SO-{year}-{n:06d}" for n in range(1, 7)]
+    assert [order.status for order in orders_a] == ["SHIPPED", "SHIPPED", "CONFIRMED", "CONFIRMED", "DRAFT", "DRAFT"]
+
+    assert "Demo organizations reset to the fixed scenario." in output
+    assert "Org a: orders 6 (DRAFT 2, CONFIRMED 2, SHIPPED 2), receipts 5, movements 16, products 6 (1 out of stock)." in output
+    evidence(
+        "A1",
+        "reset_demo가 입고, 주문, 확정, 출고를 서비스로 쌓아도 상품별 원장 합계가 잔고와 같다",
+        "조직 a 6건(출고 2 확정 2 초안 2) 잔고 6개, 조직 b 3건(1 1 1) 잔고 3개, 원장 16행과 7행, 장부 일치",
+        f"조직 a {SalesOrder.objects.filter(org_id=ORG_A_ID).count()}건"
+        f"(출고 {STATUS_COUNTS[ORG_A_ID]['SHIPPED']} 확정 {STATUS_COUNTS[ORG_A_ID]['CONFIRMED']} "
+        f"초안 {STATUS_COUNTS[ORG_A_ID]['DRAFT']}) 잔고 {len(balances_of(ORG_A_ID))}개, "
+        f"조직 b {SalesOrder.objects.filter(org_id=ORG_B_ID).count()}건"
+        f"({STATUS_COUNTS[ORG_B_ID]['SHIPPED']} {STATUS_COUNTS[ORG_B_ID]['CONFIRMED']} "
+        f"{STATUS_COUNTS[ORG_B_ID]['DRAFT']}) 잔고 {len(balances_of(ORG_B_ID))}개, "
+        f"원장 {StockMovement.objects.filter(org_id=ORG_A_ID).count()}행과 "
+        f"{StockMovement.objects.filter(org_id=ORG_B_ID).count()}행, 장부 일치",
+    )
+
+
+def test_scenario_timestamps_are_in_the_past_and_spread_over_days():
+    started = timezone.now()
+    reset()
+
+    stamps = [order.created_at for order in SalesOrder.objects.all()]
+    stamps += [movement.occurred_at for movement in StockMovement.objects.all()]
+    stamps += [receipt.received_at for receipt in Receipt.objects.all()]
+    assert max(stamps) <= started
+    assert min(stamps) >= started - datetime.timedelta(days=8)
+    assert len({stamp.date() for stamp in stamps}) >= 5
+    for order in SalesOrder.objects.all():
+        assert order.created_at <= order.updated_at
+        if order.confirmed_at:
+            assert order.created_at < order.confirmed_at
+        if order.shipped_at:
+            assert order.confirmed_at < order.shipped_at
+    # 입고가 모두 첫 주문보다 앞선다.
+    assert max(r.received_at for r in Receipt.objects.all()) < min(o.created_at for o in SalesOrder.objects.all())
+
+
+def test_second_run_gives_the_same_counts_and_balances_and_removes_leftovers(evidence):
+    reset()
+    first = fingerprint()
+
+    # 공개 데모에서 방문자가 남길 수 있는 흔적을 만든다: 주문, 입고, 멱등 키, 상품, 바뀐 잔고와 이름.
+    make_order(ORG_A_ID, [("MUG-350-CR", 1)], status="CONFIRMED")
+    admin_b = Membership.objects.get(org_id=ORG_B_ID, user__username="admin-b")
+    inventory_services.receive(
+        admin_b.org_id, admin_b, Product.objects.get(org_id=ORG_B_ID, sku="MAT-6090-GR").id, 9
+    )
+    extra = Product.objects.create(org_id=ORG_A_ID, sku="EXTRA-1", name="방문자 상품")
+    StockBalance.objects.create(org_id=ORG_A_ID, product=extra, on_hand=5)
+    Product.objects.filter(org_id=ORG_A_ID, sku="TWL-4080-GY").update(name="바뀐 이름")
+    Organization.objects.filter(pk=ORG_B_ID).update(name="바뀐 조직")
+    IdempotencyRecord.objects.create(
+        org_id=ORG_A_ID,
+        user=User.objects.get(username="sales-a"),
+        operation="orders.create",
+        target_key="collection",
+        key=uuid.uuid4(),
+        request_hash="y" * 64,
+    )
+    assert fingerprint() != first
+
+    reset()
+
+    assert fingerprint() == first
+    assert not Product.objects.filter(sku="EXTRA-1").exists()
+    assert Product.objects.get(org_id=ORG_A_ID, sku="TWL-4080-GY").name == "극세사 수건 40×80 그레이"
+    assert Organization.objects.get(pk=ORG_B_ID).name == "한빛유통"
+    assert_books_balance()
+    evidence(
+        "A1",
+        "reset_demo를 두 번 실행하면 방문자가 남긴 주문, 입고, 멱등 키, 상품이 지워지고 같은 건수와 잔고가 된다",
+        "주문 9, 입고 7, 원장 23, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고",
+        f"주문 {SalesOrder.objects.count()}, 입고 {Receipt.objects.count()}, 원장 {StockMovement.objects.count()}, "
+        f"멱등 키 {IdempotencyRecord.objects.count()}, "
+        f"{'첫 실행과 같은 번호, 상태, 잔고' if fingerprint() == first else '첫 실행과 다름'}",
+    )
+
+
+def test_non_demo_organization_and_users_are_untouched(evidence):
+    reset()
+    org, user = make_outsider()
+    before = outsider_snapshot(org)
+    assert before["sessions"]
+
+    reset()
+
+    assert outsider_snapshot(org) == before
+    assert User.objects.get(username="outsider").check_password("OutsiderOnly-100!")
+    assert Organization.objects.count() == 3
+    assert_books_balance()
+    evidence(
+        "A5",
+        "reset_demo는 데모 조직만 바꾸고 다른 조직의 상품, 주문, 입고, 원장, 잔고, 멱등 키, 사용자, 세션은 그대로 둔다",
+        "다른 조직 행 변화 0, 비밀번호와 세션 유지",
+        "다른 조직 행 변화 0, 비밀번호와 세션 유지"
+        if outsider_snapshot(org) == before and User.objects.get(username="outsider").check_password("OutsiderOnly-100!")
+        else "다른 조직 행이 바뀜",
+    )
+
+
+def test_demo_passwords_are_reset_and_only_demo_sessions_are_deleted():
+    call_command("seed_demo", stdout=io.StringIO())
+    admin = User.objects.get(username="admin-a")
+    admin.set_password("ChangedByVisitor-1!")
+    admin.is_active = False
+    admin.save()
+    Membership.objects.filter(org_id=ORG_A_ID, user=admin).update(role=Role.WAREHOUSE, is_active=False)
+    outsider = User.objects.create_user("outsider", password="OutsiderOnly-100!")
+    demo_clients = []
+    for username in ("sales-a", "multi", "no-org"):
+        client = Client()
+        client.force_login(User.objects.get(username=username))
+        demo_clients.append(client)
+    outsider_client = Client()
+    outsider_client.force_login(outsider)
+    outsider_key = outsider_client.session.session_key
+    assert Session.objects.count() == 4
+
+    output = reset()
+
+    assert list(Session.objects.values_list("session_key", flat=True)) == [outsider_key]
+    assert "Demo sessions deleted: 3." in output
+    for client in demo_clients:
+        assert "_auth_user_id" not in client.session
+    for username in ("admin-a", "sales-a", "warehouse-a", "admin-b", "multi", "no-org"):
+        assert Client().login(username=username, password=PASSWORD), username
+    membership = Membership.objects.get(org_id=ORG_A_ID, user__username="admin-a")
+    assert (membership.role, membership.is_active) == (Role.ADMIN, True)
+    assert Client().login(username="outsider", password="OutsiderOnly-100!")
+
+
+def test_refuses_without_yes_and_changes_nothing():
+    reset()
+    before = fingerprint()
+    make_order(ORG_A_ID, [("PLT-26-WH", 1)], status="DRAFT")
+    dirty = fingerprint()
+    session_client = Client()
+    session_client.force_login(User.objects.get(username="admin-a"))
+
+    with pytest.raises(CommandError, match="--yes"):
+        call_command("reset_demo", stdout=io.StringIO())
+
+    assert fingerprint() == dirty != before
+    assert Session.objects.count() == 1
+
+
+def test_requires_demo_password(monkeypatch):
+    reset()
+    dirty = make_order(ORG_A_ID, [("PLT-26-WH", 1)], status="DRAFT")
+    monkeypatch.setenv("DEMO_PASSWORD", "  ")
+
+    with pytest.raises(CommandError, match="DEMO_PASSWORD"):
+        reset()
+    monkeypatch.delenv("DEMO_PASSWORD")
+    with pytest.raises(CommandError, match="DEMO_PASSWORD"):
+        reset()
+
+    assert SalesOrder.objects.filter(pk=dirty.pk).exists()
+
+
+def test_failure_in_the_scenario_rolls_the_whole_reset_back(monkeypatch):
+    reset()
+    dirty = make_order(ORG_A_ID, [("PLT-26-WH", 1)], status="DRAFT")
+    before = fingerprint()
+    # 재고보다 많이 확정하는 주문을 시나리오 끝에 더하면 확정이 409로 거절돼 명령이 실패한다.
+    impossible = (*reset_demo.ORDERS["a"], ("CONFIRMED", (("PLT-26-WH", 999),), 1, 1, None))
+    monkeypatch.setitem(reset_demo.ORDERS, "a", impossible)
+
+    with pytest.raises(Exception, match="INSUFFICIENT_STOCK"):
+        reset()
+
+    assert fingerprint() == before
+    assert SalesOrder.objects.filter(pk=dirty.pk).exists()
