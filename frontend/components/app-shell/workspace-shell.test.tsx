@@ -194,6 +194,11 @@ describe("세 형태", () => {
       expect.arrayContaining(["max-w-(--content-max)", "has-[[data-history-open]]:max-w-none"]),
     );
   });
+
+  test("본문은 가로로 넘치는 것을 자른다: 들어오는 이력 패널이 문서 폭을 넓혀 화면이 옆으로 튀지 않는다(이슈 #54)", () => {
+    render(shell());
+    expect(classes(screen.getByRole("main"))).toContain("overflow-x-clip");
+  });
 });
 
 describe("사용자 메뉴", () => {

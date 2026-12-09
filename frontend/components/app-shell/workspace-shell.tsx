@@ -56,7 +56,9 @@ export function WorkspaceShell({ organization, canSwitch, userId, displayName, c
           <MobileNavigation open={drawerOpen} onOpenChange={(open) => { setDrawerOpen(open); if (!open) setFocusSwitch(false); }} focusSwitch={focusSwitch} />
           <SideNav />
           <Rail />
-          <main id="main" aria-labelledby="page-title" className="min-w-0 max-w-(--content-max) flex-1 p-6 has-[[data-history-open]]:max-w-none max-md:p-4">
+          {/* overflow-x-clip: the docked history panel slides in from beyond main's right edge. Clip keeps that from widening the
+              document (no sideways scroll, issue #54) and, unlike hidden, makes no scroll container, so sticky children still stick. */}
+          <main id="main" aria-labelledby="page-title" className="min-w-0 max-w-(--content-max) flex-1 overflow-x-clip p-6 has-[[data-history-open]]:max-w-none max-md:p-4">
             {children}
           </main>
         </div>

@@ -76,7 +76,9 @@ export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onCl
   const docked = mode !== "sheet";
 
   useEffect(() => {
-    if (docked && open) titleRef.current?.focus();
+    // preventScroll: the panel is still sliding in from beyond the right edge. Without it the browser scrolls the page
+    // sideways to show the title and the whole screen jumps left and back (issue #54).
+    if (docked && open) titleRef.current?.focus({ preventScroll: true });
   }, [docked, open, focusToken]);
 
   if (!docked) {

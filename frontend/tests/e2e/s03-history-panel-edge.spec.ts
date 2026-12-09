@@ -80,3 +80,38 @@ for (const width of [1280, 1440, 1680, 1920, 2560]) {
     expect(closed.right).toBe(Math.min(viewport, bandRight) - gutter);
   });
 }
+
+// 이슈 #54: 패널은 오른쪽 밖에서 미끄러져 들어온다. 그동안 문서가 넓어지거나 제목 포커스가 가로 스크롤을 부르면
+// 화면 전체가 왼쪽으로 패널 폭만큼 밀렸다가 돌아온다. 모션을 켜고 들어오는 동안 매 프레임 scrollX와 문서 폭을 본다.
+test.describe("모션이 켜진 브라우저", () => {
+  test.use({ reducedMotion: "no-preference" });
+  for (const width of [1440, 1920]) {
+    test(`S03 ${width}px: 이력 패널이 들어오는 동안 화면은 옆으로 움직이지 않는다`, async ({ pageAs }) => {
+      const page = await pageAs("admin");
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${orgBase}/inventory`);
+      const button = page.getByRole("button", { name: /변경 이력$/ }).first();
+      await expect(button).toBeVisible();
+      await page.evaluate(() => {
+        const w = window as unknown as { __frames: { scrollX: number; overflow: number }[] };
+        w.__frames = [];
+        const t0 = performance.now();
+        const tick = () => {
+          const root = document.documentElement;
+          w.__frames.push({ scrollX: window.scrollX, overflow: root.scrollWidth - root.clientWidth });
+          if (performance.now() - t0 < 800) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+      await button.click();
+      const panel = page.getByRole("complementary", { name: "재고 변경 이력" });
+      await expect(panel).toBeVisible();
+      await expect(page.getByRole("heading", { name: "재고 변경 이력" })).toBeFocused();
+      await page.waitForTimeout(900);
+      const frames = await page.evaluate(() => (window as unknown as { __frames: { scrollX: number; overflow: number }[] }).__frames);
+      expect(frames.length).toBeGreaterThan(10);
+      expect(Math.max(...frames.map((frame) => frame.scrollX))).toBe(0);
+      expect(Math.max(...frames.map((frame) => frame.overflow))).toBe(0);
+    });
+  }
+});
