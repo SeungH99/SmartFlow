@@ -59,10 +59,15 @@ Parameters:
   # 그러면 다른 것을 고치려는 업데이트도 인스턴스를 교체해 루트 볼륨의 DB가 새 디스크로 바뀌었다.
   # 스택을 만들 때 한 번 조회해 넘기고, 업데이트 때는 같은 값을 그대로 쓴다(--parameter-overrides에서 빼면 이전 값을 쓴다).
   #   aws ssm get-parameter --region ap-southeast-2 --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value --output text
-  # OS 보안 업데이트는 인스턴스 안의 dnf로 한다. AMI를 바꾸는 일은 데이터를 옮긴 뒤 계획해서 한다.
+  # OS 보안 업데이트는 인스턴스 안의 dnf로 한다. AL2023은 릴리스 버전이 고정돼 그냥 `dnf upgrade`는 AMI가 나온 릴리스 안에서만
+  # 갱신한다. 새 릴리스의 보안 수정을 받으려면 `dnf check-release-update`로 확인하고 `dnf upgrade --releasever=latest`를 쓴다.
+  # AMI를 바꾸는 일은 데이터를 옮긴 뒤 계획해서 한다.
+  # 이 템플릿의 루트 디바이스 이름(/dev/xvda), x86_64 Compose 바이너리, dnf를 쓰는 UserData는 모두 AL2023 x86_64를 전제한다.
+  # 다른 AMI(arm64, Ubuntu 등)를 넣으면 생성이 실패하거나 30GB 볼륨이 루트가 아닌 보조 볼륨으로 붙는다.
+  # AWS::EC2::Image::Id 유형은 AllowedPattern을 받지 않으므로 값은 위 명령으로만 얻는다.
   ImageId:
     Type: AWS::EC2::Image::Id
-    Description: Amazon Linux 2023 x86_64 AMI ID다. 위 주석의 명령으로 조회한 값을 넣는다.
+    Description: Amazon Linux 2023 x86_64 AMI ID다. 위 주석의 SSM 조회 명령으로 얻은 값만 넣는다(다른 OS나 arm64 금지).
 
 Mappings:
   # Docker Compose CLI 플러그인의 버전과 체크섬이다. 버전을 바꿀 때는 두 값을 함께 바꾼다.
