@@ -458,6 +458,26 @@ describe("history panel", () => {
     expect(await within(panel()).findAllByText(/김창고/)).toHaveLength(2);
   });
 
+  test("issue #54: opening moves the focus without scrolling (the panel is still sliding in); switching rows scrolls normally", async () => {
+    routes.movements = () => ok(movementPage(["m1"], 1));
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      screenFor();
+      await userEvent.click(historyButton("TWL-4001"));
+      const title = within(panel()).getByRole("heading", { name: "재고 변경 이력" });
+      await waitFor(() => expect(document.activeElement).toBe(title));
+      const opened = focus.mock.contexts.findIndex((element) => element === title);
+      expect(focus.mock.calls[opened]).toEqual([{ preventScroll: true }]);
+      focus.mockClear();
+      await userEvent.click(historyButton("TWL-4002"));
+      await waitFor(() => expect(focus.mock.contexts).toContain(title));
+      const switched = focus.mock.contexts.findIndex((element) => element === title);
+      expect(focus.mock.calls[switched]).toEqual([undefined]);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
   test("closing hands the focus back to the row's history button and clears the selection", async () => {
     screenFor();
     await userEvent.click(historyButton("TWL-4001"));

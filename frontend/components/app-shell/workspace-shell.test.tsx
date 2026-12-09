@@ -194,6 +194,12 @@ describe("세 형태", () => {
       expect.arrayContaining(["max-w-(--content-max)", "has-[[data-history-open]]:max-w-none"]),
     );
   });
+
+  test("도킹 이력 패널이 있는 동안만 본문의 가로 넘침을 자른다: 들어오는 패널이 문서 폭을 넓혀 화면이 옆으로 튀지 않는다(이슈 #54)", () => {
+    render(shell());
+    expect(classes(screen.getByRole("main"))).toContain("has-[[data-history-open]]:overflow-x-clip");
+    expect(classes(screen.getByRole("main"))).not.toContain("overflow-x-clip");
+  });
 });
 
 describe("사용자 메뉴", () => {
