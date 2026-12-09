@@ -579,7 +579,9 @@ describe("history panel", () => {
 
 // ---- unconfirmed receipt ------------------------------------------------------------------------------------------
 describe("unconfirmed receipt", () => {
-  const sentAt = Date.UTC(2026, 11, 8, 4, 59, 30);
+  // 보관한 요청은 보낸 뒤 24시간에 지워진다. 고정 날짜로 두면 그 날짜에서 하루가 지난 뒤 시험이 깨지므로(이슈 #48)
+  // 보낸 시각은 지금보다 30초 전으로 잡는다.
+  const sentAt = Date.now() - 30_000;
   function plant({ recheckUsed = false } = {}) {
     browserWriteStore().save(
       { userId, orgId, action: "receipt", target: "collection" },
