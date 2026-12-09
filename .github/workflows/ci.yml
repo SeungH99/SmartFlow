@@ -14,7 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # 이벤트를 그룹에 넣는다. main에서 CI를 수동으로 돌려도 push CI를 취소하지 않아 자동 배포가 빠지지 않는다(이슈 #51).
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
