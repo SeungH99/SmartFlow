@@ -110,8 +110,9 @@ export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onCl
       aria-labelledby="history-title"
       className={cn(
         // Edge to edge in the page column: the page padding is taken back, so the panel reaches the top, the bottom and the
-        // right edge like the sheet. It stays in view while the list scrolls.
-        "motion-drawer-right sticky top-0 -my-6 -mr-6 flex h-dvh shrink-0 flex-col border-l border-panel bg-surface-1 max-md:-my-4 max-md:-mr-4",
+        // right edge like the sheet. It stays in view while the list scrolls. ml-auto: when the window is wider than the
+        // table column and the panel (above 1680px) the gap between them is canvas and the panel keeps the window's edge.
+        "motion-drawer-right sticky top-0 -my-6 -mr-6 ml-auto flex h-dvh shrink-0 flex-col border-l border-panel bg-surface-1 max-md:-my-4 max-md:-mr-4",
         mode === "wide" ? "w-panel" : "w-panel-narrow",
       )}
     >

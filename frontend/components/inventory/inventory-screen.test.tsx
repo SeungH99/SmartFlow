@@ -555,6 +555,22 @@ describe("history panel", () => {
     expect(within(panel()).queryByText("이력을 불러오지 못했습니다")).toBeNull();
   });
 
+  test("docked: the table column is held inside content-max and the panel sticks to the window's right edge (Decisions 144)", async () => {
+    screenFor();
+    const column = () => document.querySelector<HTMLElement>("[data-slot='stock-column']")!;
+    const cap = "max-w-[calc(var(--content-max)-var(--panel-width)-var(--space-6)*2)]";
+    expect(column().classList.contains(cap)).toBe(false);
+    await userEvent.click(historyButton("TWL-4001"));
+    expect(await within(panel()).findByRole("heading", { name: "재고 변경 이력" })).toBeTruthy();
+    expect(column().classList.contains(cap)).toBe(true);
+    // The shell lifts main's content-max while this element is in the page; ml-auto keeps the panel at the edge.
+    expect(panel().hasAttribute("data-history-open")).toBe(true);
+    expect(panel().classList.contains("ml-auto")).toBe(true);
+    await userEvent.click(within(panel()).getByRole("button", { name: "이력 패널 닫기" }));
+    await waitFor(() => expect(panel()).toBeNull());
+    expect(column().classList.contains(cap)).toBe(false);
+  });
+
   test("below 1024px it is a Sheet that takes the focus on its title and gives it back on close", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: false,
