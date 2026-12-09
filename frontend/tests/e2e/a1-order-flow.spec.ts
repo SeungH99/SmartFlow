@@ -21,6 +21,9 @@ test("A1: 입고 1 -> 초안 -> 확정 -> 출고, 재고 1/0/1 -> 1/1/0 -> 0/0/0
   await skuTrigger.click();
   const receiptPicker = warehouse.getByRole("dialog", { name: "SKU 선택" });
   await receiptPicker.getByRole("combobox", { name: "SKU 또는 상품명 검색" }).fill(sku);
+  // 글자를 보내기 전의 옛 행이나 읽는 중의 행은 고를 수 없다. 이 SKU 하나로 좁혀진 결과가 와야 누른다.
+  await expect(receiptPicker.getByRole("option")).toHaveCount(1);
+  await expect(receiptPicker.getByRole("listbox")).not.toHaveAttribute("aria-busy", "true");
   await receiptPicker.getByRole("option", { name: new RegExp(sku) }).click();
   await expect(receiptPicker).toBeHidden();
   await expect(skuTrigger).toContainText(sku);
@@ -47,6 +50,8 @@ test("A1: 입고 1 -> 초안 -> 확정 -> 출고, 재고 1/0/1 -> 1/1/0 -> 0/0/0
   const orderPicker = sales.getByRole("dialog", { name: "SKU 선택" });
   await orderPicker.getByRole("combobox", { name: "SKU 또는 상품명 검색" }).fill(sku);
   // 주문 모달의 행에는 판매 가능 (참고) 숫자가 있다. 방금 입고한 1개다.
+  await expect(orderPicker.getByRole("option")).toHaveCount(1);
+  await expect(orderPicker.getByRole("listbox")).not.toHaveAttribute("aria-busy", "true");
   const orderRow = orderPicker.getByRole("option", { name: new RegExp(sku) });
   await expect(orderRow).toContainText("판매 가능 1개");
   await orderRow.click();

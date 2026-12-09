@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { SkeletonGroup, Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/badge";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useNarrow } from "@/components/use-narrow";
 import { useDelayedFlag } from "@/lib/use-delayed-flag";
 import type { Product, StockBalance } from "@/lib/erp";
@@ -240,25 +241,33 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   // ---- what is asked ----
   const [text, setText] = useState("");
   const [view, setView] = useState<View>(firstPage);
-  const [isComposing, setIsComposing] = useState(false);
   const [active, setActive] = useState(0);
   const [note, setNote] = useState({ text: "", seed: 0 });
   const [fade, setFade] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  const radios = useRef<(HTMLButtonElement | null)[]>([]);
 
-  // The text is sent 250ms after the typing stops (not while an IME composes: the letters are not final). A new text asks for the
+  // A composition that never ended (the modal closed under it) must not swallow the next Esc.
+  useEffect(() => {
+    composing.current = false;
+    return () => {
+      composing.current = false;
+    };
+  }, [composing]);
+
+  // The text is sent 250ms after the typing stops, also while an IME still composes the last syllable: the input's value is the
+  // text the person sees, and a Korean search must not wait for a keystroke that ends the composition. A new text asks for the
   // first page again.
   const typed = text.trim();
   useEffect(() => {
-    if (isComposing || typed === view.q) return;
+    if (typed === view.q) return;
     const timer = setTimeout(() => {
+      setFade(false);
       setView((previous) => ({ ...previous, q: typed, cursor: null, page: 1 }));
       setActive(0);
     }, searchDebounceMs);
     return () => clearTimeout(timer);
-  }, [typed, view.q, isComposing]);
+  }, [typed, view.q]);
 
   const query = useSkuPickerPage({ q: view.q, status: view.status, cursor: view.cursor });
   const page = query.data;
@@ -267,8 +276,10 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   const failed = query.isError && !fetching;
   const waiting = typed !== view.q;
   const busy = waiting || fetching;
-  // The skeleton replaces the rows only after a read has run for 300ms. A read of a page that is already there never shows it.
-  const skeleton = useDelayedFlag(fetching && !failed);
+  // The skeleton replaces the rows only after a read has run for 300ms, and only when there is no page of this question to keep:
+  // nothing yet, or the rows of an earlier question (placeholder). A background read of a page that is already there (the modal
+  // opened again, 이전 to a cached page) never shows it.
+  const skeleton = useDelayedFlag(fetching && !failed && (placeholder || page === undefined));
 
   // The page the rows on screen belong to. While the next read is under way the old rows stay, with their own page number.
   const shown = useRef(1);
@@ -308,6 +319,8 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   }
 
   function choose(index: number) {
+    // The rows of an earlier text or filter (placeholder), or a text not sent yet, are not what the person asked for: no pick.
+    if (placeholder || waiting) return;
     const row = rows[index];
     if (!row) return;
     if (isAdded(row)) {
@@ -329,6 +342,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
       event.preventDefault();
       if (waiting) {
         // The text is not read yet: send it at once instead of picking a row of the earlier text.
+        setFade(false);
         setView((previous) => ({ ...previous, q: typed, cursor: null, page: 1 }));
         setActive(0);
       } else if (showRows && !placeholder) {
@@ -346,22 +360,9 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
 
   function setStatus(status: SkuPickerStatus) {
     if (status === view.status) return;
+    setFade(false);
     setView((previous) => ({ ...previous, status, cursor: null, page: 1 }));
     setActive(0);
-  }
-
-  function onStatusKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    const at = filters.findIndex((filter) => filter.value === view.status);
-    let next = -1;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (at + 1) % filters.length;
-    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (at + filters.length - 1) % filters.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = filters.length - 1;
-    if (next < 0) return;
-    event.preventDefault();
-    setStatus(filters[next].value);
-    radios.current[next]?.focus({ preventScroll: true });
   }
 
   function go(direction: 1 | -1, event: ReactMouseEvent) {
@@ -378,6 +379,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   function clearAll(event: ReactMouseEvent) {
     afterPress(event);
     setText("");
+    setFade(false);
     setView(firstPage);
     setActive(0);
     searchRef.current?.focus({ preventScroll: true });
@@ -425,55 +427,45 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
             placeholder={skuPickerWords.searchPlaceholder}
             value={text}
             onChange={(event) => {
+              // Fires on every key, composing or not. A new text takes the page fade away (a key typed does not fade).
+              setFade(false);
               setText(event.target.value);
               setActive(0);
               setNote({ text: "", seed: note.seed });
             }}
             onCompositionStart={() => {
               composing.current = true;
-              setIsComposing(true);
             }}
             onCompositionEnd={() => {
               composing.current = false;
-              setIsComposing(false);
             }}
             onKeyDown={onSearchKeyDown}
             className="pl-8"
           />
         </div>
-        <div
-          role="radiogroup"
+        <ToggleGroup
+          type="single"
           aria-label={skuPickerWords.status}
-          onKeyDown={onStatusKeyDown}
-          className="inline-flex gap-1 rounded-btn bg-surface-2 p-1 max-md:grid max-md:grid-cols-3"
+          value={view.status}
+          onValueChange={(next) => {
+            // Pressing the pressed one gives "": there is always one value.
+            if (next) setStatus(next as SkuPickerStatus);
+          }}
+          className="max-md:grid max-md:grid-cols-3"
         >
-          {filters.map((filter, index) => {
-            const on = view.status === filter.value;
-            return (
-              <button
-                key={filter.value}
-                ref={(node) => {
-                  radios.current[index] = node;
-                }}
-                type="button"
-                role="radio"
-                aria-checked={on}
-                tabIndex={on ? 0 : -1}
-                onClick={(event) => {
-                  if (!on) afterPress(event);
-                  setStatus(filter.value);
-                }}
-                className={cn(
-                  "min-h-7 cursor-pointer rounded-btn px-3 text-label whitespace-nowrap text-muted transition-colors focus-visible:focus-ring max-md:min-h-11",
-                  "hover:bg-surface-3 hover:text-strong active:bg-surface-4",
-                  "aria-checked:cursor-default aria-checked:bg-inverse aria-checked:text-on-inverse aria-checked:hover:bg-inverse aria-checked:hover:text-on-inverse",
-                )}
-              >
-                {filter.label}
-              </button>
-            );
-          })}
-        </div>
+          {filters.map((filter) => (
+            <ToggleGroupItem
+              key={filter.value}
+              value={filter.value}
+              onClick={(event) => {
+                if (view.status !== filter.value) afterPress(event);
+              }}
+              className="max-md:min-h-11"
+            >
+              {filter.label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
       </div>
 
       <div className="flex shrink-0 justify-between gap-3 px-6 pb-2 text-caption text-subtle max-md:px-4">
@@ -502,7 +494,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
             aria-busy={busy || undefined}
             hidden={!showRows}
             onMouseDown={(event) => event.preventDefault()}
-            className={cn("m-0 list-none p-0", fade && shownPage > 0 && "page-enter")}
+            className={cn("m-0 list-none p-0", fade && "page-enter")}
           >
             {rows.map((row, index) => {
               const added = isAdded(row);

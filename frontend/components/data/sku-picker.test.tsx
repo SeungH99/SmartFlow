@@ -344,13 +344,75 @@ describe("the search", () => {
     expect(search().getAttribute("aria-activedescendant")).toBe(first);
     expect(picks).toEqual([]);
     expect(screen.getByRole("dialog")).toBeTruthy();
-    // The letters are not final while composing: no read is sent for them.
-    fireEvent.change(search(), { target: { value: "ㅅ" } });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(paths()).toHaveLength(1);
     fireEvent.compositionEnd(search());
+  });
+
+  test("a Korean search starts 250ms after the typing stops although the last syllable is still composing (no compositionend)", async () => {
+    const user = userEvent.setup();
+    render(<Harness context="receipt" />);
+    await open(user);
+    fireEvent.compositionStart(search());
+    fireEvent.change(search(), { target: { value: "수" } });
+    fireEvent.change(search(), { target: { value: "수ㄱ" } });
+    fireEvent.change(search(), { target: { value: "수건" } });
+    // Still composing: the read waits only for the debounce, and only the last value is sent.
+    expect(paths()).toHaveLength(1);
+    await waitFor(() => expect(paths()).toHaveLength(2), { timeout: 2000 });
+    expect(paths().at(-1)).toContain(new URLSearchParams({ q: "수건" }).toString());
+    await waitFor(() => expect(options()).toHaveLength(8));
+    // Enter and the arrows are still held back until the composition ends.
+    fireEvent.keyDown(search(), { key: "Enter", isComposing: true });
+    expect(picks).toEqual([]);
+    fireEvent.compositionEnd(search());
+  });
+
+  test("a composition cut short by closing the modal does not swallow the Esc of the next opening", async () => {
+    const user = userEvent.setup();
+    render(<Harness context="receipt" />);
+    await open(user);
+    fireEvent.compositionStart(search());
+    await user.click(within(dialog()).getByRole("button", { name: "닫기" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await open(user);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  test("a click on a row of an earlier text, or before the typed text is sent, does not pick", async () => {
+    const user = userEvent.setup();
+    render(<Harness context="receipt" />);
+    await open(user);
+    const waiting: (() => void)[] = [];
+    api.apiFetch.mockImplementation((path: string) => new Promise<ApiResult>((resolve) => waiting.push(() => resolve(serve(path)))));
+    // Before the 250ms: the text is not sent, the rows are the first page's.
+    await user.type(search(), "TWL-4005");
+    await user.click(options()[0]);
+    expect(picks).toEqual([]);
+    // After the send, before the answer: the rows are placeholders of the earlier read.
     await waitFor(() => expect(paths()).toHaveLength(2));
-    expect(paths().at(-1)).toContain(new URLSearchParams({ q: "ㅅ" }).toString());
+    await user.click(options()[0]);
+    expect(picks).toEqual([]);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    waiting.forEach((resolve) => resolve());
+    await waitFor(() => expect(options()).toHaveLength(1));
+    await user.click(options()[0]);
+    await waitFor(() => expect(picks).toHaveLength(1));
+    expect(picks[0].product.sku).toBe("TWL-4005");
+  });
+
+  test("the skeleton shows only where no rows are kept: never over a cached page that is read again", async () => {
+    const user = userEvent.setup();
+    render(<Harness context="receipt" />);
+    await open(user);
+    await user.click(within(dialog()).getByRole("button", { name: "닫기" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Open again with a read that never answers: the cached first page stays on screen, with no skeleton, past 300ms.
+    api.apiFetch.mockImplementation(() => new Promise<ApiResult>(() => {}));
+    await user.click(trigger());
+    await within(await screen.findByRole("dialog")).findAllByRole("option");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    expect(document.querySelector("[data-slot=skeleton-group]")).toBeNull();
+    expect(options()).toHaveLength(8);
   });
 
   test("Enter before the text is read sends it at once instead of picking a row of the earlier text", async () => {
@@ -367,31 +429,46 @@ describe("the search", () => {
 });
 
 describe("the status filter", () => {
-  test("a radiogroup 「판매 상태」 with 전체, 판매 가능, 판매 불가; one tab stop (roving tabindex) and the arrows move and select", async () => {
+  test("a Radix ToggleGroup radiogroup 「판매 상태」 with 전체, 판매 가능, 판매 불가; one tab stop (roving tabindex), the arrows move the focus and Enter or Space picks", async () => {
     const user = userEvent.setup();
     render(<Harness context="receipt" />);
     await open(user);
     const group = within(dialog()).getByRole("radiogroup", { name: "판매 상태" });
     const radios = within(group).getAllByRole("radio");
-    expect(radios.map((radio) => radio.textContent)).toEqual(["전체", "판매 가능", "판매 불가"]);
-    expect(radios.map((radio) => radio.getAttribute("tabindex"))).toEqual(["0", "-1", "-1"]);
+    expect(radios.map((radio) => radio.textContent?.slice(0, radio.textContent.length / 2))).toEqual(["전체", "판매 가능", "판매 불가"]);
     expect(radios[0].getAttribute("aria-checked")).toBe("true");
 
-    radios[0].focus();
+    // One Tab stop: from the search, Tab lands on the pressed radio (the others are not tab stops), and the next Tab leaves the group.
+    await user.tab();
+    expect(document.activeElement).toBe(radios[0]);
+    expect(radios.map((radio) => radio.getAttribute("tabindex"))).toEqual(["0", "-1", "-1"]);
     await user.keyboard("{ArrowRight}");
-    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
-    expect(radios.map((radio) => radio.getAttribute("tabindex"))).toEqual(["-1", "0", "-1"]);
     expect(document.activeElement).toBe(radios[1]);
+    expect(radios.map((radio) => radio.getAttribute("tabindex"))).toEqual(["-1", "0", "-1"]);
+    expect(radios[0].getAttribute("aria-checked")).toBe("true");
+    await user.keyboard("{Enter}");
+    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
     await waitFor(() => expect(paths().at(-1)).toContain("stock_state=AVAILABLE"));
     await user.keyboard("{ArrowRight}");
     expect(document.activeElement).toBe(radios[2]);
+    await user.keyboard(" ");
     await waitFor(() => expect(paths().at(-1)).toContain("stock_state=OUT_OF_STOCK"));
     await user.keyboard("{ArrowRight}");
     expect(document.activeElement).toBe(radios[0]);
     await user.keyboard("{ArrowLeft}");
     expect(document.activeElement).toBe(radios[2]);
-    // A keyboard move keeps the focus on the radio.
+    // A keyboard move keeps the focus on the radio; pressing the pressed one changes nothing.
+    await user.keyboard("{Enter}");
+    expect(radios[2].getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(radios[2]);
     expect(document.activeElement).not.toBe(search());
+  });
+
+  test("each radio is 44px high at phone width", async () => {
+    const user = userEvent.setup();
+    render(<Harness context="receipt" />);
+    await open(user);
+    for (const radio of within(dialog()).getAllByRole("radio")) expect(radio.className).toContain("max-md:min-h-11");
   });
 
   test("the filter reads the first page again: no cursor, and 판매 불가 lists only products with no sellable stock", async () => {
@@ -718,5 +795,25 @@ describe("motion", () => {
     await user.click(nextButton());
     await waitFor(() => expect(within(dialog()).getByText("2 / 3")).toBeTruthy());
     expect(within(dialog()).getByRole("listbox").className).toContain("page-enter");
+  });
+
+  test("the page fade goes away when a text, a filter or the clear action asks for the first page again", async () => {
+    const user = userEvent.setup();
+    render(<Harness context="receipt" />);
+    await open(user);
+    const faded = () => within(dialog()).getByRole("listbox", { hidden: true }).className.includes("page-enter");
+    await user.click(nextButton());
+    await waitFor(() => expect(within(dialog()).getByText("2 / 3")).toBeTruthy());
+    expect(faded()).toBe(true);
+    await user.type(search(), "T");
+    expect(faded()).toBe(false);
+    await waitFor(() => expect(within(dialog()).getByText("1 / 3")).toBeTruthy());
+    expect(faded()).toBe(false);
+    await user.click(nextButton());
+    await waitFor(() => expect(within(dialog()).getByText("2 / 3")).toBeTruthy());
+    expect(faded()).toBe(true);
+    await user.click(within(dialog()).getByRole("radio", { name: "판매 가능" }));
+    await waitFor(() => expect(within(dialog()).getByText(/1 \/ \d/)).toBeTruthy());
+    expect(faded()).toBe(false);
   });
 });

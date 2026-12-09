@@ -393,6 +393,15 @@ def test_balances_q_too_long_or_nul_is_invalid_input(browser, seeded):
     assert browser.get(BASE_A + "stock-balances/", {"q": "가" * 200}).status_code == 200
 
 
+@pytest.mark.parametrize("path", ["products/", "stock-balances/"])
+def test_sku_prefix_too_long_or_nul_is_invalid_input(browser, seeded, path):
+    sign_in(browser, "admin-a")
+    for value in ("A" * 201, "a\x00b"):
+        problem = assert_problem(browser.get(BASE_A + path, {"sku": value}), 400, "INVALID_INPUT")
+        assert [error["field"] for error in problem["errors"]] == ["/sku"]
+    assert browser.get(BASE_A + path, {"sku": "A" * 200}).status_code == 200
+
+
 def test_balances_q_and_state_query_count_is_constant(browser, seeded, django_assert_num_queries):
     for sku in ("BSK-RTN-M", "MUG-350-CR", "PLT-26-WH", "PLW-5070-BG", "RUG-120-NV", "TWL-4080-GY"):
         set_balance(ORG_A_ID, sku, on_hand=3, reserved=1)

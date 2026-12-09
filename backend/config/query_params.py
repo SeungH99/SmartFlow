@@ -18,13 +18,21 @@ def parse_uuid(value):
     return parsed if str(parsed) == value.lower() else None
 
 
-def read_sku_prefix(query_params):
-    """sku 접두 검색어를 정규화(공백 제거, 대문자)해 돌려준다. 없거나 비면 None."""
-    return normalize_sku(query_params.get("sku", "")) or None
-
-
 # 상품 이름의 최대 길이(Product.name max_length=200). 이보다 긴 검색어는 어떤 이름에도 들어 있지 않다.
 MAX_SEARCH_LENGTH = 200
+
+
+def read_sku_prefix(query_params):
+    """sku 접두 검색어를 정규화(공백 제거, 대문자)해 돌려준다. 없거나 비면 None.
+
+    200자를 넘거나 NUL을 담으면 400(/sku)이다. NUL은 PostgreSQL이 문자열로 받지 못해 그대로 쿼리에 넣으면 500이 난다.
+    """
+    prefix = normalize_sku(query_params.get("sku", ""))
+    if len(prefix) > MAX_SEARCH_LENGTH:
+        raise InvalidInput([{"field": "/sku", "message": f"{MAX_SEARCH_LENGTH}자 이하로 입력하세요."}])
+    if "\x00" in prefix:
+        raise InvalidInput([{"field": "/sku", "message": "사용할 수 없는 문자가 있습니다."}])
+    return prefix or None
 
 
 def read_search_text(query_params, name="q"):

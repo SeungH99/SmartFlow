@@ -88,15 +88,19 @@ test("입고 등록: 키보드로 SKU 앞부분을 쳐서 고르고, 필터는 �
   await page.keyboard.press("Enter");
   await expect(picker.search).toBeFocused();
 
-  // 판매 상태 필터: 한 번의 Tab 자리(roving tabindex)이고 ←→로 고른다. 키보드로 바꾸면 포커스는 라디오에 남는다.
+  // 판매 상태 필터(ToggleGroup): 한 번의 Tab 자리이고 ←→는 포커스만 옮기며 Enter나 Space가 고른다. 키보드로 바꾸면 포커스는 라디오에 남는다.
   const all = picker.filter("전체");
-  await expect(all).toHaveAttribute("tabindex", "0");
-  await expect(picker.filter("판매 불가")).toHaveAttribute("tabindex", "-1");
-  await all.focus();
+  await picker.search.focus();
+  await page.keyboard.press("Tab");
+  await expect(all).toBeFocused();
   await page.keyboard.press("ArrowRight");
+  await expect(picker.filter("판매 가능")).toBeFocused();
+  await expect(all).toBeChecked();
+  await page.keyboard.press("Enter");
   await expect(picker.filter("판매 가능")).toBeChecked();
   await expect(picker.filter("판매 가능")).toBeFocused();
   await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Space");
   await expect(all).toBeChecked();
 
   // 상품명 일부로도 찾는다. 고른 SKU 앞부분으로 좁히고 Enter로 고른다.
