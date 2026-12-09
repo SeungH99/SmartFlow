@@ -87,7 +87,8 @@ def test_all_three_roles_can_read_each_list(browser, seeded, username, path):
     sign_in(browser, username)
     response = browser.get(BASE_A + path)
     assert response.status_code == 200
-    assert set(response.json()) == {"count", "next_cursor", "previous_cursor", "results"}
+    expected = {"count", "next_cursor", "previous_cursor", "results"} | ({"as_of"} if path == "stock-balances/" else set())
+    assert set(response.json()) == expected
 
 
 @pytest.mark.parametrize("path", LISTS)
@@ -279,7 +280,9 @@ def test_balances_empty_result_and_pagination(browser, seeded):
     sign_in(browser, "admin-a")
     empty = browser.get(BASE_A + "stock-balances/", {"sku": "ZZZ"})
     assert empty.status_code == 200
-    assert empty.json() == {"count": 0, "next_cursor": None, "previous_cursor": None, "results": []}
+    body = empty.json()
+    assert body.pop("as_of")
+    assert body == {"count": 0, "next_cursor": None, "previous_cursor": None, "results": []}
     first = browser.get(BASE_A + "stock-balances/", {"page_size": 5}).json()
     paged = browser.get(BASE_A + "stock-balances/", {"page_size": 5, "cursor": first["next_cursor"]}).json()
     assert paged["count"] == 6 and len(paged["results"]) == 1 and paged["next_cursor"] is None
@@ -312,6 +315,103 @@ def test_balances_query_count_does_not_grow_with_page_size(browser, seeded, djan
     with django_assert_num_queries(6):
         many = browser.get(BASE_A + "stock-balances/", {"page_size": 100})
     assert len(one.json()["results"]) == 1 and len(many.json()["results"]) == 6
+
+
+def test_balances_response_has_as_of_server_time(browser, seeded):
+    sign_in(browser, "sales-a")
+    before = timezone.now()
+    data = browser.get(BASE_A + "stock-balances/", {"page_size": 8}).json()
+    after = timezone.now()
+    assert list(data) == ["count", "next_cursor", "previous_cursor", "as_of", "results"]
+    assert ISO_Z.match(data["as_of"])
+    as_of = datetime.datetime.fromisoformat(data["as_of"].replace("Z", "+00:00"))
+    assert before <= as_of <= after
+    # 빈 결과에도 as_of가 있다.
+    empty = browser.get(BASE_A + "stock-balances/", {"q": "ZZZ-NONE"}).json()
+    assert empty["results"] == [] and ISO_Z.match(empty["as_of"])
+    # 다른 목록의 모양은 그대로다.
+    assert "as_of" not in browser.get(BASE_A + "products/").json()
+
+
+def test_balances_q_matches_sku_prefix_or_name_substring_case_insensitively(browser, seeded):
+    sign_in(browser, "sales-a")
+
+    def skus(**query):
+        return [row["product"]["sku"] for row in browser.get(BASE_A + "stock-balances/", query).json()["results"]]
+
+    # SKU 접두(대소문자 무시).
+    assert skus(q="pl") == ["PLT-26-WH", "PLW-5070-BG"]
+    assert skus(q=" Mug-350 ") == ["MUG-350-CR"]
+    # SKU 가운데 조각은 SKU 쪽에서는 맞지 않는다. 이름에도 없으면 빈 결과다.
+    assert skus(q="350-CR") == []
+    # 이름 부분 일치. 한글과 공백이 든 검색어도 된다.
+    assert skus(q="머그") == ["MUG-350-CR"]
+    assert skus(q="라탄 수납") == ["BSK-RTN-M"]
+    # 두 쪽이 모두 맞아도 행은 한 번만 나온다.
+    Product.objects.filter(org_id=ORG_A_ID, sku="MUG-350-CR").update(name="MUG 머그")
+    assert skus(q="mug") == ["MUG-350-CR"]
+    # LIKE 와일드카드는 글자 그대로다.
+    assert skus(q="%") == [] and skus(q="_") == []
+    # 기존 sku 접두와 함께 쓰면 교집합이다.
+    assert skus(q="머그", sku="PL") == []
+    assert skus(q="머그", sku="mug") == ["MUG-350-CR"]
+    # 빈 q는 보내지 않은 것과 같다.
+    assert len(skus(q="   ")) == 6
+
+
+def test_balances_q_with_stock_state_and_cursor_pages(browser, seeded):
+    set_balance(ORG_A_ID, "PLT-26-WH", on_hand=4)
+    set_balance(ORG_A_ID, "PLW-5070-BG", on_hand=2, reserved=2)
+    set_balance(ORG_A_ID, "RUG-120-NV", on_hand=9)
+    sign_in(browser, "admin-a")
+    path = BASE_A + "stock-balances/"
+    out = browser.get(path, {"q": "pl", "stock_state": "OUT_OF_STOCK"}).json()
+    assert [row["product"]["sku"] for row in out["results"]] == ["PLW-5070-BG"] and out["count"] == 1
+    available = browser.get(path, {"q": "pl", "stock_state": "AVAILABLE"}).json()
+    assert [row["product"]["sku"] for row in available["results"]] == ["PLT-26-WH"]
+    assert all(row["available"] >= 1 for row in available["results"])
+    # 필터가 걸린 목록도 count는 필터 결과이고 cursor로 이어 읽는다.
+    first = browser.get(path, {"stock_state": "OUT_OF_STOCK", "page_size": 2}).json()
+    second = browser.get(path, {"stock_state": "OUT_OF_STOCK", "page_size": 2, "cursor": first["next_cursor"]}).json()
+    assert first["count"] == second["count"] == 4
+    assert len(first["results"]) == 2 and len(second["results"]) == 2
+    assert not {row["product"]["id"] for row in first["results"]} & {row["product"]["id"] for row in second["results"]}
+
+
+def test_balances_q_does_not_mix_organizations(browser, seeded):
+    sign_in(browser, "admin-a")
+    assert browser.get(BASE_A + "stock-balances/", {"q": "CUP"}).json()["count"] == 0
+    sign_in(browser, "admin-b")
+    assert browser.get(BASE_B + "stock-balances/", {"q": "CUP"}).json()["count"] == 1
+
+
+def test_balances_q_too_long_or_nul_is_invalid_input(browser, seeded):
+    sign_in(browser, "admin-a")
+    for value in ("가" * 201, "a\x00b"):
+        problem = assert_problem(browser.get(BASE_A + "stock-balances/", {"q": value}), 400, "INVALID_INPUT")
+        assert [error["field"] for error in problem["errors"]] == ["/q"]
+    assert browser.get(BASE_A + "stock-balances/", {"q": "가" * 200}).status_code == 200
+
+
+@pytest.mark.parametrize("path", ["products/", "stock-balances/"])
+def test_sku_prefix_too_long_or_nul_is_invalid_input(browser, seeded, path):
+    sign_in(browser, "admin-a")
+    for value in ("A" * 201, "a\x00b"):
+        problem = assert_problem(browser.get(BASE_A + path, {"sku": value}), 400, "INVALID_INPUT")
+        assert [error["field"] for error in problem["errors"]] == ["/sku"]
+    assert browser.get(BASE_A + path, {"sku": "A" * 200}).status_code == 200
+
+
+def test_balances_q_and_state_query_count_is_constant(browser, seeded, django_assert_num_queries):
+    for sku in ("BSK-RTN-M", "MUG-350-CR", "PLT-26-WH", "PLW-5070-BG", "RUG-120-NV", "TWL-4080-GY"):
+        set_balance(ORG_A_ID, sku, on_hand=3, reserved=1)
+    sign_in(browser, "admin-a")
+    query = {"q": "머그", "stock_state": "AVAILABLE"}
+    with django_assert_num_queries(6):  # 세션, 사용자, 멤버십, 건수, 쪽의 키, 쪽의 행
+        one = browser.get(BASE_A + "stock-balances/", {**query, "page_size": 8})
+    with django_assert_num_queries(6):
+        many = browser.get(BASE_A + "stock-balances/", {"q": "pl", "stock_state": "AVAILABLE", "page_size": 100})
+    assert len(one.json()["results"]) == 1 and len(many.json()["results"]) == 2
 
 
 # ---------- stock-movements ----------

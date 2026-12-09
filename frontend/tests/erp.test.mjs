@@ -7,6 +7,7 @@ import {
   parseProductPage,
   parseReceipt,
   parseShipBatch,
+  parseSkuPickerPage,
   parseStockBalancePage,
   parseStockMovementPage,
   stableStringify,
@@ -362,4 +363,15 @@ test("a receipt replayed from before receipt numbers has receiptNo null, and a w
   assert.equal(parseReceipt(receipt).receiptNo, "RC-2026-000001");
   assert.equal(parseReceipt({ ...receipt, receipt_no: 7 }), null);
   assert.equal(parseReceipt({ ...receipt, receipt_no: "" }), null);
+});
+
+test("the SKU picker page is the stock balance page plus as_of; without a time it is unknown", () => {
+  const body = { ...clone(balancePage), as_of: "2026-12-09T03:04:05.123456Z" };
+  const page = parseSkuPickerPage(body);
+  assert.equal(page.asOf, "2026-12-09T03:04:05.123456Z");
+  assert.equal(page.results[0].available, 1);
+  for (const asOf of [undefined, null, "", "yesterday", 5]) {
+    assert.equal(parseSkuPickerPage({ ...body, as_of: asOf }), null, String(asOf));
+  }
+  assert.equal(parseSkuPickerPage(balancePage), null);
 });

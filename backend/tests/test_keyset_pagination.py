@@ -213,7 +213,8 @@ def walk(lst, start=None, size=SIZE, key="next_cursor", **params):
 
 def test_first_page_has_no_previous_and_a_next(lst):
     body = get(lst).json()
-    assert list(body) == ["count", "next_cursor", "previous_cursor", "results"]
+    expected = ["count", "next_cursor", "previous_cursor"] + (["as_of"] if lst.name == "stock-balances" else []) + ["results"]
+    assert list(body) == expected
     assert body["count"] == 10 and len(body["results"]) == 10
     assert body["next_cursor"] is None and body["previous_cursor"] is None
     small = get(lst, page_size=SIZE).json()
@@ -272,6 +273,7 @@ def test_empty_result_has_both_cursors_null(lst):
         "orders": {"q": "ZZZ-NOTHING"},
     }[lst.name]
     body = get(lst, **params).json()
+    body.pop("as_of", None)
     assert body == {"count": 0, "next_cursor": None, "previous_cursor": None, "results": []}
 
 

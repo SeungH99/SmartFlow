@@ -30,7 +30,8 @@ function balance(n: number, onHand: number, reserved: number) {
   };
 }
 const all = [balance(1, 1600, 360), balance(2, 300, 300), balance(3, 80, 10)];
-const stockPage = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, results });
+const asOf = "2026-12-08T05:10:00Z";
+const stockPage = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, as_of: asOf, results });
 
 const ok = (data: unknown, status = 200): ApiResult => ({ kind: "success", status, data }) as ApiResult;
 function problem(status: number, code: string, extra: Record<string, unknown> = {}): ApiResult {
@@ -90,12 +91,13 @@ beforeEach(() => {
   });
   api.apiFetch.mockReset();
   api.apiWrite.mockReset();
-  // The stock balances by SKU prefix, as the server answers them (at most page_size rows).
+  // The stock balances as the server answers them: `sku` is a SKU prefix, `q` a SKU prefix or part of a name (at most page_size rows).
   api.apiFetch.mockImplementation(async (path: string) => {
     const query = new URL(path, "http://localhost").searchParams;
-    const prefix = (query.get("sku") ?? "").toLowerCase();
+    const prefix = (query.get("sku") ?? query.get("q") ?? "").toLowerCase();
     const size = Number(query.get("page_size") ?? 50);
-    return ok(stockPage(all.filter((row) => row.product.sku.toLowerCase().startsWith(prefix)).slice(0, size)));
+    const found = all.filter((row) => row.product.sku.toLowerCase().startsWith(prefix) || (query.has("q") && row.product.name.includes(prefix)));
+    return ok(stockPage(found.slice(0, size)));
   });
   api.apiWrite.mockResolvedValue(ok(receiptBody(), 201));
 });
@@ -105,7 +107,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const skuBox = () => screen.getByRole("combobox", { name: /SKU/ }) as HTMLInputElement;
+// The SKU field is a button that opens the picker modal; it is named by the label and the value it shows.
+const skuBox = () => screen.getByRole("button", { name: /^SKU/ }) as HTMLButtonElement;
+const skuLocked = () => skuBox().getAttribute("aria-disabled") === "true";
+const picker = () => screen.getByRole("dialog");
 const qtyBox = () => screen.getByRole("textbox", { name: /수량/ }) as HTMLInputElement;
 const saveButton = () => screen.getByRole("button", { name: /입고 저장|저장 중/ });
 const alertOf = (slot: string) => document.querySelector<HTMLElement>(`[data-slot=${slot}]`);
@@ -119,11 +124,12 @@ async function shown(slot: string) {
   });
 }
 
-async function pickProduct(user: ReturnType<typeof userEvent.setup>, typed = "TWL") {
+// Opens the modal, picks the first product (TWL-4001) with the keyboard and waits for the modal to leave.
+async function pickProduct(user: ReturnType<typeof userEvent.setup>) {
   await user.click(skuBox());
-  await user.type(skuBox(), typed);
   await screen.findByRole("option", { name: /TWL-4001/ });
   await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 }
 
 async function fill(user: ReturnType<typeof userEvent.setup>, quantity = "120") {
@@ -142,7 +148,7 @@ describe("the empty form", () => {
     expect(screen.getByRole("heading", { level: 1, name: "입고 등록" })).toBeTruthy();
     expect(screen.getByText("한빛리빙(가상)")).toBeTruthy();
     expect(skuBox()).toBeTruthy();
-    expect(screen.getByText("현재 조직의 SKU만 검색됩니다.")).toBeTruthy();
+    expect(screen.getByText("모달에서 SKU나 상품명으로 찾습니다.")).toBeTruthy();
     expect(screen.getByText("필수 · 개")).toBeTruthy();
     expect(qtyBox().getAttribute("inputmode")).toBe("numeric");
     expect(saveButton().textContent).toContain("입고 저장");
@@ -152,91 +158,112 @@ describe("the empty form", () => {
     expect(back.className).not.toContain("bg-accent");
     expect(document.querySelectorAll("[aria-invalid=true]")).toHaveLength(0);
     expect(screen.queryByRole("alert")).toBeNull();
-    // Nothing is read until the list is opened.
+    // Nothing is read until the modal is opened.
     expect(skuPaths()).toEqual([]);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
-describe("the SKU combobox in the form", () => {
-  test("opening it reads the first 20 products; typing reads the prefix 250ms after the typing stops, not for every key", async () => {
+describe("the SKU picker in the form", () => {
+  test("the SKU field is a button: it names the field, opens the picker modal, and reads the first 8 products only then", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    expect(skuBox().getAttribute("aria-haspopup")).toBe("dialog");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    await user.click(skuBox());
+    await screen.findByRole("option", { name: /TWL-4001/ });
+    expect(picker().textContent).toContain("입고할 상품을 고르세요.");
+    expect(skuPaths()).toEqual([`/api/v1/organizations/${orgId}/stock-balances/?page_size=8`]);
+    // The receipt modal says 판매 상태 with badges and shows no number of stock.
+    expect(within(picker()).getByText("판매 상태", { selector: "span" })).toBeTruthy();
+    expect(within(picker()).getAllByRole("option")[0].querySelector("[data-slot=status-badge]")).toBeTruthy();
+    expect(within(picker()).queryByText("판매 가능 (참고)")).toBeNull();
+    expect(within(picker()).queryByText(/1,600/)).toBeNull();
+  });
+
+  test("a pick shows the SKU and the name on the trigger; the helper says the name and 확인 중 while the server is asked, then the real stock with its time", async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => {};
+    render(formTree());
+    await user.click(skuBox());
+    await screen.findByRole("option", { name: /TWL-4001/ });
+    // The read of the product that follows the pick waits here; the modal's own read already answered.
+    api.apiFetch.mockImplementation(
+      (path: string) =>
+        new Promise<ApiResult>((resolve) => {
+          release = () => resolve(ok(stockPage(all.filter((row) => row.product.sku.startsWith(new URL(path, "http://localhost").searchParams.get("sku") ?? "")))));
+        }),
+    );
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(skuBox().textContent).toContain("TWL-4001");
+    expect(skuBox().textContent).toContain("수건 1호");
+    expect(document.activeElement).toBe(skuBox());
+    const help = document.getElementById(skuBox().getAttribute("aria-describedby")!.split(" ")[0])!;
+    expect(help.getAttribute("role")).toBe("status");
+    await waitFor(() => expect(help.textContent).toMatch(/^수건 1호 · 현재 실재고 확인 중$/));
+    expect(help.querySelector("[data-slot=spinner]")).toBeTruthy();
+    expect(help.textContent).not.toMatch(/\d,?\d{3}/);
+    await waitFor(() => expect(release).not.toBe(undefined));
+    release();
+    await waitFor(() => expect(help.textContent).toMatch(/^수건 1호 · 현재 실재고 1,600개 · \d\d-\d\d \d\d:\d\d 기준$/));
+    expect(help.querySelector("time")).toBeTruthy();
+    expect(help.querySelector("time")!.textContent).toBe("12-08 14:10");
+    // The read of the product is by its SKU, one product.
+    expect(skuPaths().at(-1)).toBe(`/api/v1/organizations/${orgId}/stock-balances/?page_size=20&sku=TWL-4001`);
+  });
+
+  test("when the read of the product fails the helper keeps the numbers and the time of the modal's page", async () => {
     const user = userEvent.setup();
     render(formTree());
     await user.click(skuBox());
     await screen.findByRole("option", { name: /TWL-4001/ });
-    expect(skuPaths()).toEqual([`/api/v1/organizations/${orgId}/stock-balances/?page_size=20`]);
+    api.apiFetch.mockImplementation(async () => lost);
+    await user.keyboard("{Enter}");
+    const help = () => document.getElementById(skuBox().getAttribute("aria-describedby")!.split(" ")[0])!;
+    await waitFor(() => expect(help().textContent).toMatch(/^수건 1호 · 현재 실재고 1,600개 · 12-08 14:10 기준$/), { timeout: 4000 });
+  }, 10_000);
 
-    await user.type(skuBox(), "TWL-40");
-    await waitFor(() => expect(skuPaths().at(-1)).toBe(`/api/v1/organizations/${orgId}/stock-balances/?page_size=20&sku=TWL-40`));
-    // Six keys, one request for the end of the typing: no request for "T", "TW" and so on.
-    expect(skuPaths().filter((path) => path.includes("sku="))).toHaveLength(1);
-  });
-
-  test("while the typing waits for its search the list says it is loading and offers nothing from the earlier text", async () => {
-    const user = userEvent.setup();
-    render(formTree());
-    await user.click(skuBox());
-    await screen.findByRole("option", { name: /TWL-4001/ });
-    await user.keyboard("T");
-    expect(screen.queryAllByRole("option")).toHaveLength(0);
-    expect(screen.getByRole("listbox").textContent).toBe("상품을 찾는 중입니다");
-    await screen.findByRole("option", { name: /TWL-4001/ });
-  });
-
-  test("a pick puts the SKU in the input and says the name and the server's real stock with its time; the list reads no more", async () => {
+  test("picking another product replaces the first, and a failed check afterwards no longer names the SKU", async () => {
     const user = userEvent.setup();
     render(formTree());
     await pickProduct(user);
-    expect(skuBox().value).toBe("TWL-4001");
-    const help = document.getElementById(skuBox().getAttribute("aria-describedby")!.split(" ")[0])!;
-    expect(help.textContent).toMatch(/^수건 1호 · 현재 실재고 1,600개 · \d\d-\d\d \d\d:\d\d 기준$/);
-    expect(help.querySelector("time")).toBeTruthy();
-    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.click(skuBox());
+    await screen.findByRole("option", { name: /TWL-4002/ });
+    await user.keyboard("{ArrowDown}{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(skuBox().textContent).toContain("TWL-4002");
+    expect(skuBox().textContent).not.toContain("TWL-4001");
+    await waitFor(() => expect(document.body.textContent).toContain("수건 2호 · 현재 실재고 300개"));
   });
 
-  test("typing after a pick drops the pick: a free text is not a SKU, and the form says so on save", async () => {
+  test("Esc closes the modal without a pick and returns the focus to the trigger", async () => {
     const user = userEvent.setup();
     render(formTree());
-    await fill(user);
-    await user.type(skuBox(), "x");
-    expect(screen.getByText("현재 조직의 SKU만 검색됩니다.")).toBeTruthy();
+    await user.click(skuBox());
+    await screen.findByRole("option", { name: /TWL-4001/ });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(skuBox());
+    expect(skuBox().textContent).toContain("SKU를 검색해 선택하세요");
     await submit(user);
-    expect(api.apiWrite).not.toHaveBeenCalled();
-    expect(screen.getByText("SKU를 목록에서 선택하세요.")).toBeTruthy();
+    expect(screen.getByText("SKU를 선택하세요.")).toBeTruthy();
   });
 
-  test("no product at all, no match and a failed read are three different lists; a failed read retries on its own and keeps the quantity and the pick", async () => {
-    const user = userEvent.setup();
-    api.apiFetch.mockImplementation(async () => ok(stockPage([])));
-    const { unmount } = render(formTree());
-    await user.click(skuBox());
-    expect((await screen.findByRole("listbox")).textContent).toBe("이 조직에 등록된 상품이 없습니다. 상품이 준비되어야 입고할 수 있습니다.");
-    await user.type(skuBox(), "ZZ");
-    await waitFor(() => expect(screen.getByRole("listbox").textContent).toBe('"ZZ"와 일치하는 SKU가 없습니다. 코드를 다시 확인하세요.'));
-    unmount();
-
-    // The read fails (twice: the read is retried once). The quantity and the picked SKU are not touched.
-    api.apiFetch.mockImplementation(async (path: string) => {
-      if (path.includes("sku=TWL")) return lost;
-      return ok(stockPage(all));
-    });
-    render(formTree());
-    await user.click(skuBox());
-    await screen.findByRole("option", { name: /TWL-4001/ });
-    await user.type(skuBox(), "TWL");
-    const row = await screen.findByRole("option", { name: /상품을 불러오지 못했습니다/ }, { timeout: 3000 });
-    api.apiFetch.mockImplementation(async () => ok(stockPage(all)));
-    await user.keyboard("{Enter}");
-    await screen.findByRole("option", { name: /TWL-4001/ });
-    expect(row.isConnected).toBe(false);
-  }, 10_000);
-
-  test("a failed search leaves the quantity and a valid pick as they are", async () => {
+  test("a failed read in the modal leaves the quantity and a valid pick as they are, and its retry brings the rows back", async () => {
     const user = userEvent.setup();
     render(formTree());
     await fill(user, "240");
     api.apiFetch.mockImplementation(async () => lost);
-    await user.type(skuBox(), "{Backspace}");
-    await screen.findByRole("option", { name: /상품을 불러오지 못했습니다/ }, { timeout: 3000 });
+    await user.click(skuBox());
+    const alert = await within(await screen.findByRole("dialog")).findByRole("alert", {}, { timeout: 3000 });
+    expect(alert.textContent).toContain("상품 목록을 불러오지 못했습니다");
+    api.apiFetch.mockImplementation(async () => ok(stockPage(all)));
+    await user.click(within(alert).getByRole("button", { name: "다시 불러오기" }));
+    await screen.findByRole("option", { name: /TWL-4001/ });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(skuBox().textContent).toContain("TWL-4001");
     expect(qtyBox().value).toBe("240");
   }, 10_000);
 });
@@ -266,28 +293,32 @@ describe("the quantity", () => {
     expect(api.apiWrite).not.toHaveBeenCalled();
   });
 
-  test("a failed check moves no focus and opens no list: the SKU keeps its message and the focus stays on [입고 저장]", async () => {
+  test("a failed check moves no focus and opens no modal: the SKU keeps its message and the focus stays on [입고 저장]", async () => {
     const user = userEvent.setup();
     render(formTree());
     await submit(user);
     expect(document.activeElement).toBe(saveButton());
-    expect(screen.getByText("SKU를 목록에서 선택하세요.")).toBeTruthy();
-    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+    const message = screen.getByText("SKU를 선택하세요.");
+    // The trigger has no aria-invalid: its border, the message with its icon, and aria-describedby say it.
+    expect(skuBox().hasAttribute("aria-invalid")).toBe(false);
+    expect(skuBox().className).toContain("border-invalid");
+    expect(skuBox().getAttribute("aria-describedby")).toContain(message.id);
+    expect(message.querySelector("svg")).toBeTruthy();
     expect(skuBox().getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("listbox")).toBeNull();
-    // The list was never asked for: no read of the products went out because of the check.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The modal was never opened: no read of the products went out because of the check.
     expect(skuPaths()).toEqual([]);
     expect(api.apiWrite).not.toHaveBeenCalled();
   });
 
-  test("the Enter of a field submits the same way: the focus stays in the field and no list opens", async () => {
+  test("the Enter of a field submits the same way: the focus stays in the field and no modal opens", async () => {
     const user = userEvent.setup();
     render(formTree());
     await user.click(qtyBox());
     await user.keyboard("{Enter}");
     expect(document.activeElement).toBe(qtyBox());
-    expect(screen.queryByRole("listbox")).toBeNull();
-    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(skuBox().className).toContain("border-invalid");
   });
 
   test("the messages are read once by an assertive region, which is not a status; each failed press is read again", async () => {
@@ -297,13 +328,13 @@ describe("the quantity", () => {
     expect(region().textContent).toBe("");
     expect(region().getAttribute("role")).toBeNull();
     await submit(user);
-    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요.");
     expect(document.querySelectorAll("[aria-live=assertive]")).toHaveLength(1);
     // The same words again are a new node, so a screen reader reads them again.
     const first = region().firstElementChild;
     await submit(user);
     expect(region().firstElementChild).not.toBe(first);
-    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요.");
     // Only the blocked field is named; a valid input clears the line.
     await pickProduct(user);
     await submit(user);
@@ -332,22 +363,20 @@ describe("the quantity", () => {
     expect([sku.count(), qty.count()]).toEqual([2, 3]);
   });
 
-  test("only an EMPTY field shakes: a quantity of 0 and a SKU typed but not picked keep border, sentence and announcement and stay still", async () => {
+  test("only an EMPTY field shakes: a quantity of 0 keeps border, sentence and announcement and stays still, while the empty SKU trigger shakes", async () => {
     const user = userEvent.setup();
     render(formTree());
     const skuField = skuBox().closest<HTMLElement>("[data-shake]")!;
     const qtyField = qtyBox().closest<HTMLElement>("[data-shake]")!;
     const sku = watchShake(skuField);
     const qty = watchShake(qtyField);
-    await user.type(skuBox(), "TWL");
     await user.type(qtyBox(), "0");
     await submit(user);
-    expect([sku.count(), qty.count()]).toEqual([0, 0]);
-    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+    expect([sku.count(), qty.count()]).toEqual([1, 0]);
     expect(qtyBox().getAttribute("aria-invalid")).toBe("true");
-    expect(document.querySelector("[aria-live=assertive]")!.textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 1개 이상으로 입력하세요.");
-    // Emptied, they shake.
-    await user.clear(skuBox());
+    expect(document.querySelector("[aria-live=assertive]")!.textContent).toBe("SKU: SKU를 선택하세요. 수량: 1개 이상으로 입력하세요.");
+    // With the SKU picked and the quantity emptied, only the quantity shakes.
+    await pickProduct(user);
     await user.clear(qtyBox());
     await submit(user);
     expect([sku.count(), qty.count()]).toEqual([1, 1]);
@@ -358,17 +387,17 @@ describe("the quantity", () => {
     render(formTree());
     const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
     await submit(user);
-    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요.");
     const first = region().firstElementChild;
     // Empty -> "0": still two problems, so the line neither changes nor is read again.
     await user.type(qtyBox(), "0");
     expect(qtyBox().getAttribute("aria-describedby")).not.toBeNull();
-    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요.");
     expect(region().firstElementChild).toBe(first);
     await user.clear(qtyBox());
     expect(region().firstElementChild).toBe(first);
     await user.type(qtyBox(), "5");
-    expect(region().textContent).toBe("SKU: SKU를 목록에서 선택하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요.");
     await pickProduct(user);
     expect(region().textContent).toBe("");
     expect(api.apiWrite).not.toHaveBeenCalled();
@@ -445,7 +474,7 @@ describe("saving", () => {
     await waitFor(() => expect(saveButton().getAttribute("aria-busy")).toBe("true"));
     expect(saveButton().getAttribute("aria-disabled")).toBe("true");
     expect(saveButton().textContent).toContain("저장 중");
-    expect(skuBox().readOnly).toBe(true);
+    expect(skuLocked()).toBe(true);
     expect(qtyBox().readOnly).toBe(true);
     expect(screen.getAllByRole("status").some((node) => node.textContent === "입고를 저장하는 중입니다")).toBe(true);
 
@@ -467,7 +496,7 @@ describe("saving", () => {
       JSON.stringify({ owner: "other-tab", expiresAt: Date.now() + 60_000 }),
     );
     await submit(user);
-    await waitFor(() => expect(skuBox().readOnly).toBe(true));
+    await waitFor(() => expect(skuLocked()).toBe(true));
     expect(api.apiWrite).not.toHaveBeenCalled();
     expect(saveButton().getAttribute("aria-busy")).toBeNull();
     expect(saveButton().hasAttribute("disabled")).toBe(true);
@@ -510,7 +539,7 @@ describe("saving", () => {
 // ---- every kind of result ---------------------------------------------------------------------------------------
 describe("results keep what the person typed", () => {
   const kept = () => {
-    expect(skuBox().value).toBe("TWL-4001");
+    expect(skuBox().textContent).toContain("TWL-4001");
     expect(qtyBox().value).toBe("120");
   };
 
@@ -557,9 +586,12 @@ describe("results keep what the person typed", () => {
     render(formTree());
     await fill(user);
     await submit(user);
-    await waitFor(() => expect(skuBox().getAttribute("aria-invalid")).toBe("true"));
+    await waitFor(() => expect(screen.getByText("UUID 형식으로 입력하세요.")).toBeTruthy());
+    // The focus goes to the trigger, which opens nothing; no aria-invalid on the button, the message is joined by aria-describedby.
     expect(document.activeElement).toBe(skuBox());
-    expect(screen.getByText("UUID 형식으로 입력하세요.")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(skuBox().hasAttribute("aria-invalid")).toBe(false);
+    expect(skuBox().getAttribute("aria-describedby")).toContain(screen.getByText("UUID 형식으로 입력하세요.").id);
     expect(alertOf("invalid-input-alert")!.textContent).toContain("SKU: UUID 형식으로 입력하세요.");
   });
 
@@ -577,7 +609,7 @@ describe("results keep what the person typed", () => {
     // Above the input: the alert comes before the form in the page.
     expect(alert.compareDocumentPosition(skuBox()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     kept();
-    expect(skuBox().readOnly).toBe(false);
+    expect(skuLocked()).toBe(false);
 
     await user.click(within(alert).getByRole("button", { name: "다시 제출" }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
@@ -663,7 +695,7 @@ describe("results keep what the person typed", () => {
     expect(alert.textContent).toContain("req-91c0aa57");
     kept();
     // User decision 2026-12-08 (SB-09-2 number 4): the stored request is dropped and the form is free with its input.
-    expect(skuBox().readOnly).toBe(false);
+    expect(skuLocked()).toBe(false);
     expect(qtyBox().readOnly).toBe(false);
     expect(browserWriteStore().load(scope)).toBeNull();
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
@@ -688,7 +720,7 @@ describe("results keep what the person typed", () => {
     expect(alert.textContent).toContain("req-91c0aa57");
     expect(document.activeElement).toBe(alert);
     kept();
-    expect(skuBox().readOnly).toBe(false);
+    expect(skuLocked()).toBe(false);
     expect(alertOf("pending-receipt-alert")).toBeNull();
 
     await submit(user);
@@ -714,7 +746,7 @@ describe("results keep what the person typed", () => {
     expect(alert.textContent).not.toContain("요청 ID");
     expect(document.activeElement).toBe(alert);
     kept();
-    expect(skuBox().readOnly).toBe(false);
+    expect(skuLocked()).toBe(false);
     expect(browserWriteStore().load(scope)).toBeNull();
     await submit(user);
     await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(2));
@@ -732,7 +764,7 @@ describe("results keep what the person typed", () => {
     expect(alert.textContent).toContain("이 주소는 입고를 받지 않습니다.");
     expect(alert.textContent).toContain("req-91c0aa57");
     kept();
-    expect(skuBox().readOnly).toBe(false);
+    expect(skuLocked()).toBe(false);
   });
 });
 
@@ -755,9 +787,9 @@ describe("a lost answer", () => {
     expect(alert.querySelector("time")!.textContent).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
     expect(document.activeElement).toBe(alert);
     // Locked, with the input in place, and the last confirmed stock marked as not confirmed (no expected number).
-    expect(skuBox().readOnly).toBe(true);
+    expect(skuLocked()).toBe(true);
     expect(qtyBox().readOnly).toBe(true);
-    expect(skuBox().value).toBe("TWL-4001");
+    expect(skuBox().textContent).toContain("TWL-4001");
     expect(qtyBox().value).toBe("120");
     expect(saveButton().hasAttribute("disabled")).toBe(true);
     const pending = document.querySelector("[data-slot=pending-value]")!;
@@ -813,7 +845,7 @@ describe("a lost answer", () => {
 
     const alert = alertOf("pending-receipt-alert")!;
     expect(alert.textContent).toContain("결과 확인은 한 번 썼고, 이 입고는 계속 다시 등록할 수 없습니다. 요청 ID를 관리자에게 알려 주세요.");
-    expect(skuBox().readOnly).toBe(true);
+    expect(skuLocked()).toBe(true);
     expect(qtyBox().value).toBe("120");
     await user.click(saveButton());
     expect(api.apiWrite).toHaveBeenCalledTimes(2);
@@ -846,7 +878,7 @@ describe("a lost answer", () => {
     const alert = await shown("key-conflict-alert");
     expect(within(alert).getByRole("link", { name: "원래 요청 결과 보기" }).getAttribute("href")).toBe("/o/org-1/inventory");
     expect(alertOf("pending-receipt-alert")).toBeNull();
-    expect(skuBox().readOnly).toBe(false);
+    expect(skuLocked()).toBe(false);
     expect(qtyBox().value).toBe("120");
     expect(browserWriteStore().load(scope)).toBeNull();
     expect(browserWriteStore().loadMarker(scope)).not.toBeNull();
@@ -863,7 +895,7 @@ describe("a lost answer", () => {
     await user.click(screen.getByRole("button", { name: "결과 확인" }));
     await waitFor(() => expect(alertOf("invalid-input-alert")).not.toBeNull());
     expect(qtyBox().getAttribute("aria-invalid")).toBe("true");
-    expect(skuBox().readOnly).toBe(false);
+    expect(skuLocked()).toBe(false);
   });
 
   test("after a reload the stored request locks the form and offers its one check; the input is empty because the page forgot it", async () => {
@@ -882,7 +914,7 @@ describe("a lost answer", () => {
     const alert = await shown("pending-receipt-alert");
     expect(alert.textContent).toContain("입고 120개가 기록됐는지 아직 모릅니다.");
     expect(alert.textContent).toContain("req-lost-1");
-    expect(skuBox().readOnly).toBe(true);
+    expect(skuLocked()).toBe(true);
     expect(saveButton().hasAttribute("disabled")).toBe(true);
 
     api.apiWrite.mockResolvedValue(ok(receiptBody(), 200));
@@ -921,7 +953,7 @@ describe("the warning for an earlier request that was dropped without a result",
     expect(within(alert).getByRole("link", { name: "재고 이력 보기" }).getAttribute("href")).toBe("/o/org-1/inventory");
     // The focus is the page title's, as on the sheet (the screen opens with it); the form is free.
     expect(document.activeElement).not.toBe(alert);
-    expect(skuBox().readOnly).toBe(false);
+    expect(skuLocked()).toBe(false);
     expect(browserWriteStore().loadMarker(scope)).toBeNull();
     first.unmount();
 
@@ -930,7 +962,6 @@ describe("the warning for an earlier request that was dropped without a result",
     await screen.findByRole("heading", { name: "입고 등록" });
     await act(async () => {});
     expect(alertOf("lost-request-alert")).toBeNull();
-    await user.click(skuBox());
   });
 
   test("[알림 닫기] takes it off the screen", async () => {
@@ -1004,7 +1035,7 @@ describe("leaving with input", () => {
 
   test.each([
     ["only a quantity", async (user: ReturnType<typeof userEvent.setup>) => user.type(qtyBox(), "120"), "입력 중인 입고(수량 120개)"],
-    ["only a typed search", async (user: ReturnType<typeof userEvent.setup>) => user.type(skuBox(), "TW"), "입고 등록에 입력한 내용"],
+    ["only a SKU", async (user: ReturnType<typeof userEvent.setup>) => pickProduct(user), "입력 중인 입고(TWL-4001)"],
   ])("%s: the dialog names only what is there", async (_name, act_, words) => {
     const user = userEvent.setup();
     const links = watchLinks();

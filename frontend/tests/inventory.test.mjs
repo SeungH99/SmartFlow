@@ -11,6 +11,8 @@ import {
   receiptFormPath,
   receiptLeaveSummary,
   saveReceiptFlash,
+  skuPickerPageSize,
+  skuPickerPath,
   skuSearchPageSize,
   skuSearchPath,
   stockListPath,
@@ -136,7 +138,7 @@ test("lib/inventory.ts stays erasable: relative .ts imports only (CRLF-safe read
   assert.doesNotMatch(source, /\benum\s|\bnamespace\s/);
 });
 
-test("SKU combobox read: stock balances by prefix, at most 20 at a time (G14)", () => {
+test("SKU lookup by prefix: stock balances, at most 20 at a time (G14; the receipt form reads its picked product with it)", () => {
   assert.equal(skuSearchPageSize, 20);
   assert.equal(skuSearchPath(orgId, ""), "/api/v1/organizations/org-1/stock-balances/?page_size=20");
   assert.equal(skuSearchPath(orgId, "TWL-40"), "/api/v1/organizations/org-1/stock-balances/?page_size=20&sku=TWL-40");
@@ -155,4 +157,14 @@ test("leave dialog: what is lost, by what is filled (DESIGN Decisions 59)", () =
   assert.equal(receiptLeaveSummary("TWL-4080-GY", ""), "입력 중인 입고(TWL-4080-GY)");
   assert.equal(receiptLeaveSummary(null, "120"), "입력 중인 입고(수량 120개)");
   assert.equal(receiptLeaveSummary(null, " "), "입고 등록에 입력한 내용");
+});
+
+test("SKU picker read: stock balances with q and stock_state, 8 a page (Decisions 148)", () => {
+  assert.equal(skuPickerPageSize, 8);
+  const base = "/api/v1/organizations/org-1/stock-balances/?page_size=8";
+  assert.equal(skuPickerPath(orgId), base);
+  assert.equal(skuPickerPath(orgId, { q: "  ", status: "all", cursor: null }), base);
+  assert.equal(skuPickerPath(orgId, { q: " 머그 ", status: "available" }), `${base}&q=%EB%A8%B8%EA%B7%B8&stock_state=AVAILABLE`);
+  assert.equal(skuPickerPath(orgId, { status: "out", cursor: "Ab-_9Zz" }), `${base}&stock_state=OUT_OF_STOCK&cursor=Ab-_9Zz`);
+  assert.match(skuPickerPath(orgId, { q: "A&B=1" }), /q=A%26B%3D1$/);
 });

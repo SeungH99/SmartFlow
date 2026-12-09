@@ -16,8 +16,20 @@ test("A1: 입고 1 -> 초안 -> 확정 -> 출고, 재고 1/0/1 -> 1/1/0 -> 0/0/0
   await expect(warehouse.getByRole("heading", { name: "주문", level: 1 })).toBeVisible();
 
   await warehouse.goto(`${orgBase}/receipts/new`);
-  await warehouse.getByRole("combobox", { name: /^SKU/ }).fill(sku);
-  await warehouse.getByRole("option", { name: new RegExp(sku) }).click();
+  // SKU는 모달에서 고른다: 칸을 눌러 열고, SKU로 찾아 행을 누르면 닫히며 칸에 SKU와 이름이 남는다.
+  const skuTrigger = warehouse.getByRole("button", { name: /^SKU/ });
+  await skuTrigger.click();
+  const receiptPicker = warehouse.getByRole("dialog", { name: "SKU 선택" });
+  await receiptPicker.getByRole("combobox", { name: "SKU 또는 상품명 검색" }).fill(sku);
+  // 글자를 보내기 전의 옛 행이나 읽는 중의 행은 고를 수 없다. 이 SKU 하나로 좁혀진 결과가 와야 누른다.
+  await expect(receiptPicker.getByRole("option")).toHaveCount(1);
+  await expect(receiptPicker.getByRole("listbox")).not.toHaveAttribute("aria-busy", "true");
+  await receiptPicker.getByRole("option", { name: new RegExp(sku) }).click();
+  await expect(receiptPicker).toBeHidden();
+  await expect(skuTrigger).toContainText(sku);
+  await expect(skuTrigger).toBeFocused();
+  // 고르면 서버에 다시 물어 현재 실재고와 그 시각을 보인다(새 상품은 0개).
+  await expect(warehouse.getByText(/현재 실재고 0개 · \d\d-\d\d \d\d:\d\d 기준/)).toBeVisible();
   await warehouse.getByRole("textbox", { name: /^수량/ }).fill("1");
   await warehouse.getByRole("button", { name: "입고 저장" }).click();
 
@@ -33,8 +45,18 @@ test("A1: 입고 1 -> 초안 -> 확정 -> 출고, 재고 1/0/1 -> 1/1/0 -> 0/0/0
   // ---- 2. 영업 담당: 주문 초안을 만들고 저장한다 ----
   const sales = await pageAs("sales", { via: "ui" });
   await sales.goto(`${orgBase}/orders/new`);
-  await sales.getByRole("combobox", { name: "SKU 검색" }).fill(sku);
-  await sales.getByRole("option", { name: new RegExp(sku) }).click();
+  const orderTrigger = sales.getByRole("button", { name: /^SKU 검색/ });
+  await orderTrigger.click();
+  const orderPicker = sales.getByRole("dialog", { name: "SKU 선택" });
+  await orderPicker.getByRole("combobox", { name: "SKU 또는 상품명 검색" }).fill(sku);
+  // 주문 모달의 행에는 판매 가능 (참고) 숫자가 있다. 방금 입고한 1개다.
+  await expect(orderPicker.getByRole("option")).toHaveCount(1);
+  await expect(orderPicker.getByRole("listbox")).not.toHaveAttribute("aria-busy", "true");
+  const orderRow = orderPicker.getByRole("option", { name: new RegExp(sku) });
+  await expect(orderRow).toContainText("판매 가능 1개");
+  await orderRow.click();
+  await expect(orderPicker).toBeHidden();
+  await expect(orderTrigger).toContainText(sku);
   await sales.getByRole("button", { name: "품목 추가" }).click();
   await sales.getByRole("textbox", { name: `1행 ${sku} 수량` }).fill("1");
   await sales.getByRole("button", { name: "초안 저장" }).click();

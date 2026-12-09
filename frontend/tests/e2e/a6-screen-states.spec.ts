@@ -45,7 +45,7 @@ const confirmPath = /\/orders\/[^/]+\/confirm\/$/;
 const orderPath = /\/orders\/[^/]+\/$/;
 
 for (const [name, viewport] of viewports) {
-  test(`A6 ${name}: SKU 콤보박스는 키보드로 고르고, 수량 오류는 말하며, 저장은 막힌다`, async ({ pageAs, apiAs }) => {
+  test(`A6 ${name}: SKU 모달은 키보드로 고르고, 수량 오류는 말하며, 저장은 막힌다`, async ({ pageAs, apiAs }) => {
     // 초안은 재고를 쓰지 않는다. 목록의 끝쪽 상품을 골라 화살표 이동이 실제로 일어나게 한다.
     const products = (await (await apiAs("sales")).balances()).map((balance) => balance.product);
     const product = products[products.length - 1];
@@ -56,32 +56,47 @@ for (const [name, viewport] of viewports) {
     await page.goto(`${orgBase}/orders/new`);
     // 화면에 들어오면 포커스는 제목에 있다.
     await expect(page.getByRole("heading", { level: 1, name: "주문 초안 작성" })).toBeFocused();
-    const combo = page.getByRole("combobox", { name: "SKU 검색" });
-    await tabToLocator(page, combo);
+    const trigger = page.getByRole("button", { name: /^SKU 검색/ });
+    const picker = page.getByRole("dialog", { name: "SKU 선택" });
+    const search = picker.getByRole("combobox", { name: "SKU 또는 상품명 검색" });
+    await tabToLocator(page, trigger);
 
-    // 검색 0건: 일치하는 SKU가 없다는 말이 목록 안에 뜨고, 목록에서 고르지 않은 채 [품목 추가]를 누르면 안내가 난다.
+    // Enter로 모달을 열면 포커스는 검색 칸이다. 검색 0건이면 목록 밖에 일치하는 상품이 없다는 말이 뜨고, Esc로 닫으면 포커스는 칸으로 돌아온다.
+    await page.keyboard.press("Enter");
+    await expect(picker).toBeVisible();
+    await expect(search).toBeFocused();
     await page.keyboard.type("ZZZ-NOPE");
-    await expect(page.getByRole("listbox", { name: "SKU 검색 결과" })).toContainText("일치하는 SKU가 없습니다. 코드를 다시 확인하세요.");
+    await expect(picker.getByText("「ZZZ-NOPE」에 맞는 상품이 없습니다")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeHidden();
+    await expect(trigger).toBeFocused();
+
+    // 고르지 않은 채 [품목 추가]를 누르면 안내가 난다. 검증이 막아도 포커스는 누른 [품목 추가]에 남고 모달은 열리지 않는다(Decisions 145).
     await tabTo(page, /^품목 추가/);
     await page.keyboard.press("Enter");
-    await expect(page.getByText("SKU를 목록에서 선택하세요.", { exact: true })).toBeVisible();
-    // 검증이 막아도 포커스는 누른 [품목 추가]에 남고 목록은 열리지 않는다(Decisions 145).
+    await expect(page.getByText("SKU를 선택하세요.", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: /^품목 추가/ })).toBeFocused();
-    await expect(combo).toHaveAttribute("aria-expanded", "false");
+    await expect(picker).toBeHidden();
+    await expect(trigger).not.toHaveAttribute("aria-invalid", /.*/);
 
-    // 포커스는 [품목 추가]에 있으니 Shift+Tab으로 검색 칸에 돌아온다. 글자를 지우고 화살표로 내려가 이 상품에서 Enter로 고른다.
-    await tabToLocator(page, combo, { back: true });
-    await page.keyboard.press("Control+A");
-    await page.keyboard.press("Backspace");
-    await page.keyboard.press("ArrowDown");
-    await expect(page.getByRole("option", { name: new RegExp(product.sku) })).toBeVisible();
+    // 포커스는 [품목 추가]에 있으니 Shift+Tab으로 칸에 돌아온다. 이 상품의 SKU를 찾아 화살표로 그 행까지 내려가 Enter로 고른다.
+    await tabToLocator(page, trigger, { back: true });
+    await page.keyboard.press("Enter");
+    await expect(search).toBeFocused();
+    await page.keyboard.type(product.sku);
+    const option = picker.getByRole("option", { name: new RegExp(product.sku) });
+    await expect(option).toBeVisible();
+    // 250ms 뒤에 보내는 검색이 끝나(aria-busy가 풀려) 이 글자의 결과가 되기 전에는 Enter가 고르지 않고 검색을 보낸다.
+    await expect(picker.getByRole("listbox")).not.toHaveAttribute("aria-busy", "true");
     for (let step = 0; step < 12; step += 1) {
-      const active = await combo.getAttribute("aria-activedescendant");
+      const active = await search.getAttribute("aria-activedescendant");
       if (active && ((await page.locator(`[id="${active}"]`).textContent()) ?? "").includes(product.sku)) break;
       await page.keyboard.press("ArrowDown");
     }
     await page.keyboard.press("Enter");
-    await expect(combo).toHaveValue(product.sku);
+    await expect(picker).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toContainText(product.sku);
 
     // [품목 추가] 뒤 포커스는 그 줄의 수량이다.
     await tabTo(page, /^품목 추가/);

@@ -4,10 +4,9 @@ import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref } fro
 import { CircleAlert, Info, Plus, Trash2 } from "lucide-react";
 import { Quantity } from "@/components/data/quantity";
 import { ListEmpty } from "@/components/data/list-states";
-import { useSkuSearch } from "@/components/inventory/use-sku-search";
+import { SkuPicker, skuPickerWords, type SkuPickerChoice } from "@/components/data/sku-picker";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
-import { SkuCombobox, type SkuOption } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -37,15 +36,16 @@ import { cn } from "@/lib/utils";
 //             [되살리기], and a restore puts the saved quantity back and the focus on the quantity. Adding a product whose saved line
 //             was deleted restores that line. A deleted line is not counted and is not in the request.
 //
-//   adding    pick a product in the combobox, press [품목 추가]: the line is added at the bottom (never twice for one product, up to
-//             20) and the focus goes to its quantity. The combobox is cleared and takes the next one.
+//   adding    pick a product in the SKU picker modal (the trigger shows it), press [품목 추가]: the line is added at the bottom
+//             (never twice for one product, up to 20) and the focus goes to its quantity. The trigger is cleared and takes the next
+//             one. A product already on the draft is shown in the modal as 「이미 추가됨」 and cannot be picked.
 //   deleting  the focus goes to the quantity of the line that took the place (or the one before it), and to [품목 추가] when no
 //             line is left.
 //   errors    a quantity that is empty, 0, a decimal or over 1,000,000 is told on its own line when the person leaves the field and
 //             after a try to save. The parent decides what shows (visibleLineErrors: the saving try, the server's messages) and gives it as `errors`.
 //   limit     at 20 lines the search and [품목 추가] are disabled and the limit sentence says what to do.
 //   narrow    below 768px the table becomes two-line cards (SKU and name, then the reference number, the quantity and delete).
-//   search    only the search can fail: the lines the person entered stay, and the list offers its own retry.
+//   search    only the modal's read can fail: the lines the person entered stay, and the modal offers its own retry.
 // The sellable number of a line is the reference the search gave when the line was added (판매 가능 (참고)). It is never worked
 // out here and the server checks the real stock when the order is confirmed.
 
@@ -126,7 +126,14 @@ export function ReferenceHelp({ side = "bottom", className }: { side?: "top" | "
 export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, onLeave, tracking = false, head = "bar", tinted, validation: shared, ref }: Props) {
   const base = useId();
   const narrow = useNarrow();
-  const ids = { head: `${base}-head`, search: `${base}-search`, searchError: `${base}-search-error`, limit: `${base}-limit` };
+  const ids = {
+    head: `${base}-head`,
+    search: `${base}-search`,
+    searchLabel: `${base}-search-label`,
+    searchHelp: `${base}-search-help`,
+    searchError: `${base}-search-error`,
+    limit: `${base}-limit`,
+  };
   const qtyId = (key: string) => `${base}-q-${key}`;
   const noteId = (key: string) => `${base}-n-${key}`;
   const restoreId = (key: string) => `${base}-r-${key}`;
@@ -137,11 +144,8 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   const counter = useRef(0);
 
   // ---- the search --------------------------------------------------------------------------------------------------
-  const [text, setText] = useState("");
   const [picked, setPicked] = useState<Picked | null>(null);
-  const [listOpen, setListOpen] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
-  const search = useSkuSearch({ text, enabled: listOpen });
   // [품목 추가] with nothing picked, or the product already on the order: the focus stays on the button, an assertive line reads
   // the message once and the search shakes (DESIGN Decisions 145, 146).
   const own = useValidationFeedback();
@@ -149,17 +153,9 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   const atLimit = shown.length >= maxOrderLines;
   const taken = new Set(shown.map((line) => line.productId));
 
-  function pick(option: SkuOption) {
-    const row = search.balanceOf(option.id);
-    setText(option.sku);
+  function pick(choice: SkuPickerChoice) {
     setPickError(null);
-    if (row) setPicked({ product: row.product, available: row.available });
-  }
-
-  function changeText(next: string) {
-    setText(next);
-    setPicked(null);
-    setPickError(null);
+    setPicked({ product: choice.product, available: choice.available });
   }
 
   // ---- focus -------------------------------------------------------------------------------------------------------
@@ -173,12 +169,9 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
 
-  // The focus goes to the search to point at its message; the list stays shut so it does not cover the message.
-  const quiet = useRef(false);
+  // The focus goes to the SKU trigger to point at its message; focusing it opens nothing.
   function focusSearchQuietly() {
-    quiet.current = true;
     document.getElementById(ids.search)?.focus();
-    quiet.current = false;
   }
 
   useImperativeHandle(ref, () => ({
@@ -196,8 +189,8 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     if (locked || atLimit) return;
     if (!picked) {
       setPickError(lineMessages.pickFirst);
-      // Only an empty search shakes; a text typed but never picked has its message and stays still.
-      validation.fail(`SKU 검색: ${lineMessages.pickFirst}`, text.trim() === "" ? [ids.search] : []);
+      // The trigger is empty until a product is picked, so it shakes (Decisions 146). The modal is not opened (Decisions 145).
+      validation.fail(`SKU 검색: ${lineMessages.pickFirst}`, [ids.search]);
       return;
     }
     if (taken.has(picked.product.id)) {
@@ -209,7 +202,6 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     const gone = lines.find((line) => line.removed && line.productId === picked.product.id);
     if (gone) {
       restoreLine(gone.key);
-      setText("");
       setPicked(null);
       setPickError(null);
       validation.clear();
@@ -221,7 +213,6 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
       ...lines,
       { key, productId: picked.product.id, sku: picked.product.sku, name: picked.product.name, available: picked.available, quantityText: "" },
     ]);
-    setText("");
     setPicked(null);
     setPickError(null);
     // The message of the failed press is answered: a line that stays would be read again by whoever browses the page.
@@ -279,7 +270,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
 
   // ---- drawing -----------------------------------------------------------------------------------------------------
   const searchError = pickError ?? errors.list ?? null;
-  const describedBy = [searchError ? ids.searchError : null, atLimit ? ids.limit : null].filter(Boolean).join(" ") || undefined;
+  const describedBy = [ids.searchHelp, searchError ? ids.searchError : null, atLimit ? ids.limit : null].filter(Boolean).join(" ");
   const excessRows = excessRowCount(lines);
 
   // What changed in a line against the saved version (tracking): 「수정됨 · 저장값 n」 or 「추가됨」.
@@ -374,27 +365,23 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
       </div>
 
       <div className="flex flex-col gap-2">
-        <label htmlFor={ids.search} className="text-label text-muted">
+        {/* Not a <label for>: a press on it would open the modal. The trigger is named by this text and its own value. */}
+        <span id={ids.searchLabel} className="text-label text-muted">
           SKU 검색
-        </label>
+        </span>
         <div className="flex items-center gap-2 max-md:flex-col max-md:items-stretch">
           <div className="w-90 max-md:w-auto">
-            <SkuCombobox
+            <SkuPicker
               id={ids.search}
-              text={text}
-              onTextChange={changeText}
-              picked={picked !== null}
+              labelId={ids.searchLabel}
+              context="order"
+              value={picked?.product ?? null}
               onPick={pick}
-              list={search.list}
-              onOpenChange={setListOpen}
-              showAvailable
-              readOnly={locked}
+              addedIds={taken}
+              locked={locked}
               disabled={atLimit}
-              quietFocus={quiet}
               invalid={Boolean(searchError)}
               describedBy={describedBy}
-              placeholder="SKU 앞부분"
-              disabledIds={taken}
             />
           </div>
           <Button ref={addButton} disabled={locked || atLimit} onClick={addLine} className="max-md:w-full">
@@ -407,6 +394,9 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
             </p>
           )}
         </div>
+        <p id={ids.searchHelp} role="status" className="min-h-6 text-caption text-subtle [overflow-wrap:anywhere]">
+          {picked ? <span className="text-default">{picked.product.name}</span> : skuPickerWords.help}
+        </p>
         {searchError && <FieldError id={ids.searchError}>{searchError}</FieldError>}
         {!shared && <ValidationLive announcement={validation.announcement} />}
       </div>

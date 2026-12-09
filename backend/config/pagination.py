@@ -12,6 +12,7 @@ from rest_framework.response import Response
 
 from config.api_exceptions import InvalidInput
 from config.query_params import parse_uuid
+from config.serializer_fields import UtcDateTimeField
 
 _DIGITS = re.compile(r"[0-9]+")
 _CURSOR_CHARS = re.compile(r"[A-Za-z0-9_-]+")
@@ -158,6 +159,8 @@ class KeysetPagination(BasePagination):
     뷰는 keyset(Keyset)을 선언하고 get_queryset으로 조직과 필터만 적용한 queryset을 준다. 정렬은 여기서 keyset으로 정한다.
     쪽의 행 키만 먼저 읽고(OFFSET 없이 keyset 조건과 LIMIT) 그 키로 행을 한 번 더 읽으므로, 뷰의 prepare_page(select_related나
     요약 annotate)는 돌려주는 행에만 걸리고 쪽 깊이와 무관하게 비용이 같다. count는 prepare_page 없는 queryset에서 센다.
+    뷰가 include_as_of = True를 선언하면 응답에 as_of(이 쪽을 읽은 서버 시각, UTC ISO 8601 Z)를 더한다. 쪽의 숫자가 그 시각의
+    값이라는 표시이고, 읽기 스냅숏 바로 앞에서 잰다.
     page는 받지 않고 400이다. 해석할 수 없는 cursor도 400이다. 현재 조직의 행만 읽으므로 변조해도 다른 조직에 닿지 않는다.
     """
 
@@ -209,6 +212,7 @@ class KeysetPagination(BasePagination):
         natural = [prefix + lookup for lookup in lookups]
         reverse = [("" if keyset.descending else "-") + lookup for lookup in lookups]
 
+        self.as_of = datetime.now(timezone.utc) if getattr(view, "include_as_of", False) else None
         with _consistent_read():
             self.count = queryset.count()
             direction, boundary, inclusive = cursor if cursor else (NEXT, None, False)
@@ -246,11 +250,12 @@ class KeysetPagination(BasePagination):
             return list(prepare(rows) if prepare else rows)
 
     def get_paginated_response(self, data):
-        return Response(
-            {
-                "count": self.count,
-                "next_cursor": self.next_cursor,
-                "previous_cursor": self.previous_cursor,
-                "results": data,
-            }
-        )
+        body = {
+            "count": self.count,
+            "next_cursor": self.next_cursor,
+            "previous_cursor": self.previous_cursor,
+        }
+        if self.as_of is not None:
+            body["as_of"] = UtcDateTimeField().to_representation(self.as_of)
+        body["results"] = data
+        return Response(body)

@@ -147,16 +147,47 @@ export function takeReceiptFlash(
 }
 
 // ---------------------------------------------------------------------------------------------
-// ERP-S04 (receipt registration): the SKU combobox read, the leave dialog words and the way back to ERP-S03.
+// ERP-S04 (receipt registration): the read of one product's balance by its SKU, the leave dialog words and the way back to ERP-S03.
 
-// The combobox shows at most 20 products at a time (task brief, DESIGN SkuCombobox).
+// A read by SKU prefix returns at most 20 products. (The picker modal reads 8 at a time: skuPickerPageSize below.)
 export const skuSearchPageSize = 20;
 
-// Rulings G14: the SKU list is the stock balances of the organization, read by SKU prefix (the backend lowercases and
-// matches the start of the SKU). An empty prefix is the first 20 products.
+// The stock balances of the organization read by SKU prefix (the backend lowercases and matches the start of the SKU). The
+// receipt form reads the product it just picked with it (its real stock and the server's time), and ERP-S07 reads the
+// reference numbers of the lines it shows. An empty prefix is the first 20 products.
 export function skuSearchPath(orgId: string, prefix: string): string {
   const query = new URLSearchParams({ page_size: String(skuSearchPageSize) });
   if (prefix) query.set("sku", prefix);
+  return `${base(orgId)}stock-balances/?${query.toString()}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The SKU picker modal (Decisions 147, 148, 150): one list read, GET stock-balances/, 8 rows a page.
+
+export const skuPickerPageSize = 8;
+
+// "available" = 판매 가능 1 or more (stock_state=AVAILABLE), "out" = 판매 가능 0 (OUT_OF_STOCK), "all" = no filter.
+export type SkuPickerStatus = "all" | "available" | "out";
+
+const skuPickerStockState: Record<SkuPickerStatus, string | null> = {
+  all: null,
+  available: "AVAILABLE",
+  out: "OUT_OF_STOCK",
+};
+
+// `q` matches a SKU prefix or a product-name substring, case-insensitively (the server trims it, at most 200 characters).
+// `cursor` is the previous response's next_cursor or previous_cursor, passed as received. When `q` or `status` changes, the
+// caller drops the cursor and reads the first page again (API 명세서 3절 목록).
+export function skuPickerPath(
+  orgId: string,
+  options: { q?: string; status?: SkuPickerStatus; cursor?: string | null } = {},
+): string {
+  const query = new URLSearchParams({ page_size: String(skuPickerPageSize) });
+  const text = (options.q ?? "").trim();
+  if (text) query.set("q", text);
+  const stockState = skuPickerStockState[options.status ?? "all"];
+  if (stockState !== null) query.set("stock_state", stockState);
+  if (options.cursor) query.set("cursor", options.cursor);
   return `${base(orgId)}stock-balances/?${query.toString()}`;
 }
 

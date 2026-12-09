@@ -30,7 +30,7 @@ function balance(n: number, onHand: number, reserved: number) {
   };
 }
 const all = [balance(1, 1600, 360), balance(2, 300, 300), balance(3, 80, 10)];
-const stockPage = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, results });
+const stockPage = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, as_of: "2026-12-09T07:38:00Z", results });
 
 const ok = (data: unknown, status = 200): ApiResult => ({ kind: "success", status, data }) as ApiResult;
 function problem(status: number, code: string, extra: Record<string, unknown> = {}): ApiResult {
@@ -98,9 +98,11 @@ beforeEach(() => {
   api.apiWrite.mockReset();
   api.apiFetch.mockImplementation(async (path: string) => {
     const query = new URL(path, "http://localhost").searchParams;
-    const prefix = (query.get("sku") ?? "").toLowerCase();
+    // `sku` is a SKU prefix; the picker modal's `q` is a SKU prefix or part of a name.
+    const prefix = (query.get("sku") ?? query.get("q") ?? "").toLowerCase();
     const size = Number(query.get("page_size") ?? 50);
-    return ok(stockPage(all.filter((row) => row.product.sku.toLowerCase().startsWith(prefix)).slice(0, size)));
+    const found = all.filter((row) => row.product.sku.toLowerCase().startsWith(prefix) || (query.has("q") && row.product.name.includes(prefix)));
+    return ok(stockPage(found.slice(0, size)));
   });
   api.apiWrite.mockResolvedValue(ok(orderBody(), 201));
 });
@@ -111,7 +113,9 @@ afterEach(() => {
 });
 
 type User = ReturnType<typeof userEvent.setup>;
-const skuBox = () => screen.getByRole("combobox", { name: /SKU 검색/ }) as HTMLInputElement;
+// The SKU field is a button that opens the picker modal; it is named by the label and the value it shows.
+const skuBox = () => screen.getByRole("button", { name: /^SKU 검색/ }) as HTMLButtonElement;
+const skuLocked = () => skuBox().getAttribute("aria-disabled") === "true";
 const addButton = () => screen.getByRole("button", { name: /품목 추가/ }) as HTMLButtonElement;
 const qtyOf = (n: number, row: number) => screen.getByRole("textbox", { name: `${row}행 TWL-${4000 + n} 수량` }) as HTMLInputElement;
 const saveButton = () => screen.getByRole("button", { name: /초안 저장|저장 중/ }) as HTMLButtonElement;
@@ -128,10 +132,16 @@ async function shown(slot: string) {
 async function addLine(user: User, n: number) {
   const sku = `TWL-${4000 + n}`;
   await user.click(skuBox());
-  await user.clear(skuBox());
-  await user.type(skuBox(), sku);
-  await screen.findByRole("option", { name: new RegExp(sku) });
+  const modal = await screen.findByRole("dialog");
+  await user.type(within(modal).getByRole("combobox"), sku);
+  await waitFor(() => {
+    const rows = within(modal).queryAllByRole("option");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain(sku);
+    expect(within(modal).getByRole("listbox").getAttribute("aria-busy")).toBeNull();
+  });
   await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await user.click(addButton());
 }
 
@@ -175,12 +185,14 @@ describe("the checks before anything is sent", () => {
     render(formTree());
     await submit(user);
     expect(screen.getByText("품목을 1개 이상 추가해야 저장할 수 있습니다.")).toBeTruthy();
-    // The focus stays on the pressed button and the search takes none: the list never opens (DESIGN Decisions 145).
+    // The focus stays on the pressed button and the SKU trigger takes none: the modal never opens (DESIGN Decisions 145).
     expect(document.activeElement).toBe(saveButton());
     expect(skuBox().getAttribute("aria-expanded")).toBe("false");
-    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
-    // The list stays shut, so it does not cover the sentence under the search.
-    expect(screen.queryByRole("listbox")).toBeNull();
+    // No aria-invalid on the trigger: its border and the sentence under it say it.
+    expect(skuBox().hasAttribute("aria-invalid")).toBe(false);
+    expect(skuBox().className).toContain("border-invalid");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.apiFetch).not.toHaveBeenCalled();
     // One problem: no summary alert.
     expect(screen.queryByRole("alert")).toBeNull();
     expect(api.apiWrite).not.toHaveBeenCalled();
@@ -380,7 +392,7 @@ describe("saving", () => {
     await waitFor(() => expect(saveButton().getAttribute("aria-busy")).toBe("true"));
     expect(saveButton().getAttribute("aria-disabled")).toBe("true");
     expect(saveButton().textContent).toContain("저장 중");
-    expect(skuBox().readOnly).toBe(true);
+    expect(skuLocked()).toBe(true);
     expect(qtyOf(3, 1).readOnly).toBe(true);
     expect(addButton().disabled).toBe(true);
     expect((screen.getByRole("button", { name: "1행 TWL-4003 삭제" }) as HTMLButtonElement).disabled).toBe(true);
@@ -427,7 +439,7 @@ describe("saving", () => {
       JSON.stringify({ owner: "other-tab", expiresAt: Date.now() + 60_000 }),
     );
     await submit(user);
-    await waitFor(() => expect(skuBox().readOnly).toBe(true));
+    await waitFor(() => expect(skuLocked()).toBe(true));
     expect(api.apiWrite).not.toHaveBeenCalled();
     expect(saveButton().getAttribute("aria-busy")).toBeNull();
     expect(saveButton().hasAttribute("disabled")).toBe(true);
@@ -522,7 +534,7 @@ describe("results keep what the person entered", () => {
     expect(document.activeElement).toBe(heading);
     expect(screen.getByText("주문 초안 작성은 관리자와 영업 담당만 할 수 있습니다.")).toBeTruthy();
     expect(screen.getByRole("link", { name: "주문 목록으로 돌아가기" }).getAttribute("href")).toBe("/o/org-1/orders");
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^SKU 검색/ })).toBeNull();
   });
 
   test("404: the access state says only that the page is not found", async () => {
@@ -612,7 +624,7 @@ describe("a lost answer", () => {
     expect(alert.textContent).toContain("req-91c0aa57");
     expect(alert.querySelector("time")!.textContent).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
     expect(document.activeElement).toBe(alert);
-    expect(skuBox().readOnly).toBe(true);
+    expect(skuLocked()).toBe(true);
     expect(qtyOf(3, 1).readOnly).toBe(true);
     expect(qtyOf(3, 1).value).toBe("5");
     expect(saveButton().disabled).toBe(true);
@@ -672,7 +684,7 @@ describe("a lost answer", () => {
     const alert = await shown("pending-draft-alert");
     expect(alert.textContent).toContain("주문 초안(품목 3개)이 기록됐는지 아직 모릅니다.");
     expect(alert.textContent).toContain("req-lost-1");
-    expect(skuBox().readOnly).toBe(true);
+    expect(skuLocked()).toBe(true);
     expect(saveButton().disabled).toBe(true);
 
     api.apiWrite.mockResolvedValue(ok(orderBody(), 200));
@@ -708,7 +720,7 @@ describe("the warning for an earlier request that was dropped without a result",
     expect(alert.textContent).toContain("req_19d2f4c8");
     expect(within(alert).getByRole("link", { name: "주문 목록 보기" }).getAttribute("href")).toBe("/o/org-1/orders");
     expect(document.activeElement).not.toBe(alert);
-    expect(skuBox().readOnly).toBe(false);
+    expect(skuLocked()).toBe(false);
     expect(browserWriteStore().loadMarker(scope)).toBeNull();
     first.unmount();
 
