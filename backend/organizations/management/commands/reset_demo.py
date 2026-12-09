@@ -6,6 +6,7 @@ seed_demo는 빈 잔고의 조직과 계정만 만들고, 이 명령은 그 위�
 
 import datetime
 import os
+import time
 from contextlib import contextmanager
 from io import StringIO
 from unittest import mock
@@ -13,7 +14,7 @@ from unittest import mock
 from django.contrib.sessions.models import Session
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.db.models import Count
 from django.utils import timezone
 
@@ -70,6 +71,18 @@ ORDERS = {
 }
 
 
+# 방문자의 확정이나 출고와 잠금이 엇갈려 PostgreSQL이 교착(40P01)이나 직렬화 실패(40001)로 트랜잭션을 끊으면
+# 초기화 전체를 다시 한다. 한 트랜잭션이라 끊긴 시도는 아무것도 남기지 않는다.
+RETRYABLE_SQLSTATES = {"40P01", "40001"}
+MAX_ATTEMPTS = 4
+BACKOFF_SECONDS = 1.0
+
+
+def is_retryable(error):
+    """Django가 감싼 DB 오류의 원인(psycopg)이 교착이나 직렬화 실패인지 본다."""
+    return getattr(error.__cause__, "sqlstate", None) in RETRYABLE_SQLSTATES
+
+
 @contextmanager
 def clock(moment):
     """서비스가 읽는 현재 시각을 moment로 고정한다. 서비스가 timezone.now()로 쓰는 시각 열을 시나리오 시각으로 만든다."""
@@ -98,8 +111,16 @@ class Command(BaseCommand):
             raise CommandError("Set DEMO_PASSWORD before running reset_demo.")
 
         # 한 트랜잭션이다. 시나리오 어느 단계에서 실패해도 삭제까지 되돌아가 반쯤 지워진 데모가 남지 않는다.
-        with transaction.atomic():
-            sessions = self.reset(password)
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                with transaction.atomic():
+                    sessions = self.reset(password)
+                break
+            except OperationalError as error:
+                if attempt == MAX_ATTEMPTS or not is_retryable(error):
+                    raise
+                self.stderr.write(f"Reset hit a deadlock or serialization failure; retrying ({attempt}/{MAX_ATTEMPTS - 1}).")
+                time.sleep(BACKOFF_SECONDS * attempt)
         self.report(sessions)
 
     def reset(self, password):

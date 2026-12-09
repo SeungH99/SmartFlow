@@ -9,10 +9,12 @@ import io
 import uuid
 from collections import Counter
 
+import psycopg.errors
 import pytest
 from django.contrib.sessions.models import Session
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import OperationalError
 from django.test import Client
 from django.utils import timezone
 
@@ -72,6 +74,17 @@ def balances_of(org_id):
         balance.product.sku: (balance.on_hand, balance.reserved)
         for balance in StockBalance.objects.filter(org_id=org_id).select_related("product")
     }
+
+
+def expected_numbers(prefix, stamps):
+    """시각 순서의 행마다 {prefix}-{UTC 연도}-{그 해의 순번 6자리}."""
+    counts = Counter()
+    numbers = []
+    for stamp in stamps:
+        year = stamp.astimezone(datetime.timezone.utc).year
+        counts[year] += 1
+        numbers.append(f"{prefix}-{year}-{counts[year]:06d}")
+    return numbers
 
 
 def fingerprint():
@@ -152,7 +165,7 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
         assert Receipt.objects.filter(org_id=org_id).count() == RECEIPT_COUNTS[org_id]
         assert StockMovement.objects.filter(org_id=org_id).count() == MOVEMENT_COUNTS[org_id]
         # 재고 없는 상품이 있고, 전량 예약돼 판매할 수 없는 상품은 없다(판매 가능 수량이 음수인 행도 없다).
-        assert any(on_hand == 0 for on_hand, _ in BALANCES[org_id].values())
+        assert any(on_hand == 0 for on_hand, _ in balances_of(org_id).values())
         assert all(on_hand >= reserved >= 0 for on_hand, reserved in balances_of(org_id).values())
     assert_books_balance()
     # 출고한 주문의 품목마다 SHIP 한 행, 출고하지 않은 주문에는 SHIP이 없다.
@@ -162,13 +175,13 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
     shipped = SalesOrder.objects.filter(status="SHIPPED")
     assert all(order.shipped_by_user_id and order.shipped_at for order in shipped)
 
-    # 입고와 주문 번호는 조직마다 1부터 이어진다(서비스의 번호 규칙).
-    year = timezone.now().astimezone(datetime.timezone.utc).year
-    for org_id, count in RECEIPT_COUNTS.items():
-        numbers = sorted(Receipt.objects.filter(org_id=org_id).values_list("receipt_no", flat=True))
-        assert numbers == [f"RC-{year}-{n:06d}" for n in range(1, count + 1)]
-    orders_a = list(SalesOrder.objects.filter(org_id=ORG_A_ID).order_by("order_no"))
-    assert [order.order_no for order in orders_a] == [f"SO-{year}-{n:06d}" for n in range(1, 7)]
+    # 번호의 연도는 실행 시각이 아니라 행의 시각(UTC)이 정한다. 시나리오는 과거 시각으로 만들므로 연초에는 해가 갈린다.
+    # 번호는 조직마다 연도별로 1부터 이어진다(서비스의 번호 규칙).
+    for org_id in RECEIPT_COUNTS:
+        receipts = Receipt.objects.filter(org_id=org_id).order_by("received_at")
+        assert [r.receipt_no for r in receipts] == expected_numbers("RC", [r.received_at for r in receipts])
+    orders_a = list(SalesOrder.objects.filter(org_id=ORG_A_ID).order_by("created_at"))
+    assert [order.order_no for order in orders_a] == expected_numbers("SO", [o.created_at for o in orders_a])
     assert [order.status for order in orders_a] == ["SHIPPED", "SHIPPED", "CONFIRMED", "CONFIRMED", "DRAFT", "DRAFT"]
 
     assert "Demo organizations reset to the fixed scenario." in output
@@ -344,3 +357,69 @@ def test_failure_in_the_scenario_rolls_the_whole_reset_back(monkeypatch):
 
     assert fingerprint() == before
     assert SalesOrder.objects.filter(pk=dirty.pk).exists()
+
+
+def deadlock(message="deadlock detected"):
+    """Django가 감싸는 모양 그대로의 오류: django.db.OperationalError, 원인은 psycopg의 DeadlockDetected(40P01)."""
+    error = OperationalError(message)
+    error.__cause__ = psycopg.errors.DeadlockDetected(message)
+    return error
+
+
+def fail_first_attempts(monkeypatch, failures, error):
+    """reset_demo의 한 시도를 처음 failures번 오류로 끝낸다. 시도마다 진짜 삭제를 하고 난 뒤라 되돌림도 확인된다."""
+    sleeps = []
+    attempts = []
+    original = reset_demo.Command.reset
+
+    def flaky(self, password):
+        attempts.append(1)
+        result = original(self, password)
+        if len(attempts) <= failures:
+            raise error
+        return result
+
+    monkeypatch.setattr(reset_demo.Command, "reset", flaky)
+    monkeypatch.setattr(reset_demo.time, "sleep", sleeps.append)
+    return attempts, sleeps
+
+
+def test_deadlock_retries_the_whole_reset_and_ends_in_the_fixed_scenario(monkeypatch):
+    reset()
+    expected = fingerprint()
+    make_order(ORG_A_ID, [("MUG-350-CR", 1)], status="CONFIRMED")
+    attempts, sleeps = fail_first_attempts(monkeypatch, 2, deadlock())
+
+    errors = io.StringIO()
+    call_command("reset_demo", "--yes", stdout=io.StringIO(), stderr=errors)
+
+    assert len(attempts) == 3
+    assert sleeps == [1.0, 2.0]
+    assert "retrying (1/3)" in errors.getvalue() and "retrying (2/3)" in errors.getvalue()
+    assert fingerprint() == expected
+    assert_books_balance()
+
+
+def test_deadlock_gives_up_after_the_last_attempt(monkeypatch):
+    reset()
+    dirty = make_order(ORG_A_ID, [("MUG-350-CR", 1)], status="CONFIRMED")
+    attempts, sleeps = fail_first_attempts(monkeypatch, 99, deadlock())
+
+    with pytest.raises(OperationalError, match="deadlock"):
+        reset()
+
+    assert len(attempts) == reset_demo.MAX_ATTEMPTS
+    assert len(sleeps) == reset_demo.MAX_ATTEMPTS - 1
+    # 끊긴 시도는 모두 되돌아가 방문자의 주문이 그대로 있다.
+    assert SalesOrder.objects.filter(pk=dirty.pk).exists()
+
+
+def test_other_database_errors_are_not_retried(monkeypatch):
+    reset()
+    attempts, sleeps = fail_first_attempts(monkeypatch, 99, OperationalError("connection lost"))
+
+    with pytest.raises(OperationalError, match="connection lost"):
+        reset()
+
+    assert len(attempts) == 1
+    assert sleeps == []

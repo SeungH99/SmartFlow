@@ -135,8 +135,10 @@ docker compose exec -T backend python manage.py seed_demo
 
 ```sh
 cd /opt/smartflow/app
-sudo SMARTFLOW_TAG=$(sudo cat /opt/smartflow/state/LAST_GOOD) docker compose run --rm backend python manage.py reset_demo --yes
+sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD) docker compose run --rm backend python manage.py reset_demo --yes'
 ```
+
+`flock`은 배포(`deploy/deploy.sh`)와 같은 잠금 파일을 써서 배포 중에는 기다립니다. 자세한 내용은 [deploy/README.md](deploy/README.md)에 있습니다.
 
 ## 스모크 확인
 

@@ -242,6 +242,7 @@ Resources:
                 Resource: '*'
 
 Outputs:
+  # CloudFormation 콘솔이 Outputs의 한글 설명을 ???로 보여 주므로(2026-12-09 확인) 설명은 영어로 적는다.
   InstanceId:
     Description: EC2 instance ID. Put it in the GitHub secret DEPLOY_INSTANCE_ID.
     Value: !Ref Instance

@@ -11,7 +11,7 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 | `deploy/aws/skeleton.yaml` | EC2, 보안 그룹, Elastic IP, 인스턴스 역할, GitHub OIDC 배포 역할을 만드는 CloudFormation 템플릿 |
 | `deploy/nginx/prod.conf.template` | 80 → 443 리다이렉트, TLS, 모르는 Host 거부 |
 | `deploy/issue-cert.sh` | EC2에서 첫 Let's Encrypt 인증서 발급 |
-| `deploy/deploy.sh` | 한 커밋 배포: DB 스냅샷 → 이미지 받기 → migrate와 기동 → smoke → `LAST_GOOD` 기록, 실패하면 되돌리기 |
+| `deploy/deploy.sh` | 한 커밋 배포: `deploy.lock` 잠금 → DB 스냅샷 → 이미지 받기 → migrate와 기동 → smoke → `LAST_GOOD` 기록, 실패하면 되돌리기 |
 | `deploy/smoke.sh` | 배포된 스택을 바깥에서 확인 |
 | `deploy/dev-cert.sh` | 로컬과 CI용 자체 서명 인증서 |
 | `deploy/tests/test_deploy.sh` | `deploy.sh`의 순서와 되돌리기 테스트(가짜 docker와 git 사용) |
@@ -97,19 +97,23 @@ sudo SMARTFLOW_TAG=$(sudo cat /opt/smartflow/state/LAST_GOOD) docker compose ps
 
 ## 공개 데모 초기화
 
-`.github/workflows/demo-reset.yml`이 매일 19:00 UTC(04:00 KST)에 실행됩니다. Deploy 워크플로와 같은 Secrets(`AWS_DEPLOY_ROLE_ARN`, `DEPLOY_INSTANCE_ID`)와 OIDC 역할을 쓰고, `main`에서만 돌며, 배포와 같은 `concurrency` 그룹(`deploy`)이라 배포 중에는 기다립니다. SSM으로 아래 명령을 실행하고 종료 코드가 0이 아니면 작업이 실패합니다. 새 AWS 설정은 필요 없습니다.
+`.github/workflows/demo-reset.yml`이 매일 19:00 UTC(04:00 KST)에 실행됩니다. Deploy 워크플로와 같은 Secrets(`AWS_DEPLOY_ROLE_ARN`, `DEPLOY_INSTANCE_ID`)와 OIDC 역할을 쓰고 `main`에서만 돕니다. 새 AWS 설정은 필요 없습니다. SSM으로 아래 명령을 실행하고 종료 코드가 0이 아니면 작업이 실패합니다.
 
 ```sh
-cd /opt/smartflow/app && SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD) docker compose run --rm -T backend python manage.py reset_demo --yes
+cd /opt/smartflow/app && flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD); export SMARTFLOW_TAG; docker compose run --rm -T backend python manage.py help reset_demo > /dev/null || { echo reset_demo is not in the deployed image. Run the Deploy workflow once, then run this again. >&2; exit 1; }; docker compose run --rm -T backend python manage.py reset_demo --yes'
 ```
+
+- 배포와 겹치지 않게 서버에서 막습니다. `deploy/deploy.sh`와 위 명령이 같은 파일(`/opt/smartflow/state/deploy.lock`)을 `flock`으로 잠그므로, 배포 중이면 초기화가, 초기화 중이면 배포가 최대 10분 기다립니다. 그래도 못 얻으면 실패합니다. 이미지 태그(`LAST_GOOD`)는 잠금을 얻은 뒤에 읽습니다. 워크플로의 `concurrency` 그룹은 `deploy`와 따로 `demo-reset`입니다. 그룹을 같이 쓰면 GitHub가 그룹마다 대기 실행을 하나만 두어서, 대기 중인 초기화가 대기 중인 배포를 밀어낼 수 있습니다.
+- 이 워크플로를 병합한 뒤 Deploy를 한 번 실행해야 합니다. 서버에 있는 이전 이미지에는 `reset_demo`가 없어서 그전에는 매일 밤 작업이 실패합니다. 그때 로그에 "reset_demo is not in the deployed image"가 나옵니다.
+- 방문자의 요청과 잠금이 엇갈려 PostgreSQL이 교착이나 직렬화 실패로 트랜잭션을 끊으면 `reset_demo`가 전체를 다시 합니다(최대 4번, 1초씩 늘려 기다림). 끊긴 시도는 아무것도 남기지 않습니다.
 
 `reset_demo`는 데모 조직 둘의 주문, 입고, 원장, 멱등 키를 지우고 고정 시나리오를 다시 만들며, 데모 계정의 비밀번호를 `.env`의 `DEMO_PASSWORD`로 되돌리고 데모 계정의 로그인 세션을 지웁니다. 데모 조직이 아닌 조직은 건드리지 않습니다. 한 트랜잭션이라 실패하면 삭제도 되돌아갑니다. 첫 배포 뒤 `seed_demo`를 따로 실행하지 않아도 되고, 이 명령이 조직, 계정, 상품을 만듭니다.
 
-바로 초기화하려면 Actions에서 Demo reset을 `main`으로 수동 실행하거나, SSM 세션에서 `sudo`로 같은 명령을 실행합니다. DB 스냅샷은 만들지 않습니다. 데모 데이터는 가상이라 되살릴 필요가 없습니다.
+바로 초기화하려면 Actions에서 Demo reset을 `main`으로 수동 실행하거나, SSM 세션에서 `sudo`로 같은 잠금을 잡고 실행합니다. DB 스냅샷은 만들지 않습니다. 데모 데이터는 가상이라 되살릴 필요가 없습니다.
 
 ```sh
 cd /opt/smartflow/app
-sudo SMARTFLOW_TAG=$(sudo cat /opt/smartflow/state/LAST_GOOD) docker compose run --rm backend python manage.py reset_demo --yes
+sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD) docker compose run --rm backend python manage.py reset_demo --yes'
 ```
 
 ## 인증서 갱신
