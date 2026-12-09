@@ -230,7 +230,9 @@ after_balance=$(call warehouse-a GET "$(org)/stock-balances/?sku=$SKU")
 after_movements=$(call warehouse-a GET "$(org)/stock-movements/?product_id=$product_id")
 after_orders=$(call sales-a GET "$(org)/orders/")
 after_detail=$(call sales-a GET "$(org)/orders/$order_id/")
-[ "$after_balance" = "$balance" ] || fail "시드 재실행이 잔고를 바꿨습니다."
+# 잔고 목록의 as_of는 응답을 읽은 서버 시각이라 요청마다 달라진다(이슈 #57). 그 필드만 빼고 비교한다.
+without_as_of() { sed -E 's/"as_of": ?"[^"]*", ?//'; }
+[ "$(without_as_of <<<"$after_balance")" = "$(without_as_of <<<"$balance")" ] || fail "시드 재실행이 잔고를 바꿨습니다."
 [ "$after_movements" = "$movements" ] || fail "시드 재실행이 이력을 바꿨습니다."
 [ "$after_orders" = "$orders" ] || fail "시드 재실행이 주문 목록을 바꿨습니다."
 [ "$after_detail" = "$detail" ] || fail "시드 재실행이 주문 상세를 바꿨습니다."
