@@ -15,6 +15,8 @@
 | A1 | 입고, 초안, 확정, 출고 후 잔고 실재고/예약/판매 가능이 1/0/1 -> 1/1/0 -> 0/0/0이고 SHIP 원장 1행이 남는다 | 1/0/1 -> 1/1/0 -> 0/0/0, DRAFT -> CONFIRMED -> SHIPPED, v1 -> v2 -> v3, RESERVE 1행 SHIP 1행 | 1/0/1 -> 1/1/0 -> 0/0/0, DRAFT -> CONFIRMED -> SHIPPED, v1 -> v2 -> v3, RESERVE 1행 SHIP 1행 | `docker compose exec -T backend pytest tests/test_order_ship.py::test_one_line_order_goes_from_receipt_to_shipment_through_the_api` | [test_order_ship.py](backend/tests/test_order_ship.py) |
 | A1 | 입고 한 건이 실재고 +q, 예약 유지, 입고 1행, RECEIPT 원장 1행을 만든다 | 201, on_hand 7->12, reserved 3, 입고 1, 원장 1 | 201, on_hand 7->12, reserved 3, 입고 1, 원장 1 | `docker compose exec -T backend pytest tests/test_receipts.py::test_receipt_increases_on_hand_keeps_reserved_and_writes_one_ledger_row` | [test_receipts.py](backend/tests/test_receipts.py) |
 | A1 | 입고 번호는 RC-연도-6자리이고 응답과 원장 출처에 같은 값이 나온다 | RC-연도-000001, RC-연도-000002, 원장 출처 일치 | RC-연도-000001, RC-연도-000002, 원장 출처 일치 | `docker compose exec -T backend pytest tests/test_receipts.py::test_receipt_number_has_the_format_and_counts_up_from_one_in_the_response_row_and_ledger` | [test_receipts.py](backend/tests/test_receipts.py) |
+| A1 | reset_demo가 입고, 주문, 확정, 출고를 서비스로 쌓아도 상품별 원장 합계가 잔고와 같다 | 조직 a 6건(출고 2 확정 2 초안 2) 잔고 6개, 조직 b 3건(1 1 1) 잔고 3개, 원장 16행과 7행, 장부 일치 | 조직 a 6건(출고 2 확정 2 초안 2) 잔고 6개, 조직 b 3건(1 1 1) 잔고 3개, 원장 16행과 7행, 장부 일치 | `docker compose exec -T backend pytest tests/test_reset_demo.py::test_builds_the_fixed_scenario_with_balanced_books` | [test_reset_demo.py](backend/tests/test_reset_demo.py) |
+| A1 | reset_demo를 두 번 실행하면 방문자가 남긴 주문, 입고, 멱등 키, 상품이 지워지고 같은 건수와 잔고가 된다 | 주문 9, 입고 7, 원장 23, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고 | 주문 9, 입고 7, 원장 23, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고 | `docker compose exec -T backend pytest tests/test_reset_demo.py::test_second_run_gives_the_same_counts_and_balances_and_removes_leftovers` | [test_reset_demo.py](backend/tests/test_reset_demo.py) |
 | A2 | 재고 1개에 두 주문을 동시에 확정하면 하나만 200, 다른 하나는 409 INSUFFICIENT_STOCK이다 | 200 하나, 409 하나(available 0), RESERVE 1행, reserved 1 | 200 하나, 409 하나(available 0), RESERVE 1행, reserved 1 | `docker compose exec -T backend pytest tests/test_order_confirm.py::test_two_orders_competing_for_one_unit_exactly_one_wins` | [test_order_confirm.py](backend/tests/test_order_confirm.py) |
 | A2 | 동시 입고 2건의 입고 번호는 겹치지 않는다 | 000001, 000002 | 000001, 000002 | `docker compose exec -T backend pytest tests/test_receipts.py::test_concurrent_receipts_of_different_products_get_different_numbers` | [test_receipts.py](backend/tests/test_receipts.py) |
 | A2b | 같은 version으로 편집과 확정이 경쟁하면 정확히 하나만 성공하고 최종 version은 2다 | 200 하나, 409 ORDER_STATE_CONFLICT 하나, version 2 | 200 하나, 409 ORDER_STATE_CONFLICT 하나, version 2 | `docker compose exec -T backend pytest tests/test_order_confirm.py::test_edit_and_confirm_with_the_same_version_race_has_exactly_one_winner` | [test_order_confirm.py](backend/tests/test_order_confirm.py) |
@@ -41,6 +43,7 @@
 | A5 | 재고 잔고 목록과 건수에 다른 조직 행이 섞이지 않는다 | 다른 조직 행 0건 | 다른 조직 행 0건 | `docker compose exec -T backend pytest tests/test_read_api.py::test_balances_do_not_mix_organizations` | [test_read_api.py](backend/tests/test_read_api.py) |
 | A5 | 다른 조직의 product_id, receipt_id 필터는 정보 없는 404다 | 404 NOT_FOUND x4 | 404 NOT_FOUND x4 | `docker compose exec -T backend pytest tests/test_read_api.py::test_movements_unknown_or_foreign_ids_are_not_found_without_details` | [test_read_api.py](backend/tests/test_read_api.py) |
 | A5 | 원장 목록과 건수에 다른 조직 행이 섞이지 않는다 | 다른 조직 행 0건 | 다른 조직 행 0건 | `docker compose exec -T backend pytest tests/test_read_api.py::test_movements_do_not_mix_organizations` | [test_read_api.py](backend/tests/test_read_api.py) |
+| A5 | reset_demo는 데모 조직만 바꾸고 다른 조직의 상품, 주문, 입고, 원장, 잔고, 멱등 키, 사용자, 세션은 그대로 둔다 | 다른 조직 행 변화 0, 비밀번호와 세션 유지 | 다른 조직 행 변화 0, 비밀번호와 세션 유지 | `docker compose exec -T backend pytest tests/test_reset_demo.py::test_non_demo_organization_and_users_are_untouched` | [test_reset_demo.py](backend/tests/test_reset_demo.py) |
 | A8 | 주문 수정에서 빈 품목, 21개, 중복 SKU, 수량 0·소수·상한 초과는 400이고 DRAFT 주문, 품목, 잔고, 키는 그대로다 | 400 INVALID_INPUT x6, 변화 0, 같은 버전 1로 경계 수량 1과 1,000,000 수정은 200 v2 | 400 INVALID_INPUT x6, 변화 0, 같은 버전 1로 경계 수량 1과 1,000,000 수정은 200 v2 | `docker compose exec -T backend pytest tests/test_boundary_inputs.py::test_invalid_update_lines_are_400_and_leave_the_draft_balances_and_keys_untouched` | [test_boundary_inputs.py](backend/tests/test_boundary_inputs.py) |
 | A8 | 같은 updated_at 주문 5건이 쪽 경계에 걸쳐도 cursor로 이어 붙인 순서가 전체 순서와 같고 빠지거나 겹치는 행이 없다 | 3+3+1행, 전체 순서와 같음(updated_at 내림차순, 같으면 id 내림차순), 중복 0, 되돌아가면 같은 쪽, page는 400 | 3+3+1행, 전체 순서와 같음(updated_at 내림차순, 같으면 id 내림차순), 중복 0, 되돌아가면 같은 쪽, page는 400 | `docker compose exec -T backend pytest tests/test_boundary_inputs.py::test_pages_keep_the_order_when_updated_at_ties_straddle_the_page_boundary` | [test_boundary_inputs.py](backend/tests/test_boundary_inputs.py) |
 | A9 | 같은 SKU를 담은 주문 10건을 동시에 확정하면 재고 10개만큼만 200이고 나머지는 409 INSUFFICIENT_STOCK이다 | 200 10건, 409 0건, reserved 10, RESERVE 10행 | 200 10건, 409 0건, reserved 10, RESERVE 10행 | `docker compose exec -T backend pytest tests/test_confirm_contention.py::test_ten_concurrent_confirms_on_one_sku_succeed_exactly_as_stock_allows` | [test_confirm_contention.py](backend/tests/test_confirm_contention.py) |
@@ -106,6 +109,36 @@ docker compose exec -T backend python manage.py seed_demo
 | `no-org` | 접속할 수 있는 조직이 없다는 안내 표시 |
 
 같은 데이터베이스에서 시드를 다시 실행하면 기존 계정, 비밀번호, 조직 및 멤버십을 보존합니다. `docker compose down`으로 서비스를 종료하면 PostgreSQL 볼륨에 데이터가 남습니다. 가상 데이터를 모두 지우고 빈 DB에서 다시 시작하려면 `docker compose down --volumes`로 볼륨을 삭제한 뒤 로컬 실행과 시드 절차를 다시 수행합니다.
+
+## 공개 데모
+
+운영 서버(`erp` 하위 도메인)는 누구나 써 볼 수 있는 데모로 공개합니다. 데이터는 모두 가상이고, 데모 계정과 비밀번호는 공개돼 있습니다(2026-12-09 사용자 결정). 비밀번호는 저장소에 없고 포트폴리오 메인 페이지에 적혀 있습니다. 서버의 `.env`에는 `DEMO_PASSWORD`로만 있습니다.
+
+| 계정 | 조직과 역할 | 할 수 있는 일 |
+| --- | --- | --- |
+| `admin-a` | 새봄유통, 관리자 | 모두 할 수 있습니다. 주문 작성, 수정, 확정, 출고와 입고 |
+| `sales-a` | 새봄유통, 영업 | 주문 작성, 수정, 확정. 출고와 입고는 거절됩니다(403) |
+| `warehouse-a` | 새봄유통, 창고 | 입고와 출고(단건, 일괄). 주문 작성과 확정은 거절됩니다(403) |
+
+조회(주문, 상품, 재고 잔고, 재고 이력)는 세 계정 모두 할 수 있습니다. `admin-b`(한빛유통 관리자), `multi`(두 조직), `no-org`(조직 없음) 계정도 있습니다.
+
+매일 04:00 KST(19:00 UTC)에 [Demo reset 워크플로](.github/workflows/demo-reset.yml)가 서버에서 `reset_demo`를 실행해 두 조직을 고정 시나리오로 되돌립니다. 방문자가 만든 주문, 입고, 재고 변경은 그때 모두 사라집니다. 데모 계정의 로그인 세션도 지워지므로 그 시각에는 다시 로그인해야 합니다. 시나리오:
+
+| 조직 | 주문 | 입고 | 재고 |
+| --- | --- | --- | --- |
+| 새봄유통 | 6건: 출고 2, 확정 2, 초안 2 | 5건 | 상품 6개, 판매 가능 수량이 0인 상품 1개(`RUG-120-NV`), 많이 예약된 상품 `BSK-RTN-M`(10개 중 8개 예약) |
+| 한빛유통 | 3건: 출고 1, 확정 1, 초안 1 | 2건 | 상품 3개, 재고 없는 상품 1개(`MAT-6090-GR`) |
+
+시각은 최근 7일에 퍼져 있고, 입고, 확정, 출고는 실제 도메인 서비스로 만들어 상품별 원장 합계가 잔고와 맞습니다. 두 번 실행해도 건수와 잔고가 같습니다. 데모 조직이 아닌 조직의 데이터는 건드리지 않습니다.
+
+운영자가 바로 되돌리려면 GitHub Actions에서 Demo reset 워크플로를 `main`으로 수동 실행하거나, SSM 세션에서 아래 명령을 실행합니다(`--yes`가 없으면 거절됩니다). 로컬 개발 환경에서는 `docker compose exec -T backend python manage.py reset_demo --yes`입니다. 로컬에서 쓰던 가상 주문도 지워지므로 개발 중인 데이터가 있으면 실행하지 않습니다.
+
+```sh
+cd /opt/smartflow/app
+sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD) docker compose run --rm backend python manage.py reset_demo --yes'
+```
+
+`flock`은 배포(`deploy/deploy.sh`)와 같은 잠금 파일을 써서 배포 중에는 기다립니다. 자세한 내용은 [deploy/README.md](deploy/README.md)에 있습니다.
 
 ## 스모크 확인
 

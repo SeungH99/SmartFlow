@@ -242,14 +242,15 @@ Resources:
                 Resource: '*'
 
 Outputs:
+  # CloudFormation 콘솔이 Outputs의 한글 설명을 ???로 보여 주므로(2026-12-09 확인) 설명은 영어로 적는다.
   InstanceId:
-    Description: EC2 인스턴스 ID다. GitHub Secrets의 DEPLOY_INSTANCE_ID에 넣는다.
+    Description: EC2 instance ID. Put it in the GitHub secret DEPLOY_INSTANCE_ID.
     Value: !Ref Instance
 
   ElasticIpAddress:
-    Description: Elastic IP 주소다. 호스트 이름의 A 레코드가 이 주소를 가리키게 한다.
+    Description: Elastic IP address. Point the A record of the host name at it.
     Value: !GetAtt ElasticIp.PublicIp
 
   DeployRoleArn:
-    Description: GitHub Actions 배포 역할의 ARN이다. GitHub Secrets의 AWS_DEPLOY_ROLE_ARN에 넣는다.
+    Description: ARN of the GitHub Actions deploy role. Put it in the GitHub secret AWS_DEPLOY_ROLE_ARN.
     Value: !GetAtt DeployRole.Arn

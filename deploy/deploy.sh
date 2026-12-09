@@ -20,6 +20,13 @@ main() {
   host=$(setting SMARTFLOW_HOST)
   [ -n "$state_dir" ] || { echo ".env에 SMARTFLOW_STATE_DIR를 설정하세요" >&2; return 1; }
   [ -n "$host" ] || { echo ".env에 SMARTFLOW_HOST를 설정하세요" >&2; return 1; }
+
+  # 상태 디렉터리의 deploy.lock을 쥐고 끝까지 간다(프로세스가 끝나면 풀린다). 공개 데모 초기화(demo-reset.yml)가
+  # 같은 파일을 flock으로 잠가서, 배포 중에는 초기화가 기다리고 초기화 중에는 배포가 기다린다.
+  mkdir -p "$state_dir"
+  exec 9> "$state_dir/deploy.lock"
+  flock -w 600 9 || { echo "다른 작업(데모 초기화 등)이 deploy.lock을 10분 넘게 쥐고 있다. 배포를 시작하지 않는다." >&2; return 1; }
+
   local last_good_file=$state_dir/LAST_GOOD
   local last_good=""
   if [ -f "$last_good_file" ]; then last_good=$(cat "$last_good_file"); fi

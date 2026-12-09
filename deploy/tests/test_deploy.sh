@@ -45,7 +45,13 @@ case "$2" in
   up) echo "up $SMARTFLOW_TAG" >> "$STUB/calls" ;;
 esac
 STUB
-  chmod +x "$work/app/deploy/smoke.sh" "$work/bin/git" "$work/bin/docker"
+  # flock은 Windows의 Git Bash에 없다. 호출 인자만 locks 파일에 적고, flock_fails 파일이 있으면 시간 초과처럼 1로 끝난다.
+  cat > "$work/bin/flock" <<'STUB'
+#!/usr/bin/env bash
+echo "flock $*" >> "$STUB/locks"
+[ ! -f "$STUB/flock_fails" ]
+STUB
+  chmod +x "$work/app/deploy/smoke.sh" "$work/bin/git" "$work/bin/docker" "$work/bin/flock"
 }
 
 deploy() {
@@ -72,6 +78,8 @@ setup
 check "첫 배포: 종료 코드" "$(deploy aaa)" 0
 check "첫 배포: 받기 → 기동 → smoke 순서" "$(calls)" "pull aaa;up aaa;smoke aaa erp.demo.example;prune;"
 check "첫 배포: LAST_GOOD 기록" "$(last_good)" aaa
+check "첫 배포: 상태 디렉터리의 deploy.lock을 잠금" "$(cat "$work/stub/locks")" "flock -w 600 9"
+check "첫 배포: 잠금 파일이 상태 디렉터리에 있음" "$(test -f "$work/state/deploy.lock" && echo yes || echo no)" yes
 check "첫 배포: DB가 없으면 스냅샷 없음" "$(ls "$work/state/snapshots" 2>/dev/null | wc -l | tr -d ' ')" 0
 
 touch "$work/stub/db_running"
@@ -113,6 +121,12 @@ check "스냅샷 실패: 0이 아닌 종료 코드" "$(deploy bbb)" 1
 check "스냅샷 실패: 배포를 시작하지 않음" "$(calls)" ""
 check "스냅샷 실패: 실패한 덤프 파일을 남기지 않음" "$(ls "$work/state/snapshots" | wc -l | tr -d ' ')" 0
 check "스냅샷 실패: LAST_GOOD 유지" "$(last_good)" aaa
+
+setup
+touch "$work/stub/flock_fails"
+check "잠금 시간 초과: 0이 아닌 종료 코드" "$(deploy aaa)" 1
+check "잠금 시간 초과: 아무것도 하지 않음" "$(calls)" ""
+check "잠금 시간 초과: LAST_GOOD 없음" "$(last_good)" none
 
 if [ "$failures" -gt 0 ]; then
   echo "deploy.sh 테스트 실패: $failures건" >&2
