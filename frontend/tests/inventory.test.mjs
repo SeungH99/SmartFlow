@@ -138,7 +138,7 @@ test("lib/inventory.ts stays erasable: relative .ts imports only (CRLF-safe read
   assert.doesNotMatch(source, /\benum\s|\bnamespace\s/);
 });
 
-test("SKU combobox read: stock balances by prefix, at most 20 at a time (G14)", () => {
+test("SKU lookup by prefix: stock balances, at most 20 at a time (G14; the receipt form reads its picked product with it)", () => {
   assert.equal(skuSearchPageSize, 20);
   assert.equal(skuSearchPath(orgId, ""), "/api/v1/organizations/org-1/stock-balances/?page_size=20");
   assert.equal(skuSearchPath(orgId, "TWL-40"), "/api/v1/organizations/org-1/stock-balances/?page_size=20&sku=TWL-40");

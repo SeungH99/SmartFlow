@@ -147,13 +147,14 @@ export function takeReceiptFlash(
 }
 
 // ---------------------------------------------------------------------------------------------
-// ERP-S04 (receipt registration): the SKU combobox read, the leave dialog words and the way back to ERP-S03.
+// ERP-S04 (receipt registration): the read of one product's balance by its SKU, the leave dialog words and the way back to ERP-S03.
 
-// The combobox shows at most 20 products at a time (task brief, DESIGN SkuCombobox).
+// A read by SKU prefix returns at most 20 products. (The picker modal reads 8 at a time: skuPickerPageSize below.)
 export const skuSearchPageSize = 20;
 
-// Rulings G14: the SKU list is the stock balances of the organization, read by SKU prefix (the backend lowercases and
-// matches the start of the SKU). An empty prefix is the first 20 products.
+// The stock balances of the organization read by SKU prefix (the backend lowercases and matches the start of the SKU). The
+// receipt form reads the product it just picked with it (its real stock and the server's time), and ERP-S07 reads the
+// reference numbers of the lines it shows. An empty prefix is the first 20 products.
 export function skuSearchPath(orgId: string, prefix: string): string {
   const query = new URLSearchParams({ page_size: String(skuSearchPageSize) });
   if (prefix) query.set("sku", prefix);

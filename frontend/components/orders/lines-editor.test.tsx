@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -27,7 +27,7 @@ function balance(n: number, onHand = 1000, reserved = 0) {
 }
 // p-1 sells 1,240, p-2 nothing, p-3 36.
 const all = [balance(1, 1280, 40), balance(2, 300, 300), balance(3, 46, 10), ...Array.from({ length: 22 }, (_, index) => balance(index + 4))];
-const stockPage = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, results });
+const stockPage = (results: unknown[]) => ({ count: results.length, next_cursor: null, previous_cursor: null, as_of: "2026-12-09T07:38:00Z", results });
 const ok = (data: unknown): ApiResult => ({ kind: "success", status: 200, data }) as ApiResult;
 
 function line(n: number, quantityText = "", available?: number): DraftLine {
@@ -73,9 +73,11 @@ beforeEach(() => {
   api.apiFetch.mockReset();
   api.apiFetch.mockImplementation(async (path: string) => {
     const query = new URL(path, "http://localhost").searchParams;
-    const prefix = (query.get("sku") ?? "").toLowerCase();
+    // `sku` is a SKU prefix; the picker modal's `q` is a SKU prefix or part of a name.
+    const prefix = (query.get("sku") ?? query.get("q") ?? "").toLowerCase();
     const size = Number(query.get("page_size") ?? 50);
-    return ok(stockPage(all.filter((row) => row.product.sku.toLowerCase().startsWith(prefix)).slice(0, size)));
+    const found = all.filter((row) => row.product.sku.toLowerCase().startsWith(prefix) || (query.has("q") && row.product.name.includes(prefix)));
+    return ok(stockPage(found.slice(0, size)));
   });
 });
 
@@ -83,18 +85,31 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const skuBox = () => screen.getByRole("combobox", { name: /SKU 검색/ }) as HTMLInputElement;
+// The SKU field is a button that opens the picker modal; it is named by the label and the value it shows.
+const skuBox = () => screen.getByRole("button", { name: /^SKU 검색/ }) as HTMLButtonElement;
+const skuLocked = () => skuBox().getAttribute("aria-disabled") === "true";
 const addButton = () => screen.getByRole("button", { name: /품목 추가/ }) as HTMLButtonElement;
 const qtyOf = (n: number, row = n) => screen.getByRole("textbox", { name: `${row}행 TWL-${4000 + n} 수량` }) as HTMLInputElement;
 const rowKeys = () => [...document.querySelectorAll("[data-line-key]")].map((node) => node.getAttribute("data-line-key"));
 
-async function add(user: ReturnType<typeof userEvent.setup>, n: number) {
+// Opens the picker modal, searches the SKU of product n, picks it with Enter and waits for the modal to leave.
+async function choose(user: ReturnType<typeof userEvent.setup>, n: number) {
   const sku = `TWL-${4000 + n}`;
   await user.click(skuBox());
-  await user.clear(skuBox());
-  await user.type(skuBox(), sku);
-  await screen.findByRole("option", { name: new RegExp(sku) });
+  const modal = await screen.findByRole("dialog");
+  await user.type(within(modal).getByRole("combobox"), sku);
+  await waitFor(() => {
+    const rows = within(modal).queryAllByRole("option");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain(sku);
+    expect(within(modal).getByRole("listbox").getAttribute("aria-busy")).toBeNull();
+  });
   await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+
+async function add(user: ReturnType<typeof userEvent.setup>, n: number) {
+  await choose(user, n);
   await user.click(addButton());
 }
 
@@ -128,7 +143,7 @@ describe("adding a line", () => {
     expect(rows.map((row) => within(row).getAllByRole("cell")[1].textContent)).toEqual(["TWL-4003", "TWL-4001"]);
     expect(rows[0].textContent).toContain("수건 3호");
     expect(screen.getByRole("heading", { level: 2, name: "품목 2 / 20" })).toBeTruthy();
-    expect(skuBox().value).toBe("");
+    expect(skuBox().textContent).toContain("SKU를 검색해 선택하세요");
     expect(document.activeElement).toBe(qtyOf(1, 2));
     expect(qtyOf(1, 2).value).toBe("");
     expect(screen.queryByText("아직 품목이 없습니다")).toBeNull();
@@ -144,23 +159,27 @@ describe("adding a line", () => {
     expect(cells[1].querySelector(".text-warning-text")).toBeNull();
   });
 
-  test("[품목 추가] with nothing picked says to pick from the list, moves no focus (it stays on the button) and adds nothing", async () => {
+  test("[품목 추가] with nothing picked says to pick, moves no focus (it stays on the button), opens no modal and adds nothing", async () => {
     const user = userEvent.setup();
     render(<Harness />);
     await user.click(addButton());
-    expect(screen.getByText("SKU를 목록에서 선택하세요.")).toBeTruthy();
-    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+    const message = screen.getByText("SKU를 선택하세요.", { selector: "p[id]" });
+    // No aria-invalid on the trigger: its border, the message with its icon and aria-describedby say it.
+    expect(skuBox().hasAttribute("aria-invalid")).toBe(false);
+    expect(skuBox().className).toContain("border-invalid");
+    expect(skuBox().getAttribute("aria-describedby")).toContain(message.id);
+    expect(message.querySelector("svg")).toBeTruthy();
     expect(document.activeElement).toBe(addButton());
-    // The list stays shut so it does not cover the message.
     expect(skuBox().getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.apiFetch).not.toHaveBeenCalled();
     expect(rowKeys()).toEqual([]);
-    // A typed text that was never picked is no SKU either.
-    await user.type(skuBox(), "TWL-4001");
-    expect(screen.queryByText("SKU를 목록에서 선택하세요.")).toBeNull();
-    await user.click(addButton());
-    expect(screen.getByText("SKU를 목록에서 선택하세요.")).toBeTruthy();
-    expect(rowKeys()).toEqual([]);
+    // A pick answers the message.
+    await choose(user, 1);
+    expect(screen.queryByText("SKU를 선택하세요.", { selector: "p[id]" })).toBeNull();
+    expect(skuBox().className).not.toContain("border-invalid");
+    expect(skuBox().textContent).toContain("TWL-4001");
+    expect(screen.getByText("수건 1호", { selector: "p span" })).toBeTruthy();
   });
 
   test("the message of a failed [품목 추가] is read once by an assertive line and the search shakes again on every failed press", async () => {
@@ -170,7 +189,7 @@ describe("adding a line", () => {
     const shake = watchShake(skuBox().closest<HTMLElement>("[data-shake]")!);
     expect(region().textContent).toBe("");
     await user.click(addButton());
-    expect(region().textContent).toBe("SKU 검색: SKU를 목록에서 선택하세요.");
+    expect(region().textContent).toBe("SKU 검색: SKU를 선택하세요.");
     expect(shake.count()).toBe(1);
     const first = region().firstElementChild;
     await user.click(addButton());
@@ -209,18 +228,16 @@ describe("adding a line", () => {
     expect(empty.count()).toBe(1);
   });
 
-  test("a text typed but never picked keeps its message and the announcement but does not shake; only an empty search does", async () => {
+  test("the empty trigger shakes on every failed press, also after a line was added; a picked one does not shake", async () => {
     const user = userEvent.setup();
     render(<Harness initial={[line(1)]} />);
     const shake = watchShake(skuBox().closest<HTMLElement>("[data-shake]")!);
-    // Empty search, nothing picked: shakes.
     await user.click(addButton());
     expect(shake.count()).toBe(1);
-    // Text typed, never picked: the message and the line, no shake.
-    await user.type(skuBox(), "TWL-4003");
+    await add(user, 3);
     await user.click(addButton());
-    expect(screen.getByText("SKU를 목록에서 선택하세요.", { selector: "p[id]" })).toBeTruthy();
-    expect(shake.count()).toBe(1);
+    expect(shake.count()).toBe(2);
+    expect(screen.getByText("SKU를 선택하세요.", { selector: "p[id]" })).toBeTruthy();
   });
 
   test("a successful [품목 추가] empties the assertive line of the failed press", async () => {
@@ -228,33 +245,58 @@ describe("adding a line", () => {
     render(<Harness />);
     const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
     await user.click(addButton());
-    expect(region().textContent).toBe("SKU 검색: SKU를 목록에서 선택하세요.");
+    expect(region().textContent).toBe("SKU 검색: SKU를 선택하세요.");
     await add(user, 1);
     expect(rowKeys()).toHaveLength(1);
     expect(region().textContent).toBe("");
   });
 
-  test("a product that is on the order cannot be picked again: the option says so and is not taken", async () => {
+  test("a product that is on the order cannot be picked again: the row says so, is aria-disabled and is not taken", async () => {
     const user = userEvent.setup();
     render(<Harness initial={[line(1)]} />);
     await user.click(skuBox());
-    await user.type(skuBox(), "TWL-4001");
-    const option = await screen.findByRole("option", { name: /TWL-4001/ });
+    const modal = await screen.findByRole("dialog");
+    const option = await within(modal).findByRole("option", { name: /TWL-4001/ });
     expect(option.getAttribute("aria-disabled")).toBe("true");
     expect(option.textContent).toContain("이미 추가됨");
     await user.click(option);
-    expect(skuBox().value).toBe("TWL-4001");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(within(modal).getAllByRole("status").some((node) => node.textContent === "이미 추가된 상품입니다")).toBe(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(skuBox().textContent).toContain("SKU를 검색해 선택하세요");
     await user.click(addButton());
     expect(rowKeys()).toEqual(["k1"]);
   });
 
-  test("the options show the reference sellable number with the hidden word 참고", async () => {
+  test("the modal rows show the reference sellable number (판매 가능 (참고)), 0 included, and no badge", async () => {
     const user = userEvent.setup();
     render(<Harness />);
     await user.click(skuBox());
-    const option = await screen.findByRole("option", { name: /TWL-4003/ });
-    expect(option.textContent).toContain("판매 가능 36");
-    expect(option.querySelector(".sr-only")!.textContent).toContain("참고");
+    const modal = await screen.findByRole("dialog");
+    expect(within(modal).getByText("주문에 넣을 상품을 고르세요. 이미 넣은 상품은 고를 수 없습니다.")).toBeTruthy();
+    expect(within(modal).getByText("판매 가능 (참고)")).toBeTruthy();
+    const option = await within(modal).findByRole("option", { name: /TWL-4003/ });
+    expect(option.textContent).toContain("판매 가능 36개");
+    expect(option.querySelector("[data-slot=status-badge]")).toBeNull();
+    const zero = within(modal).getByRole("option", { name: /TWL-4002/ });
+    expect(zero.textContent).toContain("판매 가능 0개");
+    expect(zero.querySelector(".text-warning-text")).toBeNull();
+  });
+
+  test("the pick shows the SKU and the name on the trigger and under it; the trigger keeps it until [품목 추가]", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await choose(user, 3);
+    expect(skuBox().textContent).toContain("TWL-4003");
+    expect(skuBox().textContent).toContain("수건 3호");
+    expect(document.activeElement).toBe(skuBox());
+    const help = document.getElementById(skuBox().getAttribute("aria-describedby")!.split(" ")[0])!;
+    expect(help.textContent).toBe("수건 3호");
+    expect(rowKeys()).toEqual([]);
+    await user.click(addButton());
+    expect(rowKeys()).toEqual(["l1"]);
+    expect(help.textContent).toBe("모달에서 SKU나 상품명으로 찾습니다.");
   });
 });
 
@@ -267,9 +309,11 @@ describe("the limit of 20 lines", () => {
     expect(screen.getByRole("heading", { level: 2, name: "품목 20 / 20" })).toBeTruthy();
     expect(skuBox().disabled).toBe(true);
     expect(addButton().disabled).toBe(true);
+    await user.click(skuBox());
+    expect(screen.queryByRole("dialog")).toBeNull();
     const sentence = screen.getByText("품목은 최대 20개입니다. 추가하려면 기존 품목을 삭제하세요.");
     expect(skuBox().getAttribute("aria-describedby")).toContain(sentence.id);
-    // No list opens and nothing is read for a disabled search.
+    // No modal opens and nothing is read for a disabled trigger.
     expect(api.apiFetch).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "20행 TWL-4020 삭제" }));
@@ -397,29 +441,32 @@ describe("deleting a line moves the focus", () => {
   });
 });
 
-describe("the search fails", () => {
-  test("only the search says so and retries on its own; the lines and their quantities stay", async () => {
+describe("the modal's read fails", () => {
+  test("only the modal says so and offers a retry; the lines and their quantities stay", async () => {
     const user = userEvent.setup();
     render(<Harness initial={[line(1, "120", 100), line(2, "30", 10)]} />);
     api.apiFetch.mockResolvedValue({ kind: "unavailable" });
     await user.click(skuBox());
-    expect((await screen.findAllByText("상품을 불러오지 못했습니다.")).length).toBeGreaterThan(0);
-    expect(qtyOf(1).value).toBe("120");
-    expect(qtyOf(2).value).toBe("30");
+    const modal = await screen.findByRole("dialog");
+    const alert = await within(modal).findByRole("alert", {}, { timeout: 3000 });
+    expect(alert.textContent).toContain("상품 목록을 불러오지 못했습니다");
     expect(rowKeys()).toEqual(["k1", "k2"]);
 
     api.apiFetch.mockImplementation(async () => ok(stockPage(all)));
-    await user.keyboard("{Enter}");
-    await screen.findByRole("option", { name: /TWL-4003/ });
+    await user.click(within(alert).getByRole("button", { name: "다시 불러오기" }));
+    await within(modal).findByRole("option", { name: /TWL-4003/ });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(qtyOf(1).value).toBe("120");
-  });
+    expect(qtyOf(2).value).toBe("30");
+  }, 10_000);
 });
 
 describe("locked while a write is in the air", () => {
   test("quantities are read-only, the search is locked, [품목 추가] and delete are disabled", () => {
     render(<Harness initial={[line(1, "5")]} locked />);
     expect(qtyOf(1).readOnly).toBe(true);
-    expect(skuBox().readOnly).toBe(true);
+    expect(skuLocked()).toBe(true);
     expect(addButton().disabled).toBe(true);
     expect((screen.getByRole("button", { name: "1행 TWL-4001 삭제" }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -520,10 +567,7 @@ describe("tracking the saved version", () => {
     expect(screen.queryByText(/수정됨|추가됨/)).toBeNull();
     await user.type(screen.getByRole("textbox", { name: "1행 TWL-4001 수량" }), "0");
     expect(screen.getByText("수정됨 · 저장값 360")).toBeTruthy();
-    await user.click(skuBox());
-    await user.type(skuBox(), "TWL-4003");
-    await screen.findByRole("option", { name: /TWL-4003/ });
-    await user.keyboard("{Enter}");
+    await choose(user, 3);
     await user.click(screen.getByRole("button", { name: /품목 추가/ }));
     expect(screen.getByText("추가됨")).toBeTruthy();
   });
@@ -554,10 +598,8 @@ describe("tracking the saved version", () => {
     expect(document.activeElement).toBe(box);
 
     await user.click(screen.getByRole("button", { name: "2행 TWL-4002 삭제" }));
-    await user.click(skuBox());
-    await user.type(skuBox(), "TWL-4002");
-    await screen.findByRole("option", { name: /TWL-4002/ });
-    await user.keyboard("{Enter}");
+    // A deleted saved line does not count as on the order: the modal offers its product, and the pick restores the line.
+    await choose(user, 2);
     await user.click(screen.getByRole("button", { name: /품목 추가/ }));
     expect(screen.queryByText(/삭제됨/)).toBeNull();
     expect(screen.getAllByRole("textbox", { name: /TWL-4002 수량/ })).toHaveLength(1);

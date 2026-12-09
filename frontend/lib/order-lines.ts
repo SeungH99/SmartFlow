@@ -15,8 +15,8 @@ export const lineMessages = {
   empty: "품목을 1개 이상 추가해야 저장할 수 있습니다.",
   limit: "품목은 최대 20개입니다. 추가하려면 기존 품목을 삭제하세요.",
   duplicate: "이미 추가된 품목입니다.",
-  // S04's sentence for a combobox that has no pick (Task 6).
-  pickFirst: "SKU를 목록에서 선택하세요.",
+  // The sentence of a SKU trigger that has no pick (the modal is not opened for it, Decisions 145).
+  pickFirst: "SKU를 선택하세요.",
 } as const;
 
 export type DraftLine = {

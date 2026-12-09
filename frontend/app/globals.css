@@ -611,7 +611,7 @@
   }
 }
 
-/* 콤보박스의 활성 옵션(DESIGN SkuCombobox): bg-surface-3 면 위에 2px 링을 안쪽으로 그린다. 링은 오프셋이 없어
+/* 콤보박스의 활성 옵션(SKU 선택 모달의 목록, Decisions 147): bg-surface-3 면 위에 2px 링을 안쪽으로 그린다. 링은 오프셋이 없어
    목록 면 밖으로 나가지 않는다. 포커스는 입력에 남고 이 모양은 aria-activedescendant가 가리키는 옵션이 받는다. */
 @utility focus-ring-inset {
   outline: var(--focus-width) solid var(--focus-ring);

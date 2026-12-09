@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { CircleAlert } from "lucide-react";
 import { AccessState, CsrfAlert } from "@/components/access-state";
 import { PageHead } from "@/components/app-shell/page-head";
@@ -9,9 +10,10 @@ import { PendingValue } from "@/components/data/pending-value";
 import { KoreaTime } from "@/components/data/time";
 import { DirtyGuard, leaveTo } from "@/components/dirty-guard";
 import { Icon } from "@/components/icon";
+import { SkuPicker, skuPickerWords, type SkuPickerChoice } from "@/components/data/sku-picker";
 import { Button } from "@/components/ui/button";
-import { SkuCombobox, type SkuOption } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import {
   InvalidInputAlert,
@@ -22,23 +24,27 @@ import {
   StorageBusyAlert,
   type InputProblem,
 } from "@/components/write-alerts";
-import { parseReceipt, type Product } from "@/lib/erp";
+import { apiFetch } from "@/lib/api";
+import { parseReceipt, parseSkuPickerPage, type Product } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import {
   receiptDoneHref,
   receiptLeaveSummary,
   saveReceiptFlash,
+  skuSearchPath,
   stockListPath,
 } from "@/lib/inventory";
 import { cleanQuantityInput, formatQuantityInput, parseQuantity } from "@/lib/quantity";
+import { queryKey, unwrapRead, useQueryScope } from "@/lib/query";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { browserWriteStore } from "@/lib/write-store";
 import { PendingReceiptAlert } from "./pending-receipt-alert";
-import { useSkuSearch } from "./use-sku-search";
 
 // ERP-S04 입고 등록 (화면정의서 ERP-S04, SB-ERP-S04-1440 and -390, SB-09-1 입력 폐기, SB-09-2 and SB-09-4 쓰기 결과, SB-09-3 접근).
 //
-// One SKU (a combobox over the organization's products) and one whole-number quantity, then [입고 저장]. The write is
+// One SKU (a button that opens the SKU picker modal over the organization's products, Decisions 147) and one whole-number
+// quantity, then [입고 저장]. After a pick the helper under the button says the name and 「확인 중」 while the screen reads the
+// product's balance from the server, then the real stock with the server's time. The write is
 // `useWrite({ action: "receipt" })`: it owns the key, the stored request, the classification and the one [결과 확인]; this
 // screen only draws what the hook says and keeps the person's input in every case but a move on.
 //   saved        the server confirmed it: the numbers go to ERP-S03 in a one-time sessionStorage note (lib/inventory) and the
@@ -53,7 +59,8 @@ import { useSkuSearch } from "./use-sku-search";
 // A mark of an earlier receipt that was lost without a result is shown once when the screen opens, and removed from the browser.
 const label = "입고";
 
-type Picked = { product: Product; onHand: number; readAt: number };
+// onHand and asOf are what the modal's page said; the screen reads the product again right after the pick (`useStockCheck`).
+type Picked = { product: Product; onHand: number; asOf: string; seq: number };
 type ServerErrors = { sku?: string; quantity?: string; other: string[] };
 
 function pendingRequest(userId: string, orgId: string): { productId: string; quantity: number } | null {
@@ -95,20 +102,18 @@ function FieldError({ id, children }: { id: string; children: string }) {
 export function ReceiptForm() {
   const { organization, userId } = useShell();
   const orgId = organization.id;
-  const ids = { sku: useId(), skuHelp: useId(), skuError: useId(), qty: useId(), qtyError: useId() };
+  const ids = { sku: useId(), skuLabel: useId(), skuHelp: useId(), skuError: useId(), qty: useId(), qtyError: useId() };
 
   // ---- the input ---------------------------------------------------------------------------------------------------
-  const [text, setText] = useState("");
   const [picked, setPicked] = useState<Picked | null>(null);
   const [qtyText, setQtyText] = useState("");
   const [qtyBlurred, setQtyBlurred] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [serverErrors, setServerErrors] = useState<ServerErrors | null>(null);
-  const [listOpen, setListOpen] = useState(false);
-  const search = useSkuSearch({ text, enabled: listOpen });
+  const stock = useStockCheck(picked);
 
   const quantity = parseQuantity(qtyText);
-  const skuMessage = "SKU를 목록에서 선택하세요.";
+  const skuMessage = "SKU를 선택하세요.";
   const skuClientError = submitted && !picked ? skuMessage : null;
   const qtyClientError = (submitted || (qtyBlurred && qtyText !== "")) && !quantity.ok ? quantity.message : null;
   const skuError = serverErrors?.sku ?? skuClientError;
@@ -233,9 +238,9 @@ export function ReceiptForm() {
     setSubmitted(true);
     setServerErrors(null);
     if (!picked || !quantity.ok) {
-      // Only an empty required field shakes (Decisions 146). A quantity of 0 or a SKU typed but not picked has its border, its
-      // sentence and the announcement, and stays still.
-      const empty = [text.trim() === "" && ids.sku, qtyText.trim() === "" && ids.qty].filter((id): id is string => Boolean(id));
+      // Only an empty required field shakes (Decisions 146). A quantity of 0 has its border, its sentence and the announcement,
+      // and stays still. The SKU trigger is empty until something is picked.
+      const empty = [!picked && ids.sku, qtyText.trim() === "" && ids.qty].filter((id): id is string => Boolean(id));
       const messages = [!picked && `SKU: ${skuMessage}`, !quantity.ok && `수량: ${quantity.message}`].filter(Boolean);
       validation.fail(messages.join(" "), empty, messages.length);
       return;
@@ -253,17 +258,9 @@ export function ReceiptForm() {
     handle(await write.recheck());
   }
 
-  function pick(option: SkuOption) {
-    const row = search.balanceOf(option.id);
-    setText(option.sku);
+  function pick(choice: SkuPickerChoice) {
     setServerErrors((previous) => (previous ? { ...previous, sku: undefined } : previous));
-    if (row) setPicked({ product: row.product, onHand: row.onHand, readAt: search.readAt });
-  }
-
-  function changeText(next: string) {
-    setText(next);
-    setPicked(null);
-    setServerErrors((previous) => (previous ? { ...previous, sku: undefined } : previous));
+    setPicked((previous) => ({ product: choice.product, onHand: choice.onHand, asOf: choice.asOf, seq: (previous?.seq ?? 0) + 1 }));
   }
 
   function changeQuantity(raw: string) {
@@ -283,7 +280,7 @@ export function ReceiptForm() {
     );
   }
 
-  const hasInput = picked !== null || text.trim() !== "" || qtyText.trim() !== "";
+  const hasInput = picked !== null || qtyText.trim() !== "";
   // A stored request waits for its check: leaving loses nothing the person typed that the request does not hold.
   const dirty = hasInput && !unconfirmed;
   const problems = serverProblems(serverErrors, ids);
@@ -349,39 +346,48 @@ export function ReceiptForm() {
 
         <form noValidate onSubmit={submit} aria-busy={sendingFirst || href !== null || undefined} className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
-            <label htmlFor={ids.sku} className="text-label text-muted">
+            {/* Not a <label for>: a press on it would open the modal. The trigger is named by this text and its own value. */}
+            <span id={ids.skuLabel} className="text-label text-muted">
               SKU <span className="ml-1 font-normal text-subtle">필수</span>
-            </label>
-            <SkuCombobox
+            </span>
+            <SkuPicker
               id={ids.sku}
-              text={text}
-              onTextChange={changeText}
-              picked={picked !== null}
+              labelId={ids.skuLabel}
+              context="receipt"
+              value={picked?.product ?? null}
               onPick={pick}
-              list={search.list}
-              onOpenChange={setListOpen}
-              readOnly={locked}
+              locked={locked}
               invalid={Boolean(skuError)}
               describedBy={skuError ? `${ids.skuHelp} ${ids.skuError}` : ids.skuHelp}
-              placeholder="SKU 앞부분"
             />
-            <p id={ids.skuHelp} className="text-caption text-subtle">
+            <p id={ids.skuHelp} role="status" className="flex min-h-6 flex-wrap items-center gap-x-2 text-caption text-subtle">
               {picked ? (
                 <>
-                  {picked.product.name} · 현재 실재고{" "}
-                  {unconfirmed ? (
-                    <PendingValue lastConfirmed={picked.onHand} state={checking ? "checking" : "unconfirmed"} className="text-caption" />
+                  <span className="text-default [overflow-wrap:anywhere]">{picked.product.name}</span>{" "}
+                  <span aria-hidden="true">·</span>{" "}
+                  {stock.checking && !unconfirmed ? (
+                    <span className="inline-flex items-center gap-1 rounded-xs border border-panel bg-surface-2 px-1 text-label whitespace-nowrap text-muted">
+                      <Spinner className="size-2.5" thin />
+                      <span className="sr-only">현재 실재고 </span>확인 중
+                    </span>
                   ) : (
-                    formatCount(picked.onHand)
+                    <span>
+                      현재 실재고{" "}
+                      {unconfirmed ? (
+                        <PendingValue lastConfirmed={stock.onHand} state={checking ? "checking" : "unconfirmed"} className="text-caption" />
+                      ) : (
+                        formatCount(stock.onHand)
+                      )}
+                      <span className={unconfirmed ? "ml-1" : undefined}>개</span>
+                      {" · "}
+                      <span className="whitespace-nowrap">
+                        <KoreaTime value={stock.asOf} style="list" /> 기준
+                      </span>
+                    </span>
                   )}
-                  <span className={unconfirmed ? "ml-1" : undefined}>개</span>
-                  {" · "}
-                  <span className="whitespace-nowrap">
-                    <KoreaTime value={picked.readAt} style="list" /> 기준
-                  </span>
                 </>
               ) : (
-                "현재 조직의 SKU만 검색됩니다."
+                skuPickerWords.help
               )}
             </p>
             {skuError && <FieldError id={ids.skuError}>{skuError}</FieldError>}
@@ -447,4 +453,26 @@ function serverProblems(errors: ServerErrors | null, ids: { sku: string; qty: st
   if (errors.quantity !== undefined) list.push({ label: "수량", message: errors.quantity, fieldId: ids.qty });
   for (const message of errors.other) list.push({ label: "입력", message });
   return list;
+}
+
+// After a pick the screen reads the product's balance again, so "현재 실재고" is what the server says now and not what a page said
+// a minute ago. While that read runs the helper says 「확인 중」. A failed read falls back to the numbers and the time of the
+// modal's page, which are the server's too. Every pick reads again (the sequence number is in the key).
+function useStockCheck(picked: Picked | null) {
+  const scope = useQueryScope();
+  const productId = picked?.product.id;
+  const sku = picked?.product.sku;
+  const query = useQuery({
+    queryKey: queryKey(scope, "receipt-stock", productId ?? "", picked?.seq ?? 0),
+    queryFn: async ({ signal }) => unwrapRead(await apiFetch(skuSearchPath(scope.orgId, sku ?? ""), { signal }), parseSkuPickerPage),
+    enabled: picked !== null,
+    refetchOnWindowFocus: false,
+    gcTime: 60_000,
+  });
+  const row = query.data?.results.find((balance) => balance.product.id === productId);
+  return {
+    checking: picked !== null && query.isFetching,
+    onHand: row?.onHand ?? picked?.onHand ?? 0,
+    asOf: row && query.data ? query.data.asOf : (picked?.asOf ?? ""),
+  };
 }
