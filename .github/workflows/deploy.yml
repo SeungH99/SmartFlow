@@ -1,14 +1,23 @@
 name: Deploy
 
 # 이미지를 빌드해 GHCR에 올리고, SSM으로 EC2에서 deploy/deploy.sh를 실행한다.
-# 골격 배포가 통과하기 전에는 수동 실행만 한다. 통과한 뒤 main push 트리거를 더한다.
+# main에 push된 커밋의 CI가 성공하면 그 커밋을 자동으로 배포한다(workflow_run, 이슈 #51).
+# 수동 실행(workflow_dispatch)은 다시 배포하거나 특정 시점을 확인할 때 쓴다. 수동 실행은 main의 최신 커밋을 배포한다.
 # 필요한 저장소 Secrets(deploy/README.md): AWS_DEPLOY_ROLE_ARN, DEPLOY_INSTANCE_ID, DEPLOY_HOST.
 # 장기 AWS 키는 쓰지 않는다. GitHub OIDC 토큰으로 역할을 잠시 맡는다.
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
+
+# 배포할 커밋. 자동 배포는 CI가 검사한 커밋이다. 그 사이 main이 더 나아가도 검사하지 않은 커밋을 배포하지 않는다.
+env:
+  DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 # 배포는 한 번에 하나만 한다. 진행 중인 배포를 취소하지 않는다.
 concurrency:
@@ -19,7 +28,13 @@ jobs:
   build:
     name: 이미지 빌드와 push
     # main이 아닌 브랜치에서 실행하면 이미지를 올리지 않는다. 배포 역할도 main에서만 맡을 수 있다.
-    if: github.ref == 'refs/heads/main'
+    # 자동 배포는 main push로 돈 CI가 성공했을 때만 한다. PR, 수동 CI, 실패한 CI는 배포하지 않는다.
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        github.event_name == 'workflow_dispatch' || (
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -27,6 +42,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
 
       # GHCR 이미지 이름은 소문자여야 한다.
       - name: 이미지 이름 설정
@@ -34,8 +51,8 @@ jobs:
 
       - name: 이미지 빌드
         run: |
-          docker build --target prod --tag "$IMAGE_PREFIX-backend:$GITHUB_SHA" backend
-          docker build --tag "$IMAGE_PREFIX-frontend:$GITHUB_SHA" frontend
+          docker build --target prod --tag "$IMAGE_PREFIX-backend:$DEPLOY_SHA" backend
+          docker build --tag "$IMAGE_PREFIX-frontend:$DEPLOY_SHA" frontend
 
       # 이미지는 공개된다. 비밀값이 들어 있으면 올리지 않는다.
       - name: 이미지 비밀값 검사
@@ -43,7 +60,7 @@ jobs:
           for image in backend frontend; do
             docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
               ghcr.io/aquasecurity/trivy:0.77.0 image --scanners secret --exit-code 1 --no-progress \
-              "$IMAGE_PREFIX-$image:$GITHUB_SHA"
+              "$IMAGE_PREFIX-$image:$DEPLOY_SHA"
           done
 
       - name: GHCR push
@@ -51,8 +68,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE_PREFIX-backend:$GITHUB_SHA"
-          docker push "$IMAGE_PREFIX-frontend:$GITHUB_SHA"
+          docker push "$IMAGE_PREFIX-backend:$DEPLOY_SHA"
+          docker push "$IMAGE_PREFIX-frontend:$DEPLOY_SHA"
 
   deploy:
     name: EC2 배포
@@ -67,6 +84,8 @@ jobs:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
 
       - uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -79,13 +98,13 @@ jobs:
           DEPLOY_COMMAND: >-
             cd /opt/smartflow/app &&
             git fetch --quiet origin &&
-            git checkout --quiet --detach ${{ github.sha }} &&
-            deploy/deploy.sh ${{ github.sha }}
+            git checkout --quiet --detach ${{ env.DEPLOY_SHA }} &&
+            deploy/deploy.sh ${{ env.DEPLOY_SHA }}
         run: |
           command_id=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
-            --comment "deploy $GITHUB_SHA" \
+            --comment "deploy $DEPLOY_SHA" \
             --parameters "{\"commands\":[\"$DEPLOY_COMMAND\"],\"executionTimeout\":[\"900\"]}" \
             --query Command.CommandId --output text)
 

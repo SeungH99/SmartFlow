@@ -15,7 +15,7 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 | `deploy/smoke.sh` | 배포된 스택을 바깥에서 확인 |
 | `deploy/dev-cert.sh` | 로컬과 CI용 자체 서명 인증서 |
 | `deploy/tests/test_deploy.sh` | `deploy.sh`의 순서와 되돌리기 테스트(가짜 docker와 git 사용) |
-| `.github/workflows/deploy.yml` | 이미지 빌드, 비밀값 검사, GHCR push, SSM으로 `deploy.sh` 실행 |
+| `.github/workflows/deploy.yml` | main push의 CI가 성공하면 자동 실행(수동 실행도 가능). 이미지 빌드, 비밀값 검사, GHCR push, SSM으로 `deploy.sh` 실행 |
 | `.github/workflows/demo-reset.yml` | 매일 04:00 KST에 SSM으로 `manage.py reset_demo --yes` 실행(공개 데모 초기화) |
 
 ## 처음 한 번 하는 준비
@@ -73,7 +73,13 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 
 ## 배포와 되돌리기
 
-Deploy 워크플로는 `main`에서만 AWS 역할을 맡을 수 있습니다. 워크플로가 SSM으로 아래 명령을 실행합니다.
+Deploy 워크플로는 `main`에서만 AWS 역할을 맡을 수 있습니다.
+
+- **자동 배포:** `main`에 push된 커밋의 CI가 성공하면 Deploy가 그 커밋을 배포합니다(`workflow_run`). CI가 검사한 커밋(`head_sha`)을 배포하므로, 그 사이 `main`이 더 나아가도 검사하지 않은 커밋은 올라가지 않습니다. PR의 CI, 수동으로 돌린 CI, 실패한 CI는 배포하지 않습니다.
+- **수동 배포:** Actions에서 Deploy를 `main`으로 실행하면 그 시점 `main`의 최신 커밋을 배포합니다. CI 결과를 기다리지 않으므로, main CI가 초록인 것을 본 뒤에 씁니다.
+- 배포는 한 번에 하나만 돕니다(concurrency `deploy`). 진행 중인 배포는 취소하지 않고, 기다리는 배포가 둘이면 GitHub가 오래된 쪽을 취소하고 최신 것만 남깁니다.
+
+워크플로가 SSM으로 아래 명령을 실행합니다.
 
 ```sh
 cd /opt/smartflow/app && git fetch --quiet origin && git checkout --quiet --detach <SHA> && deploy/deploy.sh <SHA>
