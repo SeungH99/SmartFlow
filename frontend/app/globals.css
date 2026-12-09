@@ -781,6 +781,12 @@
     outline-offset: var(--focus-offset);
   }
 
+  /* 페이지 이동 뒤나 대화상자를 열 때 포커스를 옮겨 두는 제목(tabindex=-1)은 누를 수 있는 것이 아니다. 포커스는
+     스크린리더 안내를 위해 그대로 옮기고, 테두리는 그리지 않는다(이슈 #59, Decisions 149). */
+  :is(h1, h2, h3)[tabindex="-1"]:focus-visible {
+    outline: none;
+  }
+
   @media (forced-colors: active) {
     :focus-visible {
       outline-color: Highlight;
