@@ -1,6 +1,6 @@
 """재고 쓰기 서비스. 잔고와 원장은 이 모듈만 기록한다.
 
-receive, reserve_order_lines, ship_order_lines, release_order_lines는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
+receive, adjust_stock, reserve_order_lines, ship_order_lines, release_order_lines는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
 """
 
 import datetime
@@ -13,6 +13,7 @@ from rest_framework.exceptions import NotFound
 
 from catalog.models import Product
 from config.api_exceptions import InvalidInput, StorageIntegrityError
+from config.serializer_fields import UtcDateTimeField
 from idempotency.service import DeterministicConflict
 from inventory.models import STOCK_LIMIT, MovementType, Receipt, StockBalance, StockMovement
 from organizations.models import Organization
@@ -372,3 +373,80 @@ def release_order_lines(organization_id, membership, lines):
         movements.append(record_release_movement(organization_id, membership, line, now))
         apply_released(organization_id, balances[line.product_id], line.quantity, now)
     return ReserveResult(now=now, movements=movements)
+
+
+@dataclass
+class AdjustResult:
+    product: Product
+    balance: StockBalance
+    movement: StockMovement
+
+
+def adjust_stock(organization_id, membership, product_id, counted_quantity, expected_on_hand, reason, note):
+    """재고 조정 한 건: 실사 수량(조정 뒤 실재고)으로 on_hand를 맞추고 ADJUST 원장 1행(실재고 ±n, 예약 0)을 쓴다.
+
+    - 현재 조직에 없는 상품은 404(다른 조직의 상품도 같다). 사용 안 함 상품도 조정할 수 있다.
+    - 잠금 순서는 입고와 같다: 조직 행, 상품 행, 잔고 행(FOR UPDATE). 잔고 행이 없으면 500 STORAGE_INTEGRITY_ERROR다.
+    - 잠금을 얻은 뒤의 실재고가 expected_on_hand(화면이 본 값)와 다르면 저장되는 409 STOCK_CHANGED다. 현재 실재고, 예약,
+      기준 시각을 담는다. 이 검사가 아래의 다른 검사보다 먼저다(낡은 화면에는 먼저 새 값을 알린다).
+    - 차이가 0이면 400(/counted_quantity). 조정 뒤 실재고가 예약보다 작으면 400(/counted_quantity, 예약 수량을 문구에 담는다).
+      예약은 호출하는 쪽이 아니라 이 잠금 안에서 읽은 값이다. 어느 쪽도 아무것도 바꾸지 않는다.
+    - 사유와 메모의 형식은 호출하는 쪽(뷰)이 검증한다. 메모는 정규화한 문자열이거나 None이다.
+    """
+    if membership.org_id != organization_id:
+        raise ValueError("멤버십이 요청한 조직과 다릅니다.")
+
+    # 잠금 순서: 조직 행 -> 상품 행 -> 잔고 행(입고와 같다).
+    Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+    product = Product.objects.select_for_update(no_key=True).filter(org_id=organization_id, id=product_id).first()
+    if product is None:
+        raise NotFound()
+    balance_rows = StockBalance.objects.filter(org_id=organization_id, product_id=product.id)
+    balance = balance_rows.select_for_update().first()
+    if balance is None:
+        raise StorageIntegrityError(f"stock_balance_missing org={organization_id} product={product.id}")
+
+    # 잠금을 얻은 뒤의 시각을 쓴다. 트랜잭션 시작 시각(now())을 쓰면 잠금을 기다린 요청의 시각이 앞설 수 있다.
+    now = timezone.now()
+    if balance.on_hand != expected_on_hand:
+        raise DeterministicConflict(
+            "STOCK_CHANGED",
+            extra={
+                "expected_on_hand": expected_on_hand,
+                "current_on_hand": balance.on_hand,
+                "current_reserved": balance.reserved,
+                "as_of": UtcDateTimeField().to_representation(now),
+            },
+        )
+
+    delta = counted_quantity - balance.on_hand
+    if delta == 0:
+        raise InvalidInput(
+            [{"field": "/counted_quantity", "message": "현재 실재고와 같습니다. 실사 수량을 확인하세요."}]
+        )
+    if counted_quantity < balance.reserved:
+        raise InvalidInput(
+            [
+                {
+                    "field": "/counted_quantity",
+                    "message": f"확정 주문이 예약한 {balance.reserved:,}개보다 적게 맞출 수 없습니다. "
+                    "먼저 확정을 취소하거나 수량을 줄이세요.",
+                }
+            ]
+        )
+
+    movement = StockMovement.objects.create(
+        org_id=organization_id,
+        product=product,
+        type=MovementType.ADJUST,
+        on_hand_delta=delta,
+        reserved_delta=0,
+        actor_user_id=membership.user_id,
+        occurred_at=now,
+        adjust_reason=reason,
+        adjust_note=note,
+    )
+    balance_rows.update(on_hand=counted_quantity, updated_at=now)
+    balance.on_hand = counted_quantity
+    balance.updated_at = now
+    return AdjustResult(product=product, balance=balance, movement=movement)

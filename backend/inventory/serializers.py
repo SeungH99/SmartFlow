@@ -58,7 +58,10 @@ class StockMovementSerializer(serializers.Serializer):
                 "order_line_id": str(movement.order_line_id),
                 "order_no": line.order.order_no,
             }
-        # 원장 CHECK가 RECEIPT는 receipt, 그 밖은 order_line을 요구하므로 여기에 오지 않는다.
+        if movement.type == MovementType.ADJUST:
+            # 조정은 출처 문서가 없고 사유와 메모가 출처를 대신한다(stock_movement_adjust_detail이 사유를 보장한다).
+            return {"type": "ADJUST", "reason": movement.adjust_reason, "note": movement.adjust_note}
+        # 원장 CHECK가 RECEIPT는 receipt, ADJUST는 사유, 그 밖은 order_line을 요구하므로 여기에 오지 않는다.
         return None
 
 
@@ -72,6 +75,26 @@ class ReceiptSerializer(serializers.Serializer):
     balance = serializers.SerializerMethodField()
     movement_id = serializers.UUIDField(source="movement.id", read_only=True)
     created_at = UtcDateTimeField(source="receipt.received_at", read_only=True)
+
+    def get_balance(self, result):
+        balance = result.balance
+        return {
+            "on_hand": balance.on_hand,
+            "reserved": balance.reserved,
+            "available": balance.on_hand - balance.reserved,
+        }
+
+
+class StockAdjustSerializer(serializers.Serializer):
+    """POST stock-balances/{product_id}/adjust/의 200 본문. 입력은 inventory.services.AdjustResult다."""
+
+    product = ProductSerializer(read_only=True)
+    reason = serializers.CharField(source="movement.adjust_reason", read_only=True)
+    note = serializers.CharField(source="movement.adjust_note", read_only=True, allow_null=True)
+    delta = serializers.IntegerField(source="movement.on_hand_delta", read_only=True)
+    balance = serializers.SerializerMethodField()
+    movement_id = serializers.UUIDField(source="movement.id", read_only=True)
+    created_at = UtcDateTimeField(source="movement.occurred_at", read_only=True)
 
     def get_balance(self, result):
         balance = result.balance

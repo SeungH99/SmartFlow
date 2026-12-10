@@ -541,13 +541,15 @@ def existing_tables():
         return set(connection.introspection.table_names(cursor))
 
 
-def ledger_columns():
+def ledger_columns(include_adjust=False):
+    """원장의 열. 재고 조정의 사유와 메모(inventory 0005)는 이 파일의 되돌리기 시험이 다루는 0001~0004에는 없으므로 기본은 뺀다."""
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
             "WHERE table_name = 'inventory_stockmovement' ORDER BY column_name"
         )
-        return cursor.fetchall()
+        columns = cursor.fetchall()
+    return [column for column in columns if include_adjust or column[0] not in ("adjust_reason", "adjust_note")]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -608,6 +610,26 @@ def test_inventory_0004_reverse_removes_release_from_the_ledger_check_and_reappl
         assert indexes == definitions_before[1]
     finally:
         call_command("migrate", verbosity=0)
+    assert ledger_constraint_and_index_definitions() == definitions_before
+
+
+@pytest.mark.django_db(transaction=True)
+def test_inventory_0005_reverse_removes_adjust_from_the_ledger_and_reapplies_it():
+    columns_before = ledger_columns(include_adjust=True)
+    definitions_before = ledger_constraint_and_index_definitions()
+    assert {"adjust_reason", "adjust_note"} <= {column[0] for column in columns_before}
+    assert "ADJUST" in dict(definitions_before[0])["stock_movement_type_source_deltas"]
+    assert "stock_movement_adjust_detail" in dict(definitions_before[0])
+    try:
+        call_command("migrate", "inventory", "0004", verbosity=0)
+        constraints, indexes = ledger_constraint_and_index_definitions()
+        assert not {"adjust_reason", "adjust_note"} & {column[0] for column in ledger_columns(include_adjust=True)}
+        assert "ADJUST" not in dict(constraints)["stock_movement_type_source_deltas"]
+        assert "stock_movement_adjust_detail" not in dict(constraints)
+        assert indexes == definitions_before[1]
+    finally:
+        call_command("migrate", verbosity=0)
+    assert ledger_columns(include_adjust=True) == columns_before
     assert ledger_constraint_and_index_definitions() == definitions_before
 
 

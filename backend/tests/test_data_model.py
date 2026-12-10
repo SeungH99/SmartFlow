@@ -91,7 +91,10 @@ def receipt_columns(org, product, user, quantity=1):
     )
 
 
-def movement_columns(org, product, user, type, on_hand_delta, reserved_delta, receipt_id=None, order_line_id=None):
+def movement_columns(
+    org, product, user, type, on_hand_delta, reserved_delta, receipt_id=None, order_line_id=None,
+    adjust_reason=None, adjust_note=None,
+):
     return dict(
         id=new_id(),
         org_id=org.id,
@@ -102,6 +105,8 @@ def movement_columns(org, product, user, type, on_hand_delta, reserved_delta, re
         actor_user_id=user.id,
         receipt_id=receipt_id,
         order_line_id=order_line_id,
+        adjust_reason=adjust_reason,
+        adjust_note=adjust_note,
     )
 
 
@@ -318,7 +323,14 @@ def test_movement_rejects_unknown_receipt(world):
 
 
 INVALID_LEDGER_ROWS = {
-    "unknown type": ("ADJUST", 5, 0, "receipt", None),
+    "unknown type": ("BOGUS", 5, 0, "receipt", None),
+    "ADJUST with receipt": ("ADJUST", 5, 0, "receipt", None),
+    "ADJUST with order line": ("ADJUST", 5, 0, None, "line"),
+    "ADJUST with both sources": ("ADJUST", 5, 0, "receipt", "line"),
+    "ADJUST zero": ("ADJUST", 0, 0, None, None),
+    "ADJUST with reserved delta": ("ADJUST", 5, 5, None, None),
+    "ADJUST negative with reserved delta": ("ADJUST", -5, -5, None, None),
+    "ADJUST reserved only": ("ADJUST", 0, 5, None, None),
     "RECEIPT without source": ("RECEIPT", 5, 0, None, None),
     "RECEIPT with order line": ("RECEIPT", 5, 0, None, "line"),
     "RECEIPT with both sources": ("RECEIPT", 5, 0, "receipt", "line"),
@@ -363,8 +375,62 @@ def test_movement_rejects_invalid_type_source_delta_combinations(world, case):
             reserved_delta,
             receipt_id=world.receipt_a1.id if receipt else None,
             order_line_id=new_id() if line else None,
+            adjust_reason="COUNT_DIFF" if type == "ADJUST" else None,
         ),
     )
+
+
+ADJUST_DETAIL_REJECTED = {
+    "ADJUST without reason": ("ADJUST", None, None),
+    "ADJUST with unknown reason": ("ADJUST", "SOMETHING", None),
+    "ADJUST OTHER without note": ("ADJUST", "OTHER", None),
+    "RECEIPT with reason": ("RECEIPT", "COUNT_DIFF", None),
+    "RECEIPT with note": ("RECEIPT", None, "메모"),
+}
+
+
+@pytest.mark.parametrize("case", list(ADJUST_DETAIL_REJECTED), ids=list(ADJUST_DETAIL_REJECTED))
+def test_movement_rejects_invalid_adjust_reason_and_note(world, case):
+    type, reason, note = ADJUST_DETAIL_REJECTED[case]
+    receipt = type == "RECEIPT"
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_adjust_detail",
+        **movement_columns(
+            world.org_a,
+            world.product_a1,
+            world.user_a,
+            type,
+            5 if receipt else -5,
+            0,
+            receipt_id=world.receipt_a1.id if receipt else None,
+            adjust_reason=reason,
+            adjust_note=note,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "on_hand_delta, reason, note",
+    [(-6, "COUNT_DIFF", None), (50, "OPENING_STOCK", "첫 실사"), (-1, "DAMAGE_LOSS", None), (3, "OTHER", "메모")],
+)
+def test_movement_accepts_valid_adjust_rows(world, on_hand_delta, reason, note):
+    before = row_count("inventory_stockmovement")
+    insert(
+        "inventory_stockmovement",
+        **movement_columns(
+            world.org_a, world.product_a1, world.user_a, "ADJUST", on_hand_delta, 0, adjust_reason=reason, adjust_note=note
+        ),
+    )
+    assert row_count("inventory_stockmovement") == before + 1
+
+
+def test_adjust_movements_may_repeat_for_one_product(world):
+    for _ in range(2):
+        insert(
+            "inventory_stockmovement",
+            **movement_columns(world.org_a, world.product_a1, world.user_a, "ADJUST", -1, 0, adjust_reason="COUNT_DIFF"),
+        )
 
 
 def test_second_receipt_movement_for_the_same_receipt_is_rejected(world):

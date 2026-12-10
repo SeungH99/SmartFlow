@@ -6,11 +6,16 @@ from rest_framework.views import APIView
 from catalog.models import Product, normalize_sku
 from config.api_exceptions import InvalidInput
 from config.pagination import DATETIME, STR, UUID, Keyset, KeysetPagination
-from config.query_params import parse_uuid, read_search_text, read_sku_prefix, read_uuid_filters
+from config.query_params import is_storable_text, parse_uuid, read_search_text, read_sku_prefix, read_uuid_filters
 from idempotency.service import read_idempotency_key, run_idempotent
 from inventory import services
-from inventory.models import Receipt, StockBalance, StockMovement
-from inventory.serializers import ReceiptSerializer, StockBalanceSerializer, StockMovementSerializer
+from inventory.models import MAX_ADJUST_NOTE, STOCK_LIMIT, AdjustReason, Receipt, StockBalance, StockMovement
+from inventory.serializers import (
+    ReceiptSerializer,
+    StockAdjustSerializer,
+    StockBalanceSerializer,
+    StockMovementSerializer,
+)
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
 from organizations.models import Role
 from sales.models import SalesOrder
@@ -159,5 +164,107 @@ class ReceiptCreate(OrganizationScopedMixin, APIView):
             operation="receipts.create",
             target_key="collection",
             canonical={"product_id": str(product_id), "quantity": quantity},
+            work=work,
+        )
+
+
+ADJUST_FIELDS = ("counted_quantity", "expected_on_hand", "reason", "note")
+
+
+def read_stock_count(data, name, errors):
+    """0 이상 저장 상한 이하의 JSON 정수를 돌려준다. 문제가 있으면 errors에 더하고 None을 돌려준다(불리언, 소수, 문자열은 거절)."""
+    value = data.get(name)
+    label = "실사 수량" if name == "counted_quantity" else "화면이 본 실재고"
+    if value is None:
+        errors.append({"field": "/" + name, "message": f"{label}을 입력하세요."})
+    elif type(value) is not int:
+        errors.append({"field": "/" + name, "message": f"{label}은 정수로 입력하세요."})
+    elif not 0 <= value <= STOCK_LIMIT:
+        errors.append({"field": "/" + name, "message": f"{label}은 0 이상 2,147,483,647 이하로 입력하세요."})
+    else:
+        return value
+    return None
+
+
+def read_adjust_body(data):
+    """재고 조정 본문 {counted_quantity, expected_on_hand, reason, note?}의 형식을 검증하고 정규화한다(저장 상태와 무관).
+
+    (counted_quantity, expected_on_hand, reason, note)를 돌려준다. 오류는 모아서 한 번에 InvalidInput(JSON Pointer)으로 낸다.
+    note는 앞뒤 공백을 자르고 비면 None이다. 사유가 OTHER이면 note가 꼭 있어야 한다.
+    """
+    if not isinstance(data, dict):
+        raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
+
+    errors = [
+        {"field": "/" + str(key).replace("~", "~0").replace("/", "~1"), "message": "허용하지 않는 항목입니다."}
+        for key in data
+        if key not in ADJUST_FIELDS
+    ]
+    counted = read_stock_count(data, "counted_quantity", errors)
+    expected = read_stock_count(data, "expected_on_hand", errors)
+
+    reason = data.get("reason")
+    if reason is None:
+        errors.append({"field": "/reason", "message": "사유를 고르세요."})
+        reason = None
+    elif not isinstance(reason, str) or reason not in AdjustReason.values:
+        errors.append({"field": "/reason", "message": "기초재고, 실사 차이, 파손·분실, 기타 중 하나를 고르세요."})
+        reason = None
+
+    note = data.get("note")
+    note_ok = True
+    if note is not None:
+        if not isinstance(note, str):
+            errors.append({"field": "/note", "message": "메모는 문자열로 입력하세요."})
+            note_ok = False
+            note = None
+        else:
+            note = note.strip()
+            if not is_storable_text(note):
+                errors.append({"field": "/note", "message": "사용할 수 없는 문자가 있습니다."})
+                note_ok = False
+            elif len(note) > MAX_ADJUST_NOTE:
+                errors.append({"field": "/note", "message": f"메모는 {MAX_ADJUST_NOTE}자 이하로 입력하세요."})
+                note_ok = False
+            note = note or None
+    if note_ok and reason == AdjustReason.OTHER and note is None:
+        errors.append({"field": "/note", "message": "사유가 기타이면 메모를 입력하세요."})
+
+    if errors:
+        raise InvalidInput(errors)
+    return counted, expected, reason, note
+
+
+class StockAdjust(OrganizationScopedMixin, APIView):
+    """POST stock-balances/{product_id}/adjust/: 실사 수량(조정 뒤 실재고)으로 실재고를 맞춘다(1.0 재고 조정, ADMIN과 WAREHOUSE)."""
+
+    allowed_roles = (Role.ADMIN, Role.WAREHOUSE)
+
+    def post(self, request, org_id, product_id):
+        # R16 순서: 헤더(400) -> 본문 형식(400) -> 경로 상품이 현재 조직에 있는지(404) -> run_idempotent.
+        key = read_idempotency_key(request)
+        counted, expected, reason, note = read_adjust_body(request.data)
+        product_uuid = parse_uuid(product_id)
+        if product_uuid is None or not Product.objects.filter(org_id=self.organization_id, id=product_uuid).exists():
+            raise NotFound()
+
+        def work():
+            result = services.adjust_stock(
+                self.organization_id, self.membership, product_uuid, counted, expected, reason, note
+            )
+            return 200, StockAdjustSerializer(result).data
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="stock.adjust",
+            target_key=str(product_uuid),
+            canonical={
+                "counted_quantity": counted,
+                "expected_on_hand": expected,
+                "reason": reason,
+                "note": note,
+            },
             work=work,
         )

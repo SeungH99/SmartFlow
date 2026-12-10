@@ -9,6 +9,9 @@ from organizations.models import Organization, User
 # 잔고와 수량의 저장 상한(PostgreSQL integer 최댓값). ERD 3절의 행 단위 검사 값이다.
 STOCK_LIMIT = 2147483647
 
+# 재고 조정 메모의 글자 수 상한(확정 취소 메모 sales.models.MAX_CANCEL_NOTE와 같다).
+MAX_ADJUST_NOTE = 200
+
 
 class StockBalance(models.Model):
     pk = models.CompositePrimaryKey("org_id", "product_id")
@@ -55,6 +58,17 @@ class MovementType(models.TextChoices):
     SHIP = "SHIP"
     # 1.0: 확정 취소가 품목마다 예약을 푼다(예약 -n, 실재고 0). 품목 행당 하나(stock_movement_order_line_type_uniq).
     RELEASE = "RELEASE"
+    # 1.0 기능 3: 실사 수량으로 실재고를 맞춘다(실재고 ±n, 예약 0, 출처 없음). 사유와 메모가 이력에 남는다.
+    ADJUST = "ADJUST"
+
+
+class AdjustReason(models.TextChoices):
+    """재고 조정 사유(1.0 계획 3-D의 필수 선택 4가지). 화면 문구는 기초재고, 실사 차이, 파손·분실, 기타다."""
+
+    OPENING_STOCK = "OPENING_STOCK"
+    COUNT_DIFF = "COUNT_DIFF"
+    DAMAGE_LOSS = "DAMAGE_LOSS"
+    OTHER = "OTHER"
 
 
 class StockMovement(models.Model):
@@ -74,6 +88,9 @@ class StockMovement(models.Model):
     order_line = models.ForeignKey(
         "sales.OrderLine", null=True, on_delete=models.PROTECT, db_constraint=False, db_index=False
     )
+    # ADJUST에만 있다(stock_movement_adjust_detail). 사유 「기타」는 메모가 꼭 있다.
+    adjust_reason = models.CharField(max_length=16, null=True)
+    adjust_note = models.CharField(max_length=MAX_ADJUST_NOTE, null=True)
 
     class Meta:
         constraints = [
@@ -108,8 +125,30 @@ class StockMovement(models.Model):
                         on_hand_delta=0,
                         reserved_delta__lt=0,
                     )
+                    | (
+                        models.Q(
+                            type="ADJUST",
+                            receipt__isnull=True,
+                            order_line__isnull=True,
+                            reserved_delta=0,
+                        )
+                        & (models.Q(on_hand_delta__lt=0) | models.Q(on_hand_delta__gt=0))
+                    )
                 ),
                 name="stock_movement_type_source_deltas",
+            ),
+            # 사유와 메모는 ADJUST에만 있고, ADJUST는 사유가 있다. 사유 「기타」는 메모가 있다.
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        type="ADJUST",
+                        adjust_reason__isnull=False,
+                        adjust_reason__in=AdjustReason.values,
+                    )
+                    & (~models.Q(adjust_reason="OTHER") | models.Q(adjust_note__isnull=False))
+                )
+                | (~models.Q(type="ADJUST") & models.Q(adjust_reason__isnull=True, adjust_note__isnull=True)),
+                name="stock_movement_adjust_detail",
             ),
             models.UniqueConstraint(
                 fields=["org", "receipt", "type"],
