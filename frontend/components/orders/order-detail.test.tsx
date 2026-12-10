@@ -9,6 +9,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeo
 import { ShellContext } from "@/components/app-shell/shell-context";
 import type { ApiResult } from "@/lib/api";
 import { draftFlashKey, orderReturnKey, saveDraftFlash } from "@/lib/orders";
+import { ToastProvider } from "@/components/ui/toast";
 import { AuthRequiredContext, QueryProvider } from "@/lib/query";
 import { browserWriteStore } from "@/lib/write-store";
 import { watchShake } from "../../tests/shake-watch";
@@ -79,7 +80,9 @@ function tree(role: "ADMIN" | "SALES" | "WAREHOUSE" = "SALES"): ReactNode {
     <AuthRequiredContext.Provider value={() => {}}>
       <ShellContext.Provider value={shell}>
         <QueryProvider userId={userId} orgId={orgId}>
-          <OrderDetail orderId="o-1" />
+          <ToastProvider>
+            <OrderDetail orderId="o-1" />
+          </ToastProvider>
         </QueryProvider>
       </ShellContext.Provider>
     </AuthRequiredContext.Provider>
@@ -178,7 +181,7 @@ describe("the order and its buttons by role", () => {
     expect(within(screen.getByRole("region", { name: "품목 목록" })).getByText("TWL-4001")).toBeTruthy();
   });
 
-  test("a CONFIRMED order: [전체 출고] for ADMIN and WAREHOUSE (it opens the ship dialog, ship-dialog.test.tsx), nothing for SALES", async () => {
+  test("a CONFIRMED order: [전체 출고] for ADMIN and WAREHOUSE (it opens the ship dialog, ship-dialog.test.tsx), only [확정 취소] for SALES", async () => {
     current = orderBody({ status: "CONFIRMED", version: 5, confirmed_at: "2026-12-01T07:40:00Z" });
     movements = [reserve(1, 120), reserve(3, 5)];
     const user = userEvent.setup();
@@ -198,7 +201,8 @@ describe("the order and its buttons by role", () => {
 
     render(tree("SALES"));
     await loaded();
-    expect(screen.queryByRole("button")).toBeNull();
+    // SALES does not ship: the one action is [확정 취소] (order-lifecycle.test.tsx).
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["확정 취소"]);
   });
 
   test("a SHIPPED order: state and history only", async () => {
@@ -725,7 +729,9 @@ describe("confirming", () => {
       <AuthRequiredContext.Provider value={() => {}}>
         <ShellContext.Provider value={shell}>
           <QueryProvider userId={userId} orgId={orgId}>
-            <Toggle />
+            <ToastProvider>
+              <Toggle />
+            </ToastProvider>
           </QueryProvider>
         </ShellContext.Provider>
       </AuthRequiredContext.Provider>,

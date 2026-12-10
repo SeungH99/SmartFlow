@@ -8,6 +8,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeo
 
 import { ShellContext } from "@/components/app-shell/shell-context";
 import type { ApiResult } from "@/lib/api";
+import { ToastProvider } from "@/components/ui/toast";
 import { AuthRequiredContext, QueryProvider } from "@/lib/query";
 import { OrderDetail } from "./order-detail";
 import { ShipLines } from "./ship-dialog";
@@ -68,7 +69,9 @@ function tree(role: "ADMIN" | "SALES" | "WAREHOUSE" = "WAREHOUSE"): ReactNode {
     <AuthRequiredContext.Provider value={() => {}}>
       <ShellContext.Provider value={shell}>
         <QueryProvider userId={userId} orgId={orgId}>
-          <OrderDetail orderId="o-1" />
+          <ToastProvider>
+            <OrderDetail orderId="o-1" />
+          </ToastProvider>
         </QueryProvider>
       </ShellContext.Provider>
     </AuthRequiredContext.Provider>

@@ -43,6 +43,16 @@ export function ConfirmedGlyph() {
   );
 }
 
+// 원 + 안의 ×. 취소됨(1.0, Decisions 154)은 초안과 같은 중립 배지이고 글리프로 구분한다.
+export function CancelledGlyph() {
+  return (
+    <Glyph name="circle-x">
+      <circle cx="6" cy="6" r="4.6" />
+      <path d="M4.3 4.3l3.4 3.4M7.7 4.3L4.3 7.7" />
+    </Glyph>
+  );
+}
+
 // 채운 원 + 체크. 체크는 색을 칠하지 않고 마스크로 뚫어서 배지의 바탕이 비친다.
 export function ShippedGlyph() {
   const mask = useId();

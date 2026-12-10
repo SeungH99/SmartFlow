@@ -48,11 +48,12 @@ export const orderStatusLabels: Record<OrderStatus, string> = {
   DRAFT: "초안",
   CONFIRMED: "확정",
   SHIPPED: "출고 완료",
+  CANCELLED: "취소됨",
 };
 
 // The label of a status filter value: "ALL" and anything unknown have none (the list is not narrowed).
 export function statusFilterLabel(value: string | undefined): string | undefined {
-  return value === "DRAFT" || value === "CONFIRMED" || value === "SHIPPED" ? orderStatusLabels[value] : undefined;
+  return value === "DRAFT" || value === "CONFIRMED" || value === "SHIPPED" || value === "CANCELLED" ? orderStatusLabels[value] : undefined;
 }
 
 // 품목 요약 (Decisions 114): the first line's product name and, when there are more lines, 「외 {n}」 with n the other lines.
@@ -273,4 +274,79 @@ export function batchShipBody(orders: readonly { id: string; version: number }[]
   const sorted = orders.map(({ id, version }) => ({ id, version }));
   sorted.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { orders: sorted };
+}
+
+// ---------------------------------------------------------------------------------------------
+// 1.0 기능 1: 확정 취소, 초안 삭제, 다시 작성 (SB-ERP-S07-1440-cancel / -cancelled / -delete, Decisions 154).
+
+// 확정 취소와 초안 삭제를 보낼 수 있는 역할(확정과 같은 ADMIN, SALES). WAREHOUSE에게는 버튼을 그리지 않는다(서버도 403).
+export function canCancelOrder(role: string): boolean {
+  return role === "ADMIN" || role === "SALES";
+}
+
+// `POST orders/{id}/cancel/`의 본문. 사유 메모는 선택이라 비었으면 키를 보내지 않는다(같은 입력은 같은 본문이다).
+export function cancelRequestBody(version: number, note: string | undefined): { version: number; note?: string } {
+  const trimmed = note?.trim() ?? "";
+  return trimmed === "" ? { version } : { version, note: trimmed };
+}
+
+// 취소하면 풀리는 예약의 합계: 품목 수량의 합이다(대화상자 문장과 취소 직후 알림이 같은 수를 쓴다).
+export function releasedTotal(lines: readonly { quantity: number }[]): number {
+  return lines.reduce((sum, line) => sum + line.quantity, 0);
+}
+
+// [다시 작성]: 취소된 주문의 품목과 수량으로 새 초안을 만드는 본문(기존 `POST orders/`). 순서는 취소된 주문의 표시 순서다.
+export function rewriteRequestBody(lines: readonly { product: { id: string }; quantity: number }[]): {
+  lines: { product_id: string; quantity: number }[];
+} {
+  return { lines: lines.map((line) => ({ product_id: line.product.id, quantity: line.quantity })) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The one-time toast the next screen tells (SB-ERP-S07-1440-cancelled 2번: 「같은 품목으로 새 초안을 만들었습니다」, -delete 4번:
+// 「초안을 삭제했습니다」). The move is a whole-document move, so the words wait in sessionStorage like the draft note above and
+// the screen the person arrives on takes them once. The note holds only what the server confirmed.
+
+export const arrivalToastKey = "smartflow:arrival-toast";
+export const arrivalToastTtlMs = 60 * 1000;
+export const rewriteToastMessage = "같은 품목으로 새 초안을 만들었습니다";
+export const deleteToastMessage = "초안을 삭제했습니다";
+
+export type ArrivalToast = { userId: string; orgId: string; message: string; savedAt: number };
+
+export function saveArrivalToast(storage: ReturnStorage, toast: ArrivalToast): boolean {
+  try {
+    storage.setItem(arrivalToastKey, JSON.stringify(toast));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Reads the note and removes it in the same call, whether or not it fits: a note is for one arrival. Another person's or
+// organization's note, an expired one and anything unreadable give null.
+export function takeArrivalToast(storage: ReturnStorage, who: { userId: string; orgId: string; now: number }): string | null {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(arrivalToastKey);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  try { storage.removeItem(arrivalToastKey); } catch { /* nothing to do */ }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const note = value as Record<string, unknown>;
+  if (typeof note.userId !== "string" || typeof note.orgId !== "string" || typeof note.message !== "string" ||
+      note.message === "" || typeof note.savedAt !== "number") {
+    return null;
+  }
+  if (note.userId !== who.userId || note.orgId !== who.orgId) return null;
+  if (who.now - note.savedAt > arrivalToastTtlMs || note.savedAt > who.now + 60_000) return null;
+  return note.message;
 }

@@ -13,7 +13,7 @@ import type { ApiResult } from "@/lib/api";
 import type { Role } from "@/lib/auth";
 import type { OrderStatus, OrderSummary, Page } from "@/lib/erp";
 import { orderListSchema, parseListQuery } from "@/lib/list-query";
-import { draftFlashKey, orderReturnKey, saveDraftFlash, saveOrderReturn } from "@/lib/orders";
+import { deleteToastMessage, draftFlashKey, orderReturnKey, saveArrivalToast, saveDraftFlash, saveOrderReturn } from "@/lib/orders";
 import { QueryProvider } from "@/lib/query";
 import { OrdersTable } from "./orders-table";
 import { OrdersScreen, type OrdersInitialRead } from "./orders-screen";
@@ -245,6 +245,31 @@ describe("filters write the address and the request", () => {
     expect(listPaths()[0]).toContain("status=CONFIRMED");
     expect(listPaths()[0]).toContain("page_size=50");
     expect(listPaths()[0]).not.toMatch(/[?&](page|cursor)=/);
+  });
+
+  test("the status filter ends with 취소됨 (after 출고 완료) and it reads the list with CANCELLED", async () => {
+    screenFor();
+    const radios = screen.getAllByRole("radio");
+    expect(radios).toHaveLength(5);
+    expect(radios[3]).toBe(screen.getByRole("radio", { name: "출고 완료" }));
+    expect(radios[4]).toBe(screen.getByRole("radio", { name: "취소됨" }));
+    await userEvent.click(screen.getByRole("radio", { name: "취소됨" }));
+    expect(window.location.search).toBe("?status=CANCELLED");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("status=CANCELLED");
+  });
+
+  test("a cancelled order is drawn with the 취소됨 badge", () => {
+    screenFor({ initial: initialOk(pageOf([order(7, "CANCELLED", 3, "극세사 수건 40×80 그레이", 482)])) });
+    const badge = rowOf("SO-2026-001287").querySelector("[data-slot=status-badge]")!;
+    expect(badge.getAttribute("data-status")).toBe("CANCELLED");
+    expect(badge.textContent).toBe("취소됨");
+  });
+
+  test("the toast a deleted draft left is told once when the list opens", async () => {
+    saveArrivalToast(window.sessionStorage, { userId, orgId, message: deleteToastMessage, savedAt: Date.now() });
+    screenFor();
+    await waitFor(() => expect(document.querySelector("[data-slot=toast]")?.textContent).toBe("초안을 삭제했습니다"));
   });
 
   test("전체 is no status in the request and none in the address for ADMIN", async () => {

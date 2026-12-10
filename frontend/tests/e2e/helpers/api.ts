@@ -8,18 +8,19 @@ import { accounts, baseURL, demoPassword, orgAId, type Role } from "./env";
 
 export type Product = { id: string; sku: string; name: string };
 export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number };
-export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED";
+export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED" | "CANCELLED";
 export type Order = {
   id: string;
   order_no: string;
   status: OrderStatus;
   version: number;
   lines: { id: string; product: Product; quantity: number }[];
+  cancel_note?: string | null;
 };
 export type StockMovement = {
   id: string;
   product: Product;
-  type: "RECEIPT" | "RESERVE" | "SHIP";
+  type: "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE";
   on_hand_delta: number;
   reserved_delta: number;
 };
@@ -76,7 +77,7 @@ export class ApiClient {
     return (await expectOk(await this.context.get(this.orgPath(path)), `GET ${path}`)) as T;
   }
 
-  private async write<T>(path: string, data: unknown, method: "post" | "patch" = "post"): Promise<T> {
+  private async write<T>(path: string, data: unknown, method: "post" | "patch" | "delete" = "post"): Promise<T> {
     const response = await this.context[method](this.orgPath(path), {
       headers: { "X-CSRFToken": await this.csrfToken(), "Idempotency-Key": randomUUID() },
       data,
@@ -155,6 +156,15 @@ export class ApiClient {
 
   async ship(order: Pick<Order, "id" | "version">): Promise<Order> {
     return this.write(`orders/${order.id}/ship/`, { version: order.version });
+  }
+
+  // 1.0 기능 1: 확정 취소(영업/관리자)와 초안 삭제(영업/관리자).
+  async cancel(order: Pick<Order, "id" | "version">, note?: string): Promise<Order> {
+    return this.write(`orders/${order.id}/cancel/`, note === undefined ? { version: order.version } : { version: order.version, note });
+  }
+
+  async deleteDraft(order: Pick<Order, "id" | "version">): Promise<{ id: string; order_no: string }> {
+    return this.write(`orders/${order.id}/`, { version: order.version }, "delete");
   }
 }
 

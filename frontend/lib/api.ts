@@ -86,8 +86,8 @@ type RequestOptions = {
 };
 
 export type FetchOptions = RequestOptions & { method?: string; body?: string };
-// method is POST unless the caller asks for PATCH (a draft save).
-export type WriteOptions = RequestOptions & { method?: "POST" | "PATCH"; body?: unknown; idempotencyKey?: string };
+// method is POST unless the caller asks for PATCH (a draft save) or DELETE (a draft delete).
+export type WriteOptions = RequestOptions & { method?: "POST" | "PATCH" | "DELETE"; body?: unknown; idempotencyKey?: string };
 
 // Applies to each request on its own: apiWrite makes two requests, so it can take up to twice this.
 const timeLimitMs = 8000;
@@ -222,7 +222,7 @@ export async function apiFetch(path: string, options: FetchOptions = {}): Promis
   }
 }
 
-// Fetches a fresh CSRF token, then sends the write (POST unless options.method says PATCH). The
+// Fetches a fresh CSRF token, then sends the write (POST unless options.method says PATCH or DELETE). The
 // same idempotencyKey must be reused when the same intent is sent again (a retry after a lost
 // response), so the caller owns the key. "not-sent" means nothing reached the write endpoint.
 export async function apiWrite(path: string, options: WriteOptions = {}): Promise<ApiResult> {

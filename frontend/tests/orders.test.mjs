@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  arrivalToastKey,
+  arrivalToastTtlMs,
   batchShipBody,
   batchShipLimit,
   batchShipLimitMessage,
+  canCancelOrder,
   canCreateOrder,
+  cancelRequestBody,
   confirmedOrdersHref,
+  deleteToastMessage,
   draftDoneHref,
   draftFlashKey,
   draftFlashTtlMs,
@@ -21,6 +26,11 @@ import {
   orderReturnTtlMs,
   ordersListHref,
   peekOrderReturn,
+  releasedTotal,
+  rewriteRequestBody,
+  rewriteToastMessage,
+  saveArrivalToast,
+  takeArrivalToast,
   ordersListPath,
   ordersTotalPath,
   saveDraftFlash,
@@ -96,10 +106,11 @@ test("item summary: the first name and the other lines", () => {
   assert.equal(itemSummary("", 3), "");
 });
 
-test("status filter label: the three statuses have one, ALL and unknown values have none", () => {
+test("status filter label: the four statuses have one, ALL and unknown values have none", () => {
   assert.equal(statusFilterLabel("DRAFT"), "초안");
   assert.equal(statusFilterLabel("CONFIRMED"), "확정");
   assert.equal(statusFilterLabel("SHIPPED"), "출고 완료");
+  assert.equal(statusFilterLabel("CANCELLED"), "취소됨");
   assert.equal(statusFilterLabel("ALL"), undefined);
   assert.equal(statusFilterLabel(undefined), undefined);
 });
@@ -273,4 +284,56 @@ test("일괄 출고의 본문은 id 순이고 id와 version만 담으며 받은 
   assert.deepEqual(input.map((order) => order.id), ["b", "a", "c"]);
   // 같은 주문과 버전은 고른 순서와 상관없이 같은 본문이라, 서버가 바쁨(503)이었던 요청이 같은 키로 다시 나간다.
   assert.deepEqual(batchShipBody([...input].reverse()), batchShipBody(input));
+});
+
+// ---------------------------------------------------------------------------------------------
+// 1.0 기능 1: 확정 취소, 초안 삭제, 다시 작성
+
+test("확정 취소와 초안 삭제는 ADMIN과 SALES만 한다", () => {
+  assert.equal(canCancelOrder("ADMIN"), true);
+  assert.equal(canCancelOrder("SALES"), true);
+  assert.equal(canCancelOrder("WAREHOUSE"), false);
+  assert.equal(canCancelOrder(""), false);
+});
+
+test("cancelRequestBody: 메모가 없거나 공백뿐이면 키를 보내지 않고 있으면 다듬어 보낸다", () => {
+  assert.deepEqual(cancelRequestBody(5, undefined), { version: 5 });
+  assert.deepEqual(cancelRequestBody(5, ""), { version: 5 });
+  assert.deepEqual(cancelRequestBody(5, "   "), { version: 5 });
+  assert.deepEqual(cancelRequestBody(5, "  거래처 요청  "), { version: 5, note: "거래처 요청" });
+});
+
+test("releasedTotal은 품목 수량의 합이다", () => {
+  assert.equal(releasedTotal([{ quantity: 360 }, { quantity: 48 }, { quantity: 74 }]), 482);
+  assert.equal(releasedTotal([]), 0);
+});
+
+test("rewriteRequestBody는 취소된 주문의 품목 순서와 수량을 그대로 새 초안 본문으로 옮긴다", () => {
+  const lines = [
+    { id: "l-1", product: { id: "p-2", sku: "MUG-1", name: "머그" }, quantity: 48 },
+    { id: "l-2", product: { id: "p-1", sku: "TWL-1", name: "수건" }, quantity: 360 },
+  ];
+  assert.deepEqual(rewriteRequestBody(lines), {
+    lines: [{ product_id: "p-2", quantity: 48 }, { product_id: "p-1", quantity: 360 }],
+  });
+});
+
+test("arrival toast: the next screen takes it once, and only for the same person and organization", () => {
+  const storage = memory();
+  const toast = { userId: "u-1", orgId, message: deleteToastMessage, savedAt: 1_000_000 };
+  assert.equal(saveArrivalToast(storage, toast), true);
+  assert.equal(takeArrivalToast(storage, { userId: "u-1", orgId, now: 1_000_500 }), deleteToastMessage);
+  assert.equal(storage.map.has(arrivalToastKey), false);
+  assert.equal(takeArrivalToast(storage, { userId: "u-1", orgId, now: 1_000_600 }), null);
+
+  for (const who of [{ userId: "u-2", orgId }, { userId: "u-1", orgId: "org-2" }]) {
+    saveArrivalToast(storage, toast);
+    assert.equal(takeArrivalToast(storage, { ...who, now: 1_000_500 }), null);
+    assert.equal(storage.map.has(arrivalToastKey), false, "a note that does not fit is gone too");
+  }
+  saveArrivalToast(storage, toast);
+  assert.equal(takeArrivalToast(storage, { userId: "u-1", orgId, now: 1_000_000 + arrivalToastTtlMs + 1 }), null);
+  storage.setItem(arrivalToastKey, "not json");
+  assert.equal(takeArrivalToast(storage, { userId: "u-1", orgId, now: 1_000_500 }), null);
+  assert.equal(rewriteToastMessage, "같은 품목으로 새 초안을 만들었습니다");
 });

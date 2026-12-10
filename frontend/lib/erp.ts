@@ -46,7 +46,7 @@ export type StockBalance = {
   updatedAt: string;
 };
 
-export type MovementType = "RECEIPT" | "RESERVE" | "SHIP";
+export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE";
 
 export type MovementSource =
   | { type: "RECEIPT"; receiptId: string; receiptNo: string }
@@ -74,7 +74,7 @@ export type Receipt = {
   createdAt: string;
 };
 
-export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED";
+export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED" | "CANCELLED";
 
 export type OrderSummary = {
   id: string;
@@ -98,6 +98,10 @@ export type OrderDetail = {
   updatedAt: string;
   confirmedAt: string | null;
   shippedAt: string | null;
+  // 1.0 확정 취소: only a CANCELLED order has them. `cancelNote` is null when the person left the memo empty.
+  cancelledAt: string | null;
+  cancelledBy: { userId: string; displayName: string } | null;
+  cancelNote: string | null;
   movementsUrl: string;
 };
 
@@ -110,8 +114,8 @@ export type Page<T> = {
   results: T[];
 };
 
-const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "SHIPPED"];
-const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP"];
+const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "SHIPPED", "CANCELLED"];
+const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE"];
 
 export function isOrderStatus(value: unknown): value is OrderStatus {
   return typeof value === "string" && orderStatuses.includes(value);
@@ -231,6 +235,12 @@ function nullableTimestamp(value: unknown): string | null | undefined {
   return isTimestamp(value) ? value : undefined;
 }
 
+function parseCancelledBy(value: unknown): OrderDetail["cancelledBy"] | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value) || !isText(value.user_id) || typeof value.display_name !== "string") return undefined;
+  return { userId: value.user_id, displayName: value.display_name };
+}
+
 export function parseOrderDetail(data: unknown): OrderDetail | null {
   if (!isRecord(data) || !isText(data.id) || !isText(data.order_no) || !isOrderStatus(data.status) ||
       !isCount(data.version) || !Array.isArray(data.lines) || !isTimestamp(data.created_at) ||
@@ -240,6 +250,11 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
   const confirmedAt = nullableTimestamp(data.confirmed_at);
   const shippedAt = nullableTimestamp(data.shipped_at);
   if (confirmedAt === undefined || shippedAt === undefined) return null;
+  // The cancel fields are absent from a body stored before they existed (an idempotent replay): absent is the same as null.
+  const cancelledAt = nullableTimestamp(data.cancelled_at ?? null);
+  const cancelledBy = parseCancelledBy(data.cancelled_by);
+  const cancelNote = data.cancel_note ?? null;
+  if (cancelledAt === undefined || cancelledBy === undefined || (cancelNote !== null && typeof cancelNote !== "string")) return null;
   const lines: OrderLine[] = [];
   for (const row of data.lines) {
     const line = parseOrderLine(row);
@@ -256,6 +271,9 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
     updatedAt: data.updated_at,
     confirmedAt,
     shippedAt,
+    cancelledAt,
+    cancelledBy,
+    cancelNote,
     movementsUrl: data.movements_url,
   };
 }
@@ -290,7 +308,8 @@ export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSumma
 // ---------------------------------------------------------------------------------------------
 // Write actions
 
-export type WriteActionName = "receipt" | "draft-create" | "draft-update" | "confirm" | "ship" | "ship-batch";
+export type WriteActionName =
+  | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "rewrite";
 
 // Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
 // (D16): the stock screen, the order list, or the order's own detail.
@@ -299,7 +318,7 @@ export type ConflictDestination = "stock" | "orders" | "order-detail";
 export type WriteAction = {
   // The word in the alert titles: "{label} 요청을 보내지 못했습니다" and so on (DESIGN write table).
   label: string;
-  method: "POST" | "PATCH";
+  method: "POST" | "PATCH" | "DELETE";
   // The path below /api/v1/organizations/{orgId}/ and the key part that says what is written.
   // Creations use "collection". The others use the order id.
   path: (target: string) => string;
@@ -327,9 +346,25 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
     label: "초안 저장", method: "PATCH", path: (target) => `orders/${encodeURIComponent(target)}/`, recheck: "resend",
     leaveMarker: false, conflictDestination: "order-detail",
   },
+  // 1.0 기능 1. 초안 삭제는 지운 뒤의 재시도가 저장된 200을 재생하므로(서버가 키로 먼저 찾는다) 결과 확인은 같은 키로 다시 보낸다.
+  "draft-delete": {
+    label: "초안 삭제", method: "DELETE", path: (target) => `orders/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "order-detail",
+  },
   confirm: {
     label: "주문 확정", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/confirm/`,
     recheck: "read-order", doneStatuses: ["CONFIRMED", "SHIPPED"], leaveMarker: false, conflictDestination: "order-detail",
+  },
+  cancel: {
+    label: "확정 취소", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/cancel/`,
+    recheck: "read-order", doneStatuses: ["CANCELLED"], leaveMarker: false, conflictDestination: "order-detail",
+  },
+  // [다시 작성]: 취소된 주문의 품목으로 새 초안을 만든다. 서버에는 따로 엔드포인트가 없고 초안 만들기(POST orders/)를 쓴다.
+  // 새 주문이 아직 없으니 결과 확인은 같은 키로 다시 보낸다(같은 본문, 같은 키는 같은 새 초안을 돌려준다). 취소된 주문의 상세에서
+  // 보내므로 대상은 취소된 주문의 id이고, 초안 만들기 화면(draft-create)의 보류 요청과 겹치지 않는다.
+  rewrite: {
+    label: "다시 작성", method: "POST", path: () => "orders/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "order-detail",
   },
   ship: {
     label: "출고", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/ship/`,

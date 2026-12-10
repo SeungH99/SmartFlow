@@ -53,7 +53,7 @@ export type WriteScope = {
 export type PendingRecord = {
   // The Idempotency-Key of the request.
   key: string;
-  method: "POST" | "PATCH";
+  method: "POST" | "PATCH" | "DELETE";
   // The path the request goes to, so the check does not have to rebuild it.
   path: string;
   body: unknown;
@@ -141,7 +141,7 @@ function parseRecord(raw: string): PendingRecord | null {
     return null;
   }
   if (!isRecord(value) || typeof value.key !== "string" || value.key === "" ||
-      (value.method !== "POST" && value.method !== "PATCH") || typeof value.path !== "string" ||
+      (value.method !== "POST" && value.method !== "PATCH" && value.method !== "DELETE") || typeof value.path !== "string" ||
       typeof value.sentAt !== "number" || !Number.isFinite(value.sentAt) ||
       typeof value.recheckUsed !== "boolean" || typeof value.leaveMarker !== "boolean" ||
       (value.requestId !== undefined && typeof value.requestId !== "string")) {

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient, type QueryObserverResult } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
-import { AccessState, CsrfAlert } from "@/components/access-state";
+import { AccessState } from "@/components/access-state";
 import { PageHead } from "@/components/app-shell/page-head";
 import { useShell } from "@/components/app-shell/shell-context";
 import { Quantity } from "@/components/data/quantity";
@@ -25,15 +25,7 @@ import { DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Skeleton, SkeletonGroup } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { KoreaTime } from "@/components/data/time";
-import {
-  InvalidInputAlert,
-  KeyConflictAlert,
-  NotSentAlert,
-  RejectedAlert,
-  RequestMeta,
-  StorageBusyAlert,
-  type InputProblem,
-} from "@/components/write-alerts";
+import { InvalidInputAlert, RequestMeta, type InputProblem } from "@/components/write-alerts";
 import { useNarrow } from "@/components/use-narrow";
 import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import { apiFetch, type Problem } from "@/lib/api";
@@ -70,11 +62,13 @@ import {
   takeDraftFlash,
 } from "@/lib/orders";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
-import { useWrite, type UseWrite, type WriteOutcome } from "@/lib/use-write";
+import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { LinesEditor, type LinesEditorHandle } from "./lines-editor";
 import { DraftSavedAlert } from "./draft-saved-alert";
 import { OrderHistory, orderHistoryKey } from "./order-history";
-import { PendingOrderAlert } from "./pending-order-alert";
+import { useArrivalToast } from "./arrival-toast";
+import { useOrderLifecycle } from "./order-lifecycle";
+import { orderWriteLabels, WriteAlerts } from "./order-write-alerts";
 import { ShipDialog } from "./ship-dialog";
 import { ShipShortageAlert, ShortageAlert } from "./shortage-table";
 
@@ -91,7 +85,7 @@ import { ShipShortageAlert, ShortageAlert } from "./shortage-table";
 // own retry (OrderHistory). A 404 (or an order outside the organization) is the access state with nothing of the order on it.
 // Every number on the page is the server's: after a save or a confirm the page reads the order and its history again.
 
-const label = { save: "초안 저장", confirm: "주문 확정", ship: "출고" } as const;
+const label = orderWriteLabels;
 const wideBar = "flex items-center gap-2";
 
 export const orderKey = (scope: { userId: string; orgId: string }, orderId: string) => queryKey(scope, "order", orderId);
@@ -314,6 +308,30 @@ function OrderView({
   const closeTarget = useRef<"button" | "title" | "alert">("button");
   // 마지막 [전체 출고 기록]이 보낸 version. CSRF 실패 뒤 [다시 제출]에 쓴다.
   const lastShipVersion = useRef<number | null>(null);
+  // 확정 취소, 초안 삭제, 다시 작성(1.0 기능 1). 버튼, 알림, 대화상자는 이 훅이 주고 아래에서 자리에 놓는다.
+  const lifecycle = useOrderLifecycle({
+    order,
+    orgId,
+    userId,
+    orderId,
+    role,
+    organizationName: organization.name,
+    backHref,
+    refreshOrder,
+    takeServerOrder,
+    focusTitle,
+    keyConflictHref: orderDetailHref(orgId, orderId),
+    onStart: () => {
+      setFlash(null);
+      setConfirmedNote(false);
+      setConflict(null);
+      setShortage(null);
+      setShipShortage(null);
+      setShippedNote(false);
+    },
+  });
+  // 새 초안 상세로 오면(다시 작성) 이전 화면이 남긴 토스트를 한 번 알린다.
+  useArrivalToast(userId, orgId);
   const updateAlert = useRef<HTMLDivElement>(null);
   const confirmAlert = useRef<HTMLDivElement>(null);
   const conflictAlert = useRef<HTMLDivElement>(null);
@@ -347,20 +365,21 @@ function OrderView({
   if (shipState.pending) lastShipPending.current = shipState.pending;
   const shipPending = shipState.pending ?? lastShipPending.current;
   // 결과를 모르는 요청(또는 다른 탭의 작업)은 이 주문의 [전체 출고]를 막는다. 요청이 날아가는 중이면 버튼이 기록 중으로 막힌다.
-  const shipHeld = ship.locked && !shipSending;
+  const shipHeld = (ship.locked && !shipSending) || lifecycle.holdsOrder;
 
   // A send of one action holds the other until it has an answer; an unconfirmed one holds only its own action (and a save of unknown
   // result also holds [주문 확정]: the latest saved version is not known).
   // An unconfirmed confirm holds the whole order (PendingOrderAlert: 「결과를 확인할 때까지 이 주문은 고칠 수 없습니다」): the editor
   // and [초안 저장] too, since the saved version a confirm may have used is not known.
   const confirmUnknown = confirm.locked || confirmUnconfirmed;
-  const saveHeld = update.locked || confirmSending || confirmUnknown;
-  const confirmHeld = confirm.locked || updateSending || updateUnconfirmed || update.locked;
-  const editorLocked = update.locked || confirmSending || confirmUnknown || !editable;
+  const saveHeld = update.locked || confirmSending || confirmUnknown || lifecycle.holdsOrder;
+  const confirmHeld = confirm.locked || updateSending || updateUnconfirmed || update.locked || lifecycle.holdsOrder;
+  const editorLocked = update.locked || confirmSending || confirmUnknown || lifecycle.holdsOrder || !editable;
 
   const deniedByShip = accessLost !== null || shipKind === "access-denied";
   const denied =
     accessLost ??
+    lifecycle.denied?.status ??
     (updateKind === "access-denied" ? updateState.outcome?.problem?.status
     : confirmKind === "access-denied" ? confirmState.outcome?.problem?.status
     : shipKind === "access-denied" ? shipState.outcome?.problem?.status
@@ -695,7 +714,7 @@ function OrderView({
           denied === 403
             ? deniedByShip
               ? "전체 출고는 관리자와 창고 담당만 할 수 있습니다."
-              : "이 주문은 관리자와 영업 담당만 고칠 수 있습니다."
+              : (lifecycle.denied?.message ?? "이 주문은 관리자와 영업 담당만 고칠 수 있습니다.")
             : undefined
         }
       />
@@ -746,6 +765,12 @@ function OrderView({
         {`버전 ${order.version} · 출고 `}
         <KoreaTime value={order.shippedAt} style="detail" />
       </>
+    ) : order.status === "CANCELLED" && order.cancelledAt ? (
+      <>
+        {`버전 ${order.version} · 확정 취소 `}
+        <KoreaTime value={order.cancelledAt} style="detail" />
+        {order.cancelledBy ? ` · ${order.cancelledBy.displayName}` : ""}
+      </>
     ) : (
       `버전 ${order.version}`
     );
@@ -790,6 +815,7 @@ function OrderView({
     ) : (
       <div className="flex flex-col items-end gap-1">
         <div className={wideBar}>
+          {lifecycle.deleteButton}
           {!dirty && excess > 0 && (
             <span id={excessId} className="text-caption text-warning-text">
               {`판매 가능 초과 ${excess}행`}
@@ -806,21 +832,32 @@ function OrderView({
         )}
       </div>
     )
-  ) : canShip ? (
+  ) : canShip || lifecycle.cancelButton ? (
     <div data-bottom-bar className="bottom-bar flex items-center gap-2 max-md:justify-between">
+      {/* 390px: 버튼이 둘이면 품목 수는 빼고 버튼이 폭을 나눈다(고정 바에 셋을 두면 좁다). */}
+      {!(canShip && lifecycle.cancelButton) && (
+        <span className="hidden text-body-strong text-strong max-md:inline">{`품목 ${order.lines.length}개`}</span>
+      )}
+      {lifecycle.cancelButton}
+      {canShip && (
+        <Button
+          ref={shipButton}
+          variant="primary"
+          aria-haspopup="dialog"
+          onClick={openShip}
+          loading={shipSending}
+          loadingLabel="기록 중"
+          disabled={shipHeld}
+          className="min-w-30 max-md:min-w-36 max-md:flex-1"
+        >
+          전체 출고
+        </Button>
+      )}
+    </div>
+  ) : lifecycle.rewriteButton ? (
+    <div data-bottom-bar className="bottom-bar flex items-center justify-end gap-2 max-md:justify-between">
       <span className="hidden text-body-strong text-strong max-md:inline">{`품목 ${order.lines.length}개`}</span>
-      <Button
-        ref={shipButton}
-        variant="primary"
-        aria-haspopup="dialog"
-        onClick={openShip}
-        loading={shipSending}
-        loadingLabel="기록 중"
-        disabled={shipHeld}
-        className="min-w-30 max-md:min-w-36"
-      >
-        전체 출고
-      </Button>
+      {lifecycle.rewriteButton}
     </div>
   ) : undefined;
 
@@ -830,7 +867,7 @@ function OrderView({
 
   return (
     <div className="flex min-w-0 max-w-items flex-col gap-6 max-md:gap-4">
-      <DirtyGuard dirty={dirty && !updateUnconfirmed} summary={draftLeaveSummary(shownCount)} />
+      <DirtyGuard dirty={dirty && !updateUnconfirmed} summary={draftLeaveSummary(shownCount)} leaving={lifecycle.leaving} />
       <a
         href={backHref}
         className="inline-flex min-h-5.5 items-center gap-1 self-start text-caption pointer-coarse:min-h-11 max-md:min-h-11"
@@ -858,12 +895,15 @@ function OrderView({
       </div>
 
       <div className="flex min-w-0 flex-col gap-4">
-        {editable && dirty && narrow && (
+        {editable && narrow && (dirty || lifecycle.deleteButton) && (
           <div className="flex items-center gap-3">
-            {cancelEditButton}
-            <p id={hintId} className="text-caption text-muted">
-              저장 후 확정할 수 있습니다
-            </p>
+            {lifecycle.deleteButton}
+            {dirty && cancelEditButton}
+            {dirty && (
+              <p id={hintId} className="text-caption text-muted">
+                저장 후 확정할 수 있습니다
+              </p>
+            )}
           </div>
         )}
         {flash && <DraftSavedAlert orderNo={flash} />}
@@ -885,6 +925,13 @@ function OrderView({
             <span className="font-mono text-mono">{order.orderNo}</span>
             {` 주문이 출고 완료 상태가 됐습니다. 품목 ${formatCount(order.lines.length)}개의 실재고와 예약을 차감했습니다.`}
           </InlineAlert>
+        )}
+        {lifecycle.alerts}
+        {order.status === "CANCELLED" && order.cancelNote && (
+          <p data-slot="cancel-note-line" className="m-0 text-body text-default">
+            <span className="text-muted">사유 메모 </span>
+            {order.cancelNote}
+          </p>
         )}
         {conflict && (
           <StateConflictAlert
@@ -1030,6 +1077,8 @@ function OrderView({
         />
       )}
 
+      {lifecycle.dialogs}
+
       <AlertDialog open={discarding} onOpenChange={setDiscarding}>
         <AlertDialogContent
           onCloseAutoFocus={(event) => {
@@ -1058,80 +1107,6 @@ function OrderView({
   );
 }
 
-// ---- the results every order write shares --------------------------------------------------------------------------------
-
-function WriteAlerts({
-  action,
-  write,
-  kind,
-  pending,
-  unconfirmed,
-  checking,
-  alertRef,
-  keyHref,
-  problem,
-  requestId,
-  onResubmit,
-  onRecheck,
-}: {
-  action: "save" | "confirm" | "ship";
-  write: UseWrite;
-  kind: WriteOutcome["classification"]["kind"] | undefined;
-  pending: { sentAt: number; requestId?: string; canRecheck: boolean } | undefined;
-  unconfirmed: boolean;
-  checking: boolean;
-  alertRef: React.Ref<HTMLDivElement>;
-  keyHref: string;
-  problem: Problem | undefined;
-  requestId: string | undefined;
-  onResubmit: () => void;
-  onRecheck: () => void;
-}) {
-  const status = write.state.status;
-  const name = label[action];
-  // 「주문은 바뀌지 않았습니다」 (the order is not changed) is DESIGN's sentence for the confirm; a save says the input is kept.
-  const order = action !== "save";
-  return (
-    <>
-      {status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={onResubmit} loading={false} />}
-      {status === "settled" && kind === "storage-busy" && (
-        <StorageBusyAlert alertRef={alertRef} label={name} requestId={requestId} order={order} />
-      )}
-      {status === "settled" && kind === "not-sent" && <NotSentAlert alertRef={alertRef} label={name} order={order} />}
-      {status === "settled" &&
-        (kind === "rejected" ||
-          (kind === "business-conflict" && problem?.code !== "INSUFFICIENT_STOCK" && problem?.code !== "ORDER_STATE_CONFLICT")) && (
-          <RejectedAlert alertRef={alertRef} detail={problem?.detail} requestId={requestId} code={problem?.code} status={problem?.status} />
-        )}
-      {(status === "settled" || status === "unconfirmed") && kind === "key-conflict" && (
-        <KeyConflictAlert
-          alertRef={alertRef}
-          label={name}
-          verb={action === "ship" ? "기록" : "저장"}
-          href={keyHref}
-          requestId={requestId}
-          code={problem?.code}
-          status={problem?.status}
-        />
-      )}
-      {unconfirmed && kind !== "key-conflict" && pending && (
-        <PendingOrderAlert
-          alertRef={alertRef}
-          label={name}
-          sentAt={pending.sentAt}
-          requestId={pending.requestId}
-          canRecheck={pending.canRecheck}
-          checking={checking}
-          notSent={kind === "not-sent"}
-          onRecheck={onRecheck}
-          lead={action === "ship" ? "서버 응답이 끊겨 출고가 기록됐는지 모릅니다." : undefined}
-          trail={action === "ship" && write.persisted ? "새로고침해도 이 알림은 남습니다." : undefined}
-        />
-      )}
-    </>
-  );
-}
-
 // 409 ORDER_STATE_CONFLICT (DESIGN 쓰기 table: warning + the current status badge + the version; the page has read the order again).
 // The sentences are Claude's proposal: the sheets give the alert no words (listed in the Task 8 report).
 function StateConflictAlert({ conflict, alertRef, onRetry }: { conflict: ConflictState; alertRef: React.Ref<HTMLDivElement>; onRetry: () => void }) {
@@ -1140,9 +1115,11 @@ function StateConflictAlert({ conflict, alertRef, onRetry }: { conflict: Conflic
       ? "이미 확정된 주문입니다."
       : conflict.current.status === "SHIPPED"
         ? "이미 출고된 주문입니다."
-        : conflict.stale
-          ? "다른 곳에서 고쳐 버전이 달라졌습니다."
-          : "다른 곳에서 고쳐 버전이 달라졌습니다. 최신 버전을 불러왔습니다.";
+        : conflict.current.status === "CANCELLED"
+          ? "이미 확정이 취소된 주문입니다."
+          : conflict.stale
+            ? "다른 곳에서 고쳐 버전이 달라졌습니다."
+            : "다른 곳에서 고쳐 버전이 달라졌습니다. 최신 버전을 불러왔습니다.";
   return (
     <InlineAlert
       ref={alertRef}

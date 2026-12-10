@@ -78,6 +78,7 @@ test("orders: the status fallback is ALL, and CONFIRMED for WAREHOUSE (G13)", ()
   // ALL is an explicit value for WAREHOUSE, so the person can see every order.
   assert.equal(parseListQuery(orderListSchema("WAREHOUSE"), "status=ALL").filters.status, "ALL");
   assert.equal(parseListQuery(orderListSchema("WAREHOUSE"), "status=SHIPPED").filters.status, "SHIPPED");
+  assert.equal(parseListQuery(orderListSchema("SALES"), "status=CANCELLED").filters.status, "CANCELLED");
   // A value that is not allowed falls back, it does not keep the bad text.
   assert.equal(parseListQuery(orderListSchema("WAREHOUSE"), "status=BOGUS").filters.status, "CONFIRMED");
   assert.equal(parseListQuery(orderListSchema("ADMIN"), "status=confirmed").filters.status, "ALL");

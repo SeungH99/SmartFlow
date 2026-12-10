@@ -194,7 +194,7 @@ test("values the contract forbids are unknown: a non-integer or negative quantit
   for (const patch of [{ type: "ADJUST" }, { on_hand_delta: 1.5 }, { source: null }, { source: { type: "TRANSFER" } }, { actor: null }, { source: { type: "RECEIPT", receipt_id: "r" } }]) {
     assert.equal(parseStockMovementPage(withRow(movementPage, patch)), null, JSON.stringify(patch));
   }
-  for (const patch of [{ status: "CANCELLED" }, { status: "confirmed" }, { line_count: -1 }, { first_product_name: 5 }]) {
+  for (const patch of [{ status: "ARCHIVED" }, { status: "confirmed" }, { line_count: -1 }, { first_product_name: 5 }]) {
     assert.equal(parseOrderPage(withRow(orderPage, patch)), null, JSON.stringify(patch));
   }
   // first_product_name is null for an order with no lines, which the server may send.
@@ -202,6 +202,39 @@ test("values the contract forbids are unknown: a non-integer or negative quantit
   for (const patch of [{ version: 0.5 }, { shipped_at: "x" }, { confirmed_at: undefined }, { lines: [{}] }, { lines: "x" }]) {
     assert.equal(parseOrderDetail({ ...orderDetail, ...patch }), null, JSON.stringify(patch));
   }
+});
+
+// 1.0 기능 1: 확정 취소. 취소된 주문 상세는 취소 시각, 취소한 사람, 사유 메모를 더한다. 이 열이 없는 본문(취소 전에 저장된 멱등 재생)은 null과 같다.
+const cancelledDetail = {
+  ...orderDetail,
+  status: "CANCELLED",
+  version: 3,
+  cancelled_at: "2026-12-02T11:00:00Z",
+  cancelled_by: { user_id: "77777777-7777-4777-8777-777777777777", display_name: "김서연" },
+  cancel_note: "거래처 요청으로 납기 변경",
+};
+
+test("a cancelled order detail carries the time, the person and the note; a body without them reads as null", () => {
+  const cancelled = parseOrderDetail(cancelledDetail);
+  assert.equal(cancelled.status, "CANCELLED");
+  assert.equal(cancelled.cancelledAt, "2026-12-02T11:00:00Z");
+  assert.deepEqual(cancelled.cancelledBy, { userId: "77777777-7777-4777-8777-777777777777", displayName: "김서연" });
+  assert.equal(cancelled.cancelNote, "거래처 요청으로 납기 변경");
+
+  const older = parseOrderDetail(orderDetail);
+  assert.deepEqual([older.cancelledAt, older.cancelledBy, older.cancelNote], [null, null, null]);
+  const noMemo = parseOrderDetail({ ...cancelledDetail, cancel_note: null });
+  assert.equal(noMemo.cancelNote, null);
+  for (const patch of [{ cancelled_at: "x" }, { cancelled_by: "x" }, { cancelled_by: { user_id: "u" } }, { cancel_note: 5 }]) {
+    assert.equal(parseOrderDetail({ ...cancelledDetail, ...patch }), null, JSON.stringify(patch));
+  }
+});
+
+test("a RELEASE movement is a known type and an unknown one is still refused", () => {
+  const release = { ...orderMovementRow, type: "RELEASE", on_hand_delta: 0, reserved_delta: -3 };
+  const page = parseStockMovementPage({ ...movementPage, results: [release] });
+  assert.equal(page.results[0].type, "RELEASE");
+  assert.equal(page.results[0].reservedDelta, -3);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -341,10 +374,14 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     confirm: ["주문 확정", "POST", "orders/o-1/confirm/", "read-order", false, "order-detail"],
     ship: ["출고", "POST", "orders/o-1/ship/", "read-order", false, "order-detail"],
     "ship-batch": ["출고", "POST", "orders/ship-batch/", "resend", false, "orders"],
+    cancel: ["확정 취소", "POST", "orders/o-1/cancel/", "read-order", false, "order-detail"],
+    "draft-delete": ["초안 삭제", "DELETE", "orders/o-1/", "resend", false, "order-detail"],
+    rewrite: ["다시 작성", "POST", "orders/", "resend", false, "order-detail"],
   });
   // D18: confirm is done at CONFIRMED or beyond, ship only at SHIPPED. An edit is never read.
   assert.deepEqual(writeActions.confirm.doneStatuses, ["CONFIRMED", "SHIPPED"]);
   assert.deepEqual(writeActions.ship.doneStatuses, ["SHIPPED"]);
+  assert.deepEqual(writeActions.cancel.doneStatuses, ["CANCELLED"]);
   assert.equal(writeActions["draft-update"].doneStatuses, undefined);
   assert.equal(writeActions.ship.path("a/b"), "orders/a%2Fb/ship/");
 });
