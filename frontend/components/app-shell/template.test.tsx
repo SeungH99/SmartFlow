@@ -1,11 +1,12 @@
 import { render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 
-const session = vi.hoisted(() => ({ getWorkspaceMembership: vi.fn() }));
+const session = vi.hoisted(() => ({ getWorkspaceMembership: vi.fn(), getServerSession: vi.fn() }));
 vi.mock("@/lib/server-session", () => session);
 
 import WorkspaceLayout from "@/app/o/[orgId]/layout";
 import WorkspaceTemplate from "@/app/o/[orgId]/template";
+import { OrganizationRevoked } from "@/components/access-state";
 import { SessionUnavailable } from "@/components/page-ui";
 import { WorkspaceShell } from "./workspace-shell";
 
@@ -37,8 +38,16 @@ test("레이아웃은 세션에서 읽은 소속을 셸에 넘긴다", async () 
   expect(element.props).toMatchObject({ canSwitch: true, userId: "user-1", displayName: "김서연", organization: { role: "SALES" } });
 });
 
+test("이 조직의 소속이 비활성이면 셸 없이 「이 조직에 접근할 수 없습니다」다(D4)", async () => {
+  session.getWorkspaceMembership.mockResolvedValue(null);
+  session.getServerSession.mockResolvedValue({ status: "active", organizations: [], inactiveOrganizationIds: ["org-1"] });
+  const element = await WorkspaceLayout({ children: <p>본문</p>, params: Promise.resolve({ orgId: "org-1" }) } as never);
+  expect(element.type).toBe(OrganizationRevoked);
+});
+
 test("세션을 읽지 못하면 셸 없이 다시 불러오기 화면이다", async () => {
   session.getWorkspaceMembership.mockResolvedValue(null);
+  session.getServerSession.mockResolvedValue({ status: "unavailable" });
   const element = await WorkspaceLayout({ children: <p>본문</p>, params: Promise.resolve({ orgId: "org-1" }) } as never);
   expect(element.type).toBe(SessionUnavailable);
 });

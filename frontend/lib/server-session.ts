@@ -15,9 +15,15 @@ export async function getWorkspaceMembership(id: string) {
   const session = await getServerSession();
   if (session.status === "signed-out") redirect("/login");
   if (session.status !== "active") return null;
+  // 임시 비밀번호 사용자는 서버가 다른 API를 막는다. 화면도 비밀번호 변경 화면(ERP-S13)으로 보낸다.
+  if (session.mustChangePassword) redirect("/password");
 
   const organization = session.organizations.find((membership) => membership.id === id);
-  if (!organization) notFound();
+  if (!organization) {
+    // 소속이 비활성인 조직은 404가 아니다. 레이아웃이 「이 조직에 접근할 수 없습니다」를 그리므로 페이지는 아무것도 그리지 않는다.
+    if (session.inactiveOrganizationIds.includes(id)) return null;
+    notFound();
+  }
   return {
     organization,
     canSwitch: session.organizations.length > 1,

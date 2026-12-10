@@ -18,6 +18,8 @@ run_idempotent는 쓰기 트랜잭션 하나를 열고 다음 순서로 처리�
 2. 없으면 키 행을 INSERT로 선점한다. 동시에 같은 키가 오면 두 번째는 유일 인덱스에서 첫 요청이 끝나기를
    기다리고, 첫 요청이 커밋하면 IntegrityError를 받아 저장된 행을 다시 읽어 재생한다(R6).
 3. work()를 세이브포인트 안에서 실행한다. (상태, 본문)을 돌려주면 같은 행에 저장하고 함께 커밋한다.
+   work()가 (상태, 본문, 한 번만 보낼 필드)를 돌려주면 세 번째 딕셔너리는 저장하지 않고 이 응답에만 합친다
+   (구성원의 임시 비밀번호처럼 DB에 평문으로 남기면 안 되는 값. 재생은 저장된 본문만 돌려주므로 그 값이 없다).
    DeterministicConflict를 내면 업무 변경만 세이브포인트까지 되돌리고 409 응답을 저장해 커밋한다.
 4. 그 밖의 예외(입력 오류 400, 404, 예기치 않은 오류, 잠금 시간 초과)는 키 행까지 전부 롤백된다.
    이 요청들은 저장되지 않으므로 같은 키로 다시 보내면 새 요청으로 처리된다.
@@ -122,9 +124,12 @@ def run_idempotent(request, *, key, membership, operation, target_key, canonical
         # 잠금 대기 제한은 키를 선점한 뒤에 건다. 같은 키의 재시도는 첫 요청이 끝날 때까지 기다렸다가
         # 재생해야 하므로(R6), 키 선점 대기에는 이 제한을 적용하지 않는다.
         set_write_lock_timeout()
+        once = None
         try:
             with transaction.atomic():
-                status, body = work()
+                result = work()
+            status, body = result[0], result[1]
+            once = result[2] if len(result) > 2 else None
         except DeterministicConflict as conflict:
             problem = problem_response(request, conflict.code, extra=conflict.extra)
             status, body = problem.status_code, json.loads(problem.content)
@@ -134,4 +139,4 @@ def run_idempotent(request, *, key, membership, operation, target_key, canonical
         record.response_status = status
         record.response_body = body
         record.save(update_fields=["response_status", "response_body"])
-    return _json_response(status, body)
+    return _json_response(status, {**body, **once} if once else body)

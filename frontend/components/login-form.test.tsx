@@ -3,7 +3,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 
 // 네트워크로 나가는 auth만 바꿔 끼운다. 폼의 동작은 실제 코드로 본다.
-const auth = vi.hoisted(() => ({ login: vi.fn(), readSession: vi.fn(), entryPath: vi.fn(() => "/") }));
+const auth = vi.hoisted(() => ({ login: vi.fn(), readSession: vi.fn(), entryPath: vi.fn(() => "/o/org-1/orders"), passwordPath: "/password" }));
 vi.mock("@/lib/auth", () => auth);
 
 import { watchShake } from "../tests/shake-watch";
@@ -12,6 +12,32 @@ import { LoginForm } from "./login-form";
 beforeEach(() => {
   auth.login.mockReset();
   auth.readSession.mockReset();
+});
+
+test("임시 비밀번호로 로그인하면 조직 화면이 아니라 비밀번호 변경 화면으로 간다(1.0 기능 5)", async () => {
+  const user = userEvent.setup();
+  const replace = vi.fn();
+  vi.stubGlobal("location", { ...window.location, replace });
+  auth.login.mockResolvedValue("ok");
+  auth.readSession.mockResolvedValue({ status: "active", userId: "5", displayName: "윤민지", mustChangePassword: true, organizations: [], inactiveOrganizationIds: [] });
+  render(<LoginForm />);
+  await fill(user);
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/password"));
+  vi.unstubAllGlobals();
+});
+
+test("평소 사용자는 소속에 맞는 첫 화면으로 간다", async () => {
+  const user = userEvent.setup();
+  const replace = vi.fn();
+  vi.stubGlobal("location", { ...window.location, replace });
+  auth.login.mockResolvedValue("ok");
+  auth.readSession.mockResolvedValue({ status: "active", userId: "5", displayName: "윤민지", mustChangePassword: false, organizations: [], inactiveOrganizationIds: [] });
+  render(<LoginForm />);
+  await fill(user);
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/o/org-1/orders"));
+  vi.unstubAllGlobals();
 });
 
 function pending<T>() {

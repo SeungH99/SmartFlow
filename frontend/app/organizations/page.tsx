@@ -5,7 +5,7 @@ import { PreventSessionSnapshot } from "@/components/navigation-focus";
 import { OrganizationForm } from "@/components/organization-form";
 import { OrganizationsUnavailable } from "@/components/organizations-unavailable";
 import { AccountPage } from "@/components/page-ui";
-import { ordersPath } from "@/lib/auth";
+import { ordersPath, passwordPath } from "@/lib/auth";
 import { getServerSession } from "@/lib/server-session";
 
 export const metadata: Metadata = { title: "조직 선택" };
@@ -14,6 +14,7 @@ export default async function OrganizationsPage({ searchParams }: PageProps<"/or
   const session = await getServerSession();
   if (session.status === "signed-out") redirect("/login");
   if (session.status !== "active") return <OrganizationsUnavailable requestId={session.requestId} />;
+  if (session.mustChangePassword) redirect(passwordPath);
   const { organizations } = session;
   if (organizations.length === 1) redirect(ordersPath(organizations[0]));
 

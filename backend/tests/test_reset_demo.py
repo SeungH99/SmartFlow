@@ -474,3 +474,65 @@ def test_other_database_errors_are_not_retried(monkeypatch):
 
     assert len(attempts) == 1
     assert sleeps == []
+
+
+def test_reset_keeps_demo_accounts_free_of_the_password_change_flag(evidence):
+    # 방문자가 데모 관리자로 비밀번호를 재설정해 두면 그 계정은 must_change_password가 켜진 채 비밀번호가 바뀐다.
+    # reset_demo는 둘 다 되돌려야 공개 데모 로그인 흐름이 그대로다(1.0 기능 5).
+    call_command("seed_demo", stdout=io.StringIO())
+    User.objects.filter(username__in=["sales-a", "admin-a", "multi"]).update(must_change_password=True)
+    visitor_session = Client()
+    visitor_session.force_login(User.objects.get(username="sales-a"))
+
+    reset()
+
+    flags = dict(User.objects.filter(username__in=reset_demo.DEMO_ACCOUNTS).values_list("username", "must_change_password"))
+    assert set(flags.values()) == {False}
+    assert "_auth_user_id" not in visitor_session.session
+    client = Client(enforce_csrf_checks=True)
+    token = client.get("/api/v1/auth/csrf/").json()["csrf_token"]
+    response = client.post(
+        "/api/v1/auth/login/",
+        {"username": "sales-a", "password": PASSWORD},
+        content_type="application/json",
+        headers={"X-CSRFToken": token, "Origin": "http://testserver"},
+    )
+    assert response.status_code == 200 and response.json()["must_change_password"] is False
+    evidence(
+        "A15",
+        "reset_demo는 데모 계정의 must_change_password를 꺼 두어 공개 데모 로그인이 임시 비밀번호 흐름으로 바뀌지 않는다",
+        "데모 계정 6개 모두 꺼짐, 열려 있던 세션 삭제, 로그인 200 must_change_password false",
+        "데모 계정 {}개 모두 {}, 열려 있던 세션 삭제, 로그인 {} must_change_password {}".format(
+            len(flags),
+            "꺼짐" if set(flags.values()) == {False} else "켜진 계정 있음",
+            response.status_code,
+            str(response.json()["must_change_password"]).lower(),
+        ),
+    )
+
+
+def test_reset_removes_members_visitors_added_but_keeps_accounts_of_other_organizations():
+    call_command("seed_demo", stdout=io.StringIO())
+    visitor = User.objects.create_user("visitor.added", password="VisitorOnly-100!", first_name="방문자")
+    Membership.objects.create(org_id=ORG_A_ID, user=visitor, role=Role.SALES)
+    shared = User.objects.create_user("visitor.shared", password="VisitorOnly-100!")
+    Membership.objects.create(org_id=ORG_A_ID, user=shared, role=Role.SALES)
+    other_org = Organization.objects.create(name="데모가 아닌 회사")
+    Membership.objects.create(org=other_org, user=shared, role=Role.ADMIN)
+    bystander = User.objects.create_user("bystander", password="OutsiderOnly-100!")
+    Membership.objects.create(org=other_org, user=bystander, role=Role.SALES)
+    visitor_client = Client()
+    visitor_client.force_login(visitor)
+
+    reset()
+
+    assert not User.objects.filter(username="visitor.added").exists()
+    assert "_auth_user_id" not in visitor_client.session
+    # 다른 조직에도 속한 사용자는 계정을 남기고 데모 조직 소속만 지운다. 다른 조직의 구성원은 건드리지 않는다.
+    assert User.objects.filter(username="visitor.shared").exists()
+    assert not Membership.objects.filter(org_id=ORG_A_ID, user=shared).exists()
+    assert Membership.objects.filter(org=other_org, user=shared, role=Role.ADMIN).exists()
+    assert Membership.objects.filter(org=other_org, user=bystander).exists()
+    assert set(Membership.objects.filter(org_id=ORG_A_ID).values_list("user__username", flat=True)) == {
+        "admin-a", "sales-a", "warehouse-a", "multi"
+    }

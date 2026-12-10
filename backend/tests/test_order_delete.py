@@ -334,4 +334,4 @@ def test_replay_after_role_change_is_403_and_after_membership_deactivation_is_40
     Membership.objects.filter(org_id=ORG_A_ID, user__username="sales-a").update(role=Role.WAREHOUSE)
     assert_problem(delete(browser, token, order.id, 1, key), 403, "ROLE_REQUIRED")
     Membership.objects.filter(org_id=ORG_A_ID, user__username="sales-a").update(is_active=False)
-    assert_problem(delete(browser, token, order.id, 1, key), 404, "NOT_FOUND")
+    assert_problem(delete(browser, token, order.id, 1, key), 403, "MEMBERSHIP_INACTIVE")

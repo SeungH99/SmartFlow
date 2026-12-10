@@ -220,15 +220,14 @@ def test_non_uuid_org_id_is_not_found(browser, seeded, target):
     assert_problem(browser.get(org_path(target)), 404, "NOT_FOUND")
 
 
-def test_other_org_missing_org_and_revoked_membership_are_indistinguishable(browser, seeded):
+def test_other_org_and_missing_org_are_indistinguishable_but_a_revoked_membership_has_its_own_403(browser, seeded):
     login(browser, "multi")
     from organizations.models import Membership
 
+    # 비활성은 이 조직의 소속만 끄고(D4) 본인이 한때 속했던 조직이라 404가 아니라 403 MEMBERSHIP_INACTIVE다.
     Membership.objects.filter(user__username="multi", org_id=ORG_B_ID).update(is_active=False)
-    inactive = assert_problem(browser.get(org_path(ORG_B_ID)), 404, "NOT_FOUND")
+    assert_problem(browser.get(org_path(ORG_B_ID)), 403, "MEMBERSHIP_INACTIVE")
     absent = assert_problem(browser.get(org_path(uuid.uuid4())), 404, "NOT_FOUND")
-    assert without_request_id(inactive) == without_request_id(absent)
-    assert ORG_B_ID not in str(inactive)
 
     outsider = Client(enforce_csrf_checks=True)
     login(outsider, "admin-b")
@@ -259,13 +258,13 @@ def test_role_is_per_organization_for_multi_membership_user(browser, seeded):
     assert_problem(browser.get(org_path(ORG_B_ID, "admin")), 403, "ROLE_REQUIRED")
 
 
-def test_inactive_membership_is_404_not_403(browser, seeded):
-    # 비활성 멤버십은 역할 검사까지 가지 않고 404다(403이면 조직 존재가 드러난다).
+def test_inactive_membership_is_403_membership_inactive_before_any_role_check(browser, seeded):
+    # 비활성 멤버십은 역할 검사까지 가지 않고 403 MEMBERSHIP_INACTIVE다(1.0 기능 5, D4). 역할이 맞아도 열리지 않는다.
     login(browser, "admin-a")
     from organizations.models import Membership
 
     Membership.objects.filter(user__username="admin-a").update(is_active=False)
-    assert_problem(browser.get(org_path(ORG_A_ID, "admin")), 404, "NOT_FOUND")
+    assert_problem(browser.get(org_path(ORG_A_ID, "admin")), 403, "MEMBERSHIP_INACTIVE")
 
 
 def test_view_without_declared_roles_fails_closed(seeded):
@@ -458,5 +457,7 @@ def test_user_id_is_present_even_without_organizations(browser, seeded):
     assert response.json() == {
         "user_id": str(User.objects.get(username="no-org").id),
         "user": {"display_name": "오유진"},
+        "must_change_password": False,
         "organizations": [],
+        "inactive_organization_ids": [],
     }

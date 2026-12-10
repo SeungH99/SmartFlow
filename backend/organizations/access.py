@@ -24,6 +24,7 @@ from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import BasePermission, IsAuthenticated
 
+from config.api_exceptions import MembershipInactive
 from organizations.models import Membership, Role
 
 ANY_ROLE = tuple(Role.values)
@@ -44,7 +45,7 @@ def parse_org_id(value):
 class OrganizationAccess(BasePermission):
     """경로의 org_id에 대한 활성 멤버십과 뷰가 선언한 역할을 확인한다.
 
-    조직이 없거나, UUID가 아니거나, 멤버십이 없거나 비활성이면 모두 같은 404 NOT_FOUND다.
+    조직이 없거나, UUID가 아니거나, 멤버십이 없으면 모두 같은 404 NOT_FOUND다. 멤버십이 비활성이면 403 MEMBERSHIP_INACTIVE다.
     같은 조직에서 역할이 부족하면 403 ROLE_REQUIRED다. 로그인 전은 앞선 IsAuthenticated가
     403 AUTH_REQUIRED로 막는다.
     """
@@ -61,11 +62,12 @@ class OrganizationAccess(BasePermission):
         org_id = parse_org_id(view.kwargs.get("org_id"))
         membership = None
         if org_id is not None:
-            membership = Membership.objects.filter(
-                org_id=org_id, user=request.user, is_active=True
-            ).first()
+            membership = Membership.objects.filter(org_id=org_id, user=request.user).first()
         if membership is None:
             raise NotFound()
+        if not membership.is_active:
+            # 비활성은 이 조직의 소속만 끈다(D4). 본인이 한때 속했던 조직이라 존재를 알려도 되므로 404가 아니라 403이다.
+            raise MembershipInactive()
 
         view.organization_id = org_id
         view.membership = membership

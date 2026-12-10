@@ -69,14 +69,14 @@ def test_other_organization_is_empty_not_found(browser, seeded, evidence):
     evidence("A5", "다른 조직의 주문 조회는 정보 없는 404다", "404 NOT_FOUND", "404 NOT_FOUND")
 
 
-def test_inactive_membership_is_not_found(browser, seeded):
+def test_inactive_membership_is_forbidden_with_its_own_code(browser, seeded):
     from organizations.models import Membership
 
     order = make_order(ORG_A_ID, [(TWL, 2)])
     sign_in(browser, "warehouse-a")
     Membership.objects.filter(org_id=ORG_A_ID, user__username="warehouse-a").update(is_active=False)
-    assert_problem(browser.get(BASE_A + "orders/"), 404, "NOT_FOUND")
-    assert_problem(browser.get(f"{BASE_A}orders/{order.id}/"), 404, "NOT_FOUND")
+    assert_problem(browser.get(BASE_A + "orders/"), 403, "MEMBERSHIP_INACTIVE")
+    assert_problem(browser.get(f"{BASE_A}orders/{order.id}/"), 403, "MEMBERSHIP_INACTIVE")
 
 
 def test_list_and_detail_reject_methods_without_a_command(browser, seeded):

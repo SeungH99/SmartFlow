@@ -185,11 +185,23 @@ def test_login_and_session_show_only_active_memberships(
     assert response.headers["Cache-Control"] == "no-store"
     user_id = str(User.objects.get(username=username).id)
     display_name = DEMO_NAMES[username]
-    assert response.json() == {"user_id": user_id, "user": {"display_name": display_name}, "organizations": expected}
+    assert response.json() == {
+        "user_id": user_id,
+        "user": {"display_name": display_name},
+        "must_change_password": False,
+        "organizations": expected,
+        "inactive_organization_ids": [],
+    }
     session = browser.get(f"{AUTH}session/")
     assert session.status_code == 200
     assert session.headers["Cache-Control"] == "no-store"
-    assert session.json() == {"user_id": user_id, "user": {"display_name": display_name}, "organizations": expected}
+    assert session.json() == {
+        "user_id": user_id,
+        "user": {"display_name": display_name},
+        "must_change_password": False,
+        "organizations": expected,
+        "inactive_organization_ids": [],
+    }
     outside = [
         org
         for answer in (response, session)
@@ -215,7 +227,10 @@ def test_revoked_membership_disappears_during_an_existing_session(browser, seede
     assert response.json() == {
         "user_id": signed_in.json()["user_id"],
         "user": {"display_name": "정민서"},
+        "must_change_password": False,
         "organizations": [{"id": ORG_A_ID, "name": "새봄유통", "role": "SALES"}],
+        # 비활성이 된 한빛유통은 조직 목록에서 빠지고 id만 따로 알린다(화면이 접근 불가와 조직 없음을 가른다).
+        "inactive_organization_ids": [ORG_B_ID],
     }
     evidence(
         "A5",
@@ -297,7 +312,9 @@ def test_seed_rerun_preserves_existing_accounts_and_roles(browser, seeded, monke
     assert response.json() == {
         "user_id": str(User.objects.get(username="multi").id),
         "user": {"display_name": "정민서"},
+        "must_change_password": False,
         "organizations": [{"id": ORG_A_ID, "name": "편집한 회사 이름", "role": "ADMIN"}],
+        "inactive_organization_ids": [ORG_B_ID],
     }
 
 

@@ -381,7 +381,7 @@ def test_replay_after_role_change_is_403_and_after_deactivation_is_404(shipper):
     Membership.objects.filter(org_id=ORG_A_ID, user__username="warehouse-a").update(role=Role.SALES)
     assert_problem(ship_batch(browser, token, versions_of(orders), key), 403, "ROLE_REQUIRED")
     Membership.objects.filter(org_id=ORG_A_ID, user__username="warehouse-a").update(is_active=False)
-    assert_problem(ship_batch(browser, token, versions_of(orders), key), 404, "NOT_FOUND")
+    assert_problem(ship_batch(browser, token, versions_of(orders), key), 403, "MEMBERSHIP_INACTIVE")
     assert ship_rows() == 2
     assert_ship_books()
 

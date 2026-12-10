@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
-import { apiFetch, apiWrite, parseProblem, problemCodes } from "../lib/api.ts";
+import { apiFetch, apiWrite, parseProblem, problemCodes, setProblemListener } from "../lib/api.ts";
 
 let respond;
 let received;
@@ -368,4 +368,44 @@ test("a STOCK_CHANGED problem carries the server's current numbers and time, and
   }
 });
   }
+});
+
+// 1.0 기능 5: 어느 요청이든 403 PASSWORD_CHANGE_REQUIRED나 403 MEMBERSHIP_INACTIVE를 받으면 앱 셸이 등록한 처리기가 한 번 불린다.
+test("the problem listener hears only 403 PASSWORD_CHANGE_REQUIRED and 403 MEMBERSHIP_INACTIVE, from reads and writes, and cannot break a request", async () => {
+  const heard = [];
+  setProblemListener((problem) => heard.push(`${problem.status} ${problem.code}`));
+  try {
+    const answer = (status, code) => (response) => response.writeHead(status).end(JSON.stringify({ code }));
+    for (const [status, code] of [[403, "PASSWORD_CHANGE_REQUIRED"], [403, "MEMBERSHIP_INACTIVE"]]) {
+      serve(answer(status, code));
+      const read = await apiFetch("/api/v1/organizations/o/orders/", { origin: serverUrl });
+      assert.equal(read.kind, "problem");
+      assert.equal(read.problem.code, code);
+      serve(answer(status, code));
+      const write = await apiWrite("/api/v1/organizations/o/orders/", { origin: serverUrl, body: {}, idempotencyKey: "k" });
+      assert.equal(write.kind, "problem");
+    }
+    assert.deepEqual(heard, ["403 PASSWORD_CHANGE_REQUIRED", "403 PASSWORD_CHANGE_REQUIRED", "403 MEMBERSHIP_INACTIVE", "403 MEMBERSHIP_INACTIVE"]);
+
+    heard.length = 0;
+    for (const [status, code] of [[403, "ROLE_REQUIRED"], [403, "AUTH_REQUIRED"], [404, "NOT_FOUND"], [400, "INVALID_CURRENT_PASSWORD"], [409, "USERNAME_ALREADY_EXISTS"]]) {
+      serve(answer(status, code));
+      await apiFetch("/api/v1/x/", { origin: serverUrl });
+    }
+    assert.deepEqual(heard, []);
+
+    // A listener that throws does not change what the caller gets.
+    setProblemListener(() => {
+      throw new Error("boom");
+    });
+    serve(answer(403, "PASSWORD_CHANGE_REQUIRED"));
+    const result = await apiFetch("/api/v1/x/", { origin: serverUrl });
+    assert.equal(result.kind, "problem");
+    assert.equal(result.problem.code, "PASSWORD_CHANGE_REQUIRED");
+  } finally {
+    setProblemListener(null);
+  }
+  // Without a listener (the server side, node) nothing happens.
+  serve((response) => response.writeHead(403).end(JSON.stringify({ code: "PASSWORD_CHANGE_REQUIRED" })));
+  assert.equal((await apiFetch("/api/v1/x/", { origin: serverUrl })).kind, "problem");
 });

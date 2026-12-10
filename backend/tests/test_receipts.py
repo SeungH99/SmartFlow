@@ -382,7 +382,7 @@ def test_replay_after_membership_deactivation_is_not_found(warehouse):
     key = new_key()
     assert post(browser, token, URL_A, body, key).status_code == 201
     Membership.objects.filter(org_id=ORG_A_ID, user__username="warehouse-a").update(is_active=False)
-    assert_problem(post(browser, token, URL_A, body, key), 404, "NOT_FOUND")
+    assert_problem(post(browser, token, URL_A, body, key), 403, "MEMBERSHIP_INACTIVE")
     assert counts() == (1, 1, 1)
 
 

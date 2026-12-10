@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     "organizations",
     "catalog",
     "customers",
+    "members",
     "inventory",
     "sales",
     "idempotency",
@@ -37,6 +38,7 @@ MIDDLEWARE = [
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "config.middleware.password_change_required",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 AUTH_USER_MODEL = "organizations.User"
@@ -122,3 +124,12 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "EXCEPTION_HANDLER": "config.api_exceptions.handle_exception",
 }
+
+# 비밀번호 변경(첫 비밀번호 변경, 1.0 기능 5)이 쓰는 Django 검증기. 로그인과 시드는 검증하지 않는다.
+# 문구는 organizations.passwords가 한국어로 바꾼다.
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 10}},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+]

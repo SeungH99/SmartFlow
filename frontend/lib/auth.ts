@@ -11,7 +11,17 @@ export type Organization = {
 export type SessionResult =
   // userId is the server's stable user identifier (user_id). It scopes the stored write requests.
   // displayName is user.display_name, the name the user menu shows.
-  | { status: "active"; userId: string; displayName: string; organizations: Organization[] }
+  // mustChangePassword: 임시 비밀번호로 들어온 사용자다. 서버가 다른 API를 막으므로 화면은 /password로 보낸다(1.0 기능 5).
+  // inactiveOrganizationIds: 이 사용자의 소속이 꺼진 조직의 id. organizations에는 없고, 그 조직 주소는 404가 아니라
+  // 「이 조직에 접근할 수 없습니다」다.
+  | {
+    status: "active";
+    userId: string;
+    displayName: string;
+    mustChangePassword: boolean;
+    organizations: Organization[];
+    inactiveOrganizationIds: string[];
+  }
   | { status: "signed-out" }
   // requestId는 서버가 오류 본문에 담아 준 값이다. 연결 실패처럼 서버가 답하지 못한 경우에는 없다.
   | { status: "unavailable"; requestId?: string };
@@ -45,6 +55,18 @@ export function canManageCustomers(role: Role): boolean {
   return role === "ADMIN" || role === "SALES";
 }
 
+// 구성원 관리(구성원 추가, 역할 변경, 비활성, 비밀번호 재설정)는 관리자만 한다(1.0 계획 5절). 서버가 같은 역할로 한 번 더 막는다.
+export function canManageMembers(role: Role): boolean {
+  return role === "ADMIN";
+}
+
+export function membersPath(organization: Pick<Organization, "id">): string {
+  return `/o/${encodeURIComponent(organization.id)}/members`;
+}
+
+// 임시 비밀번호 사용자가 바꾸기 전까지 쓰는 유일한 화면(ERP-S13).
+export const passwordPath = "/password";
+
 export function customersPath(organization: Pick<Organization, "id">): string {
   return `/o/${encodeURIComponent(organization.id)}/customers`;
 }
@@ -73,7 +95,7 @@ function isOrganization(value: unknown): value is Organization {
     typeof value.role === "string" && Object.hasOwn(roleLabels, value.role);
 }
 
-function authPath(endpoint: "session" | "login" | "logout") {
+function authPath(endpoint: "session" | "login" | "logout" | "password") {
   return `/api/v1/auth/${endpoint}/`;
 }
 
@@ -99,7 +121,20 @@ export async function readSession({ origin, cookie }: AuthOptions = {}): Promise
         isRecord(data.user) && typeof data.user.display_name === "string" && data.user.display_name !== "" &&
         Array.isArray(data.organizations) && data.organizations.every(isOrganization)) {
       const organizations = data.organizations.map(({ id, name, role }) => ({ id, name, role }));
-      return { status: "active", userId: data.user_id, displayName: data.user.display_name, organizations };
+      // 두 필드가 없는 응답(옛 서버)은 평소 사용자로 본다. 있는데 모양이 틀리면 세션을 믿지 않는다.
+      const flag = data.must_change_password;
+      const inactive = data.inactive_organization_ids;
+      if ((flag === undefined || typeof flag === "boolean") &&
+          (inactive === undefined || (Array.isArray(inactive) && inactive.every((id) => typeof id === "string")))) {
+        return {
+          status: "active",
+          userId: data.user_id,
+          displayName: data.user.display_name,
+          mustChangePassword: flag === true,
+          organizations,
+          inactiveOrganizationIds: inactive ?? [],
+        };
+      }
     }
   } else if (authProblem(result) === "signed-out") {
     return { status: "signed-out" };
@@ -121,4 +156,40 @@ export function login(username: string, password: string, origin?: string) {
 
 export function logout(origin?: string) {
   return writeAuth("logout", origin);
+}
+
+// ERP-S13: 현재 비밀번호와 새 비밀번호를 보낸다. 비밀번호는 쓰기 보관(useWrite, localStorage)에 넣지 않으므로 이 함수가 apiWrite를 직접 부른다.
+export type PasswordChangeResult =
+  | { kind: "ok" }
+  // 서버가 현재 비밀번호를 거절했다(400 INVALID_CURRENT_PASSWORD).
+  | { kind: "wrong-current"; requestId?: string }
+  // 새 비밀번호가 규칙에 맞지 않는다(400 INVALID_INPUT). message는 서버의 문구다.
+  | { kind: "invalid"; message: string; requestId?: string }
+  | { kind: "signed-out" }
+  // 공개 데모 계정은 비밀번호를 바꿀 수 없다(403 DEMO_ACCOUNT_PROTECTED). message는 서버의 문구다.
+  | { kind: "protected"; message: string }
+  | { kind: "csrf" }
+  // 보내지 못했다(CSRF를 받지 못함). 바뀌지 않았다.
+  | { kind: "not-sent" }
+  // 응답이 없다. 바뀌었는지 모른다.
+  | { kind: "unavailable"; requestId?: string };
+
+export async function changePassword(currentPassword: string, newPassword: string): Promise<PasswordChangeResult> {
+  const result = await apiWrite(authPath("password"), { body: { current_password: currentPassword, new_password: newPassword } });
+  if (result.kind === "success") return result.status === 204 ? { kind: "ok" } : { kind: "unavailable" };
+  if (result.kind === "not-sent" || result.kind === "aborted") return { kind: "not-sent" };
+  if (result.kind === "unavailable") return { kind: "unavailable" };
+  const { code, status, requestId } = result.problem;
+  const meta = requestId ? { requestId } : {};
+  if (status === 400 && code === "INVALID_CURRENT_PASSWORD") return { kind: "wrong-current", ...meta };
+  if (status === 400 && result.problem.code === "INVALID_INPUT") {
+    const message = result.problem.errors.find((error) => error.field === "/new_password")?.message;
+    return message ? { kind: "invalid", message, ...meta } : { kind: "unavailable", ...meta };
+  }
+  if (status === 403 && code === "AUTH_REQUIRED") return { kind: "signed-out" };
+  if (status === 403 && code === "CSRF_FAILED") return { kind: "csrf" };
+  if (status === 403 && code === "DEMO_ACCOUNT_PROTECTED") {
+    return { kind: "protected", message: result.problem.detail ?? "공개 데모 계정은 바꿀 수 없습니다." };
+  }
+  return { kind: "unavailable", ...meta };
 }

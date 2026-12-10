@@ -7,6 +7,7 @@ urlpatterns = [
     # 조직 범위 업무 API. 앱마다 urls.py를 두고 여기에 붙인다(입고 등 쓰기 경로도 같은 방식으로 더한다).
     path("api/v1/organizations/<org_id>/", include("catalog.urls")),
     path("api/v1/organizations/<org_id>/", include("customers.urls")),
+    path("api/v1/organizations/<org_id>/", include("members.urls")),
     path("api/v1/organizations/<org_id>/", include("inventory.urls")),
     path("api/v1/organizations/<org_id>/", include("sales.urls")),
     path("api/v1/health/live/", health.live),
