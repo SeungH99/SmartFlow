@@ -556,6 +556,32 @@ describe("confirming", () => {
     expect(document.activeElement).toBe(qty(1, 1));
   });
 
+  test("409 PRODUCT_INACTIVE: a danger alert with the line count, the named row tinted with its sentence, the draft and the input kept", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    api.apiWrite.mockResolvedValue(problem(409, "PRODUCT_INACTIVE", { products: [{ id: "p-3", sku: "TWL-4003" }] }));
+    await user.click(confirmButton());
+    const alert = await shown("inactive-product-alert");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(document.activeElement).toBe(alert);
+    expect(alert.textContent).toContain("사용 안 함 상품이 있어 확정하지 못했습니다 (1개 품목)");
+    expect(alert.textContent).toContain("주문은 초안으로 남아 있고 입력한 품목과 수량은 그대로입니다.");
+    expect(alert.textContent).toContain("요청 ID req-4b81e0d2");
+    // The generic refusal alert is not drawn next to it.
+    expect(slot("rejected-alert")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("주문 SO-2026-001286 초안");
+    expect(qty(3, 2).value).toBe("5");
+    expect(screen.getByText("사용 안 함 상품입니다. 행을 지우거나 다른 상품으로 바꾸세요.")).toBeTruthy();
+    expect(qty(3, 2).closest("tr")!.className).toContain("bg-danger-bg");
+    expect(qty(1, 1).closest("tr")!.className).not.toContain("bg-danger-bg");
+    await user.click(within(alert).getByRole("button", { name: "해당 행으로 이동" }));
+    expect(document.activeElement).toBe(qty(3, 2));
+    // Editing the quantity of that row takes the message off.
+    await user.type(qty(3, 2), "1");
+    expect(screen.queryByText("사용 안 함 상품입니다. 행을 지우거나 다른 상품으로 바꾸세요.")).toBeNull();
+  });
+
   test("[재고 다시 읽기] reads the reference numbers again and changes no quantity", async () => {
     const user = userEvent.setup();
     render(tree("SALES"));

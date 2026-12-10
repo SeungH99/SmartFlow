@@ -325,3 +325,20 @@ test("requests stay uncached, on the same origin for credentials, and relative w
   assert.equal(init.redirect, "error");
   assert.equal(new Headers(init.headers).get("cookie"), "sessionid=virtual");
 });
+
+test("the product problems keep their extension fields only in the documented shape", () => {
+  assert.deepEqual(parseProblem(409, { code: "PRODUCT_HAS_RESERVATION", reserved_quantity: 3, request_id: "r1" }), {
+    code: "PRODUCT_HAS_RESERVATION", status: 409, requestId: "r1", reservedQuantity: 3,
+  });
+  assert.deepEqual(parseProblem(409, { code: "PRODUCT_HAS_RESERVATION", reserved_quantity: "3" }), {
+    code: "PRODUCT_HAS_RESERVATION", status: 409,
+  });
+  assert.deepEqual(parseProblem(409, { code: "PRODUCT_INACTIVE", products: [{ id: "p1", sku: "BLK-150-CH" }] }), {
+    code: "PRODUCT_INACTIVE", status: 409, products: [{ id: "p1", sku: "BLK-150-CH" }],
+  });
+  // One bad row drops the whole list and keeps the problem.
+  assert.deepEqual(parseProblem(409, { code: "PRODUCT_INACTIVE", products: [{ id: "p1" }] }), { code: "PRODUCT_INACTIVE", status: 409 });
+  for (const code of ["SKU_ALREADY_EXISTS", "PRODUCT_HAS_HISTORY"]) {
+    assert.deepEqual(parseProblem(409, { code }), { code, status: 409 });
+  }
+});

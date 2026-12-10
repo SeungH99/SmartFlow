@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { StatusBadge, isStatus, type Status } from "./badge";
 
-const expected: Record<Status, string> = {
+const expected: Record<Exclude<Status, "ACTIVE" | "INACTIVE">, string> = {
   DRAFT: "초안",
   CONFIRMED: "확정",
   SHIPPED: "출고 완료",
@@ -10,7 +10,20 @@ const expected: Record<Status, string> = {
   AVAILABLE: "판매 가능",
   OUT_OF_STOCK: "판매 불가",
 };
-const values = Object.keys(expected) as Status[];
+const values = Object.keys(expected) as (keyof typeof expected)[];
+
+// 상품 화면의 두 값은 주문 상태와 한 목록에 나오지 않아 글리프를 나눠 쓴다(출고 완료, 판매 불가와 같은 모양).
+test("상품의 사용과 사용 안 함은 한국어 라벨과 글리프를 가진다", () => {
+  render(<><StatusBadge status="ACTIVE" /><StatusBadge status="INACTIVE" /></>);
+  const active = document.querySelector<HTMLElement>('[data-status="ACTIVE"]')!;
+  const inactive = document.querySelector<HTMLElement>('[data-status="INACTIVE"]')!;
+  expect([active.textContent, inactive.textContent]).toEqual(["사용", "사용 안 함"]);
+  expect(active.className).toContain("bg-success-bg");
+  for (const name of ["border-panel", "bg-surface-2", "text-muted"]) expect(inactive.className).toContain(name);
+  expect(active.querySelector("svg")!.getAttribute("data-glyph")).toBe("filled-circle-check");
+  expect(inactive.querySelector("svg")!.getAttribute("data-glyph")).toBe("circle-minus");
+  expect(isStatus("INACTIVE")).toBe(true);
+});
 
 function renderAll() {
   render(<>{values.map((status) => <StatusBadge key={status} status={status} />)}</>);

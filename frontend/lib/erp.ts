@@ -38,6 +38,10 @@ function isTimestamp(value: unknown): value is string {
 
 export type Product = { id: string; sku: string; name: string };
 
+// One row of the product screen's list (ERP-S10, 1.0 기능 2). `hasHistory`: a receipt, an order line or a stock movement exists,
+// so the SKU is locked and the product cannot be deleted. `createdAt` is the registration time (shown as a date).
+export type ProductRow = Product & { isActive: boolean; hasHistory: boolean; createdAt: string };
+
 export type StockBalance = {
   product: Product;
   onHand: number;
@@ -124,6 +128,15 @@ export function isOrderStatus(value: unknown): value is OrderStatus {
 export function parseProduct(data: unknown): Product | null {
   if (!isRecord(data) || !isText(data.id) || !isText(data.sku) || typeof data.name !== "string") return null;
   return { id: data.id, sku: data.sku, name: data.name };
+}
+
+export function parseProductRow(data: unknown): ProductRow | null {
+  const product = parseProduct(data);
+  if (!product || !isRecord(data) || typeof data.is_active !== "boolean" || typeof data.has_history !== "boolean" ||
+      !isTimestamp(data.created_at)) {
+    return null;
+  }
+  return { ...product, isActive: data.is_active, hasHistory: data.has_history, createdAt: data.created_at };
 }
 
 // The list envelope shared by every list endpoint. parseRow decides what a row is.
@@ -300,7 +313,7 @@ export function parseSkuPickerPage(data: unknown): SkuPickerPage | null {
   return { ...page, asOf: data.as_of };
 }
 
-export const parseProductPage = (data: unknown) => parsePage(data, parseProduct);
+export const parseProductPage = (data: unknown) => parsePage(data, parseProductRow);
 export const parseStockBalancePage = (data: unknown) => parsePage(data, parseStockBalance);
 export const parseStockMovementPage = (data: unknown) => parsePage(data, parseStockMovement);
 export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSummary);
@@ -309,11 +322,12 @@ export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSumma
 // Write actions
 
 export type WriteActionName =
-  | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "rewrite";
+  | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "rewrite"
+  | "product-create" | "product-update" | "product-delete";
 
 // Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
 // (D16): the stock screen, the order list, or the order's own detail.
-export type ConflictDestination = "stock" | "orders" | "order-detail";
+export type ConflictDestination = "stock" | "orders" | "order-detail" | "products";
 
 export type WriteAction = {
   // The word in the alert titles: "{label} 요청을 보내지 못했습니다" and so on (DESIGN write table).
@@ -366,6 +380,20 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
   rewrite: {
     label: "다시 작성", method: "POST", path: () => "orders/", recheck: "resend",
     leaveMarker: false, conflictDestination: "order-detail",
+  },
+  // 1.0 기능 2: 상품 등록, 수정(이름, SKU, 사용 여부), 삭제. 결과 확인은 같은 키로 다시 보낸다(서버가 키로 먼저 찾아 같은 응답을 준다).
+  // 등록은 대상이 없어 "collection", 수정과 삭제는 상품 id가 대상이다. 잃어버린 요청의 표시는 남기지 않는다(대화상자를 다시 열면 된다).
+  "product-create": {
+    label: "상품 등록", method: "POST", path: () => "products/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "products",
+  },
+  "product-update": {
+    label: "상품 수정", method: "PATCH", path: (target) => `products/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "products",
+  },
+  "product-delete": {
+    label: "상품 삭제", method: "DELETE", path: (target) => `products/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "products",
   },
   ship: {
     label: "출고", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/ship/`,

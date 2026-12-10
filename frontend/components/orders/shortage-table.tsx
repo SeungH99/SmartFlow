@@ -128,6 +128,43 @@ export function ShortageTable({
   );
 }
 
+// 409 PRODUCT_INACTIVE on [주문 확정] (SB-ERP-S07-1440-inactive number 1, 1.0 계획 D3): the draft holds products that were switched off
+// (or whose switch the server saw). A danger alert with the count of the lines, [해당 행으로 이동], the request ID and the way to fix it.
+// The draft stays as it is. The line itself is tinted with its own message (inactiveMessage in lib/order-lines); the alert only
+// leads there. role="alert" and the focus goes to the alert when the answer comes.
+export function InactiveProductAlert({ count, requestId, code, status, onGoFirst, alertRef }: {
+  count: number;
+  requestId?: string;
+  code?: string;
+  status?: number;
+  onGoFirst: () => void;
+  alertRef?: Ref<HTMLDivElement>;
+}) {
+  return (
+    <InlineAlert
+      ref={alertRef}
+      tone="danger"
+      data-slot="inactive-product-alert"
+      title={count > 0 ? `사용 안 함 상품이 있어 확정하지 못했습니다 (${count}개 품목)` : "사용 안 함 상품이 있어 확정하지 못했습니다"}
+      actions={
+        count > 0 ? (
+          <Button size="sm" variant="ghost" onClick={onGoFirst}>
+            해당 행으로 이동
+          </Button>
+        ) : undefined
+      }
+      meta={
+        <RequestMeta requestId={requestId} code={code} status={status}>
+          {requestId ? " · " : null}행을 지우거나 상품을 바꾼 뒤 다시 확정하세요
+          {code ? " · " : null}
+        </RequestMeta>
+      }
+    >
+      주문은 초안으로 남아 있고 입력한 품목과 수량은 그대로입니다. 해당 행의 상품은 사용 안 함이라 확정할 수 없습니다.
+    </InlineAlert>
+  );
+}
+
 // [전체 출고 기록]의 409 INSUFFICIENT_STOCK: danger 알림에 같은 표를 그린다(요구: 「일관된 UI」). 지금 백엔드는 출고 수량을 예약에서
 // 가져오므로 이 응답을 내지 않는다. 페이지가 이 응답을 받을 준비만 해 둔다. 주문은 확정으로 남는다. 서버가 준 수를 「판매 가능」이라
 // 부르지 않으므로 요청과 부족만 그린다.

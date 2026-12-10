@@ -108,6 +108,14 @@ export function shortageRows(lines: readonly DraftLine[], shortages: readonly Sh
   return rows;
 }
 
+// 409 PRODUCT_INACTIVE: the lines whose SKU the server named (SB-ERP-S07-1440-inactive number 2).
+export function inactiveRows(lines: readonly DraftLine[], skus: readonly string[]): string[] {
+  const named = new Set(skus);
+  return activeLines(lines).filter((line) => named.has(line.sku)).map((line) => line.key);
+}
+
+export const inactiveMessage = "사용 안 함 상품입니다. 행을 지우거나 다른 상품으로 바꾸세요.";
+
 // 「판매 가능 0개 · 12개 부족」 (SB-ERP-S07-1440-409 number 3).
 export function shortageMessage(shortage: Shortage): string {
   return `판매 가능 ${formatCount(shortage.available)}개 · ${formatCount(shortage.requestedQuantity - shortage.available)}개 부족`;

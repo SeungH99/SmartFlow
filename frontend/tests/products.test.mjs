@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { changedFields, isBlankName, isBlankSku, productLeaveSummary, productsListPath, registrationDate } from "../lib/products.ts";
+import { initialListState } from "../lib/list-query.ts";
+import { productListSchema } from "../lib/products.ts";
+
+test("the list path asks for 50 newest products, the search as q and a status other than 전체", () => {
+  const first = initialListState(productListSchema);
+  assert.equal(productsListPath("org 1", first), "/api/v1/organizations/org%201/products/?page_size=50&ordering=newest");
+  assert.equal(
+    productsListPath("o", { cursor: "Ab-_9", search: "머그", filters: { status: "INACTIVE" } }),
+    "/api/v1/organizations/o/products/?q=%EB%A8%B8%EA%B7%B8&status=INACTIVE&cursor=Ab-_9&page_size=50&ordering=newest",
+  );
+  assert.equal(productsListPath("o", { ...first, filters: { status: "ALL" } }).includes("status="), false);
+});
+
+test("the registration date is the Korea date, long or short", () => {
+  // 2026-11-18T15:30Z is already 11-19 in Korea.
+  assert.equal(registrationDate("2026-11-18T15:30:00Z"), "2026-11-19");
+  assert.equal(registrationDate("2026-11-18T15:30:00Z", true), "11-19");
+  assert.equal(registrationDate("not a time"), null);
+});
+
+test("only what changed is sent, and a locked SKU is never sent", () => {
+  const free = { sku: "MUG-1", name: "머그", hasHistory: false };
+  const locked = { sku: "MUG-1", name: "머그", hasHistory: true };
+  assert.equal(changedFields(free, { sku: "MUG-1", name: "머그" }), null);
+  assert.equal(changedFields(free, { sku: " mug-1 ", name: " 머그 " }), null);
+  assert.deepEqual(changedFields(free, { sku: "MUG-2", name: "머그" }), { sku: "MUG-2" });
+  assert.deepEqual(changedFields(free, { sku: "MUG-1", name: "머그잔" }), { name: "머그잔" });
+  assert.deepEqual(changedFields(free, { sku: "MUG-2", name: "머그잔" }), { sku: "MUG-2", name: "머그잔" });
+  assert.deepEqual(changedFields(locked, { sku: "OTHER", name: "머그잔" }), { name: "머그잔" });
+  assert.equal(changedFields(locked, { sku: "OTHER", name: "머그" }), null);
+});
+
+test("blank means only spaces; the leave summary names what would be lost", () => {
+  assert.equal(isBlankSku(" \t "), true);
+  assert.equal(isBlankSku("a b"), false);
+  assert.equal(isBlankName("  "), true);
+  assert.equal(productLeaveSummary("create", { sku: "A-1", name: "" }), "입력 중인 상품(A-1)");
+  assert.equal(productLeaveSummary("create", { sku: " A-1 ", name: "수건" }), "입력 중인 상품(A-1 · 수건)");
+  assert.equal(productLeaveSummary("edit", { sku: "A-1", name: "수건" }), "고친 내용(A-1 · 수건)");
+});

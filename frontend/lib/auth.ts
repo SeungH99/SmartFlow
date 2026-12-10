@@ -30,6 +30,15 @@ export function canRegisterReceipt(role: Role): boolean {
   return role === "ADMIN" || role === "WAREHOUSE";
 }
 
+// 상품 등록·수정·사용 안 함은 관리자만 한다(1.0 계획 2절, 화면정의서 ERP-S10).
+export function canManageProducts(role: Role): boolean {
+  return role === "ADMIN";
+}
+
+export function productsPath(organization: Pick<Organization, "id">): string {
+  return `/o/${encodeURIComponent(organization.id)}/products`;
+}
+
 export function ordersPath(organization: Organization): string {
   const path = `/o/${encodeURIComponent(organization.id)}/orders`;
   return organization.role === "WAREHOUSE" ? `${path}?status=CONFIRMED` : path;
