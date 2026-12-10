@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   classifyWrite,
+  parseCustomerPage,
   parseOrderDetail,
   parseOrderPage,
   parseProductPage,
@@ -167,7 +168,7 @@ test("parsed values are camel-cased copies of the documented fields", () => {
     balance: { onHand: 120, reserved: 0, available: 120 }, movementId: receipt.movement_id, createdAt: "2026-12-02T09:00:00Z",
   });
   assert.deepEqual(parseOrderPage(orderPage).results[0], {
-    id: orderRow.id, orderNo: "SO-2026-000001", status: "CONFIRMED", updatedAt: "2026-12-02T10:00:00Z",
+    id: orderRow.id, orderNo: "SO-2026-000001", status: "CONFIRMED", updatedAt: "2026-12-02T10:00:00Z", customer: null,
     lineCount: 2, firstProductName: "가상 상품", totalQuantity: 7,
   });
   const detail = parseOrderDetail(orderDetail);
@@ -176,6 +177,36 @@ test("parsed values are camel-cased copies of the documented fields", () => {
   assert.equal(detail.confirmedAt, "2026-12-02T10:00:00Z");
   assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3 }]);
   assert.deepEqual(parseShipBatch({ orders: [{ id: "o-1", version: 4 }] }), [{ id: "o-1", version: 4 }]);
+});
+
+// 1.0 기능 4: the customer of an order and the rows of the customer screen.
+const customerRef = { id: "77777777-7777-4777-8777-777777777777", name: "해든유통(가상)", is_active: true };
+const customerRow = { ...customerRef, contact_name: "정민준", contact_memo: "", created_at: "2026-12-10T01:00:00Z" };
+
+test("an order carries its customer (id, name, active) or null, and an absent field is null", () => {
+  assert.deepEqual(parseOrderPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...orderRow, customer: customerRef }] }).results[0].customer, {
+    id: customerRef.id, name: "해든유통(가상)", isActive: true,
+  });
+  assert.equal(parseOrderPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...orderRow, customer: null }] }).results[0].customer, null);
+  assert.equal(parseOrderDetail({ ...orderDetail, customer: { ...customerRef, is_active: false } }).customer.isActive, false);
+  assert.equal(parseOrderDetail({ ...orderDetail, customer: null }).customer, null);
+  // A body stored before customers existed (an idempotent replay) has no field: no customer.
+  assert.equal(parseOrderDetail(orderDetail).customer, null);
+  // A customer in the wrong shape makes the whole order unknown, never a silent "no customer".
+  for (const customer of [{ id: "x" }, { ...customerRef, is_active: "yes" }, { ...customerRef, name: "" }, "해든", 5]) {
+    assert.equal(parseOrderDetail({ ...orderDetail, customer }), null, JSON.stringify(customer));
+    assert.equal(parseOrderPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...orderRow, customer }] }), null, JSON.stringify(customer));
+  }
+});
+
+test("a customer row of the customer screen is a camel-cased copy and a bad row makes the page unknown", () => {
+  assert.deepEqual(parseCustomerPage({ count: 1, next_cursor: "Ab-_9Zz0", previous_cursor: null, results: [customerRow] }), {
+    count: 1, nextCursor: "Ab-_9Zz0", previousCursor: null,
+    results: [{ id: customerRow.id, name: "해든유통(가상)", contactName: "정민준", contactMemo: "", isActive: true, createdAt: "2026-12-10T01:00:00Z" }],
+  });
+  for (const bad of [{ ...customerRow, contact_memo: null }, { ...customerRow, is_active: 1 }, { ...customerRow, created_at: "soon" }, { ...customerRow, name: "" }]) {
+    assert.equal(parseCustomerPage({ count: 1, next_cursor: null, previous_cursor: null, results: [bad] }), null, JSON.stringify(bad));
+  }
 });
 
 test("a list with one bad row is unknown as a whole, and an empty list is a valid page", () => {
@@ -434,6 +465,8 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "product-update": ["상품 수정", "PATCH", "products/o-1/", "resend", false, "products"],
     "product-delete": ["상품 삭제", "DELETE", "products/o-1/", "resend", false, "products"],
     "stock-adjust": ["재고 조정", "POST", "stock-balances/o-1/adjust/", "resend", false, "stock"],
+    "customer-create": ["거래처 등록", "POST", "customers/", "resend", false, "customers"],
+    "customer-update": ["거래처 수정", "PATCH", "customers/o-1/", "resend", false, "customers"],
   });
   // D18: confirm is done at CONFIRMED or beyond, ship only at SHIPPED. An edit is never read.
   // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect.

@@ -1,13 +1,13 @@
 import { usePathname } from "next/navigation";
-import { Download, FileText, Package, Tag, type LucideIcon } from "lucide-react";
-import { canManageProducts, canRegisterReceipt, ordersPath, productsPath, type Organization } from "@/lib/auth";
+import { Download, FileText, Package, Tag, Users, type LucideIcon } from "lucide-react";
+import { canManageCustomers, canManageProducts, canRegisterReceipt, customersPath, ordersPath, productsPath, type Organization } from "@/lib/auth";
 import { useShell } from "./shell-context";
 
 // 내비게이션 세 형태(240px 내비, 64px 레일, 768px 미만 드로어)가 같은 묶음 목록을 쓴다(DESIGN AppShell, Decisions 152).
 // 세 묶음: 업무(대시보드 · 주문 · 재고 · 입고 등록), 기준 정보(상품 · 거래처), 설정(구성원). 묶음 제목은 caption이고 역할이 허용한
 // 항목만 나오며 항목이 없는 묶음은 제목도 숨긴다. 대시보드, 거래처, 구성원은 그 기능이 생길 때 더한다(지금 있는 항목만 그린다).
-// 항목 권한: 입고 등록은 ADMIN과 WAREHOUSE, 상품은 ADMIN만이다.
-export type NavKey = "orders" | "inventory" | "receipts" | "products";
+// 항목 권한: 입고 등록은 ADMIN과 WAREHOUSE, 상품은 ADMIN만, 거래처는 ADMIN과 SALES다.
+export type NavKey = "orders" | "inventory" | "receipts" | "products" | "customers";
 export type NavItem = { key: NavKey; label: string; href: string; icon: LucideIcon };
 export type NavGroupKey = "work" | "master" | "settings";
 export type NavGroup = { key: NavGroupKey; label: string; items: NavItem[] };
@@ -15,7 +15,7 @@ export type NavGroup = { key: NavGroupKey; label: string; items: NavItem[] };
 // Routes that exist. An item whose page is not built yet is left out, because the catch-all route would answer it with
 // a 404 inside the shell. The receipt page (S04), the order draft page (S06) and the order detail page (S07) exist, so
 // receipts, ordersNew and orderDetail are true (an order number is a link to its detail).
-export const availableRoutes = { receipts: true, ordersNew: true, orderDetail: true, products: true };
+export const availableRoutes = { receipts: true, ordersNew: true, orderDetail: true, products: true, customers: true };
 
 export function navigationGroups(organization: Organization): NavGroup[] {
   const id = encodeURIComponent(organization.id);
@@ -30,6 +30,9 @@ export function navigationGroups(organization: Organization): NavGroup[] {
   if (availableRoutes.products && canManageProducts(organization.role)) {
     master.push({ key: "products", label: "상품", href: productsPath(organization), icon: Tag });
   }
+  if (availableRoutes.customers && canManageCustomers(organization.role)) {
+    master.push({ key: "customers", label: "거래처", href: customersPath(organization), icon: Users });
+  }
   const groups: NavGroup[] = [
     { key: "work", label: "업무", items: work },
     { key: "master", label: "기준 정보", items: master },
@@ -43,11 +46,11 @@ export function navigationItems(organization: Organization): NavItem[] {
   return navigationGroups(organization).flatMap((group) => group.items);
 }
 
-// 지금 주소가 속한 항목. 주문 초안 작성(/orders/new)과 주문 상세(/orders/{id})는 주문, 입고 등록은 입고 등록, /products는 상품이다.
+// 지금 주소가 속한 항목. 주문 초안 작성(/orders/new)과 주문 상세(/orders/{id})는 주문, 입고 등록은 입고 등록, /products는 상품, /customers는 거래처다.
 export function activeNavKey(pathname: string | null, organization: Organization): NavKey | undefined {
   if (!pathname) return undefined;
   const base = `/o/${encodeURIComponent(organization.id)}`;
-  for (const [segment, key] of [["orders", "orders"], ["inventory", "inventory"], ["receipts", "receipts"], ["products", "products"]] as const) {
+  for (const [segment, key] of [["orders", "orders"], ["inventory", "inventory"], ["receipts", "receipts"], ["products", "products"], ["customers", "customers"]] as const) {
     const root = `${base}/${segment}`;
     if (pathname === root || pathname.startsWith(`${root}/`)) return key;
   }
