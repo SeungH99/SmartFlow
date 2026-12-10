@@ -35,10 +35,8 @@ import {
   adjustReasonLabels,
   adjustReasonOptions,
   adjustRequiredMessages,
-  adjustSameMessage,
-  belowReservedMessage,
+  belowReservedCode,
   confirmedOrdersOfSkuHref,
-  isBelowReservedMessage,
   readCountedInput,
   stockListPath,
 } from "@/lib/inventory";
@@ -50,8 +48,10 @@ import { useWrite, type WriteOutcome } from "@/lib/use-write";
 // 위에 서버가 확인한 현재값(현재 실재고, 예약, 기준 시각)을 읽기 전용으로 보인다. 이 실재고가 화면이 본 값이고 저장 요청에 expected_on_hand로 실린다.
 // 실사 수량(조정 뒤 실재고)을 넣으면 아래 줄이 「현재 실재고 1,600 → 실사 1,594, 차이 −6」으로 바뀐다(aria-live polite, 숫자 애니메이션 없음).
 // 사유는 필수 선택 4가지이고 「기타」를 고르면 메모가 필수다. 필수 입력이 비면(Decisions 145, 146) 서버에 보내지 않고 포커스는 누른 버튼에 둔다.
-// 실사가 예약보다 적으면 칸 아래 필드 오류와 그 SKU의 확정 주문 링크를 보이고 요청은 보내지 않는다(서버도 같은 400을 낸다).
+// 실사가 예약보다 적은지, 현재와 같은지는 서버가 정한다(화면이 본 값은 낡았을 수 있다). 서버의 400(code BELOW_RESERVED)이 오면 칸 아래 필드
+// 오류와 그 SKU의 확정 주문 링크를 보인다. 화면이 값으로 막는 것은 비었거나 숫자가 아닌 칸뿐이다.
 // 409 STOCK_CHANGED면 warning 알림 「그사이 수량이 바뀌었습니다」와 함께 현재값이 서버가 준 새 값으로 바뀌고 차이가 다시 계산된다. 입력은 그대로다.
+// 목록과 이력 패널도 같은 새 값으로 맞추고(onStockChanged), 새 값을 읽지 못한 409는 다시 계산했다고 말하지 않고 저장을 막은 채 닫고 다시 열게 한다.
 // 입력이 있는데 닫으면(Esc, [취소], 닫기) 입력 폐기 확인(alertdialog)을 거친다. 보내는 동안은 닫을 수 없다.
 
 export type AdjustDialogProps = {
@@ -63,18 +63,23 @@ export type AdjustDialogProps = {
   baseAt: Instant;
   // 저장이 성공했다(서버가 확인한 결과. 읽을 수 없는 2xx면 null).
   onAdjusted: (adjustment: StockAdjustment | null) => void;
+  // 409 STOCK_CHANGED: 서버가 준 현재값(읽을 수 없으면 null). 화면이 목록과 패널의 숫자를 같은 값으로 맞춘다.
+  onStockChanged: (current: { onHand: number; reserved: number } | null) => void;
   onCloseAutoFocus: (event: Event) => void;
 };
 
 type Current = { onHand: number; reserved: number; asOf: Instant };
-type ServerErrors = { counted?: string; reason?: string; note?: string; other: string[] };
+type ServerErrors = { counted?: string; countedCode?: string; reason?: string; note?: string; other: string[] };
 
 function readServerErrors(outcome: WriteOutcome): ServerErrors | null {
   const problem = outcome.problem;
   if (!problem || problem.code !== "INVALID_INPUT") return null;
   const errors: ServerErrors = { other: [] };
   for (const error of problem.errors) {
-    if (error.field === "/counted_quantity" && errors.counted === undefined) errors.counted = error.message;
+    if (error.field === "/counted_quantity" && errors.counted === undefined) {
+      errors.counted = error.message;
+      errors.countedCode = error.code;
+    }
     else if (error.field === "/reason" && errors.reason === undefined) errors.reason = error.message;
     else if (error.field === "/note" && errors.note === undefined) errors.note = error.message;
     else if (error.message) errors.other.push(error.message);
@@ -174,7 +179,7 @@ function PendingAdjustAlert({ sentAt, requestId, canRecheck, checking, notSent, 
   );
 }
 
-export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onCloseAutoFocus }: AdjustDialogProps) {
+export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onStockChanged, onCloseAutoFocus }: AdjustDialogProps) {
   const { organization } = useShell();
   const orgId = organization.id;
   const narrow = useNarrow();
@@ -192,7 +197,8 @@ export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onCl
   const [submitted, setSubmitted] = useState(false);
   const [serverErrors, setServerErrors] = useState<ServerErrors | null>(null);
   // 409 STOCK_CHANGED: 화면이 본 값과 서버 값. 다음 저장을 시도하면 사라진다.
-  const [changed, setChanged] = useState<{ from: number; to: number; requestId?: string } | null>(null);
+  // to가 null이면 서버가 새 값을 주지 않았거나 읽을 수 없었다: 다시 계산했다고 말하지 않는다.
+  const [changed, setChanged] = useState<{ from: number; to: number | null; requestId?: string } | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
   const validation = useValidationFeedback();
 
@@ -226,9 +232,9 @@ export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onCl
   // ---- derived input ------------------------------------------------------------------------------------------------
   const countedInput = readCountedInput(countedText);
   const counted = countedInput.kind === "ok" ? countedInput.value : null;
-  const delta = counted === null ? null : counted - current.onHand;
-  const belowReserved = counted !== null && counted < current.reserved;
-  const sameAsCurrent = counted !== null && counted === current.onHand;
+  // 새 값을 모르는 409 뒤에는 화면의 현재값이 낡았다: 차이를 말하지 않고 저장을 막는다.
+  const stale = changed !== null && changed.to === null;
+  const delta = counted === null || stale ? null : counted - current.onHand;
   const noteBlank = note.trim() === "";
 
   const countedError: ReactNode = (() => {
@@ -236,14 +242,10 @@ export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onCl
     if (!submitted) return null;
     if (countedInput.kind === "empty") return adjustRequiredMessages.counted;
     if (countedInput.kind === "invalid") return adjustInvalidMessage;
-    if (belowReserved) return belowReservedMessage(current.reserved);
-    if (sameAsCurrent) return adjustSameMessage;
     return null;
   })();
-  // 필드 오류가 「예약보다 적다」일 때 그 SKU의 확정 주문 링크를 함께 보인다(1.0 계획 3-B).
-  const showOrdersLink =
-    (serverErrors?.counted !== undefined && isBelowReservedMessage(serverErrors.counted)) ||
-    (serverErrors?.counted === undefined && submitted && countedInput.kind === "ok" && belowReserved);
+  // 서버가 「예약보다 적다」(code BELOW_RESERVED)로 거절하면 그 SKU의 확정 주문 링크를 함께 보인다(1.0 계획 3-B).
+  const showOrdersLink = serverErrors?.counted !== undefined && serverErrors.countedCode === belowReservedCode;
   const reasonError = serverErrors?.reason ?? (submitted && reason === null ? adjustRequiredMessages.reason : null);
   const noteError = serverErrors?.note ?? (submitted && reason === "OTHER" && noteBlank ? adjustRequiredMessages.note : null);
 
@@ -283,15 +285,18 @@ export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onCl
         // 새 현재값으로 차이를 다시 계산한다. 입력(실사 수량, 사유, 메모)은 그대로 둔다.
         setCurrent({ onHand: change.currentOnHand, reserved: change.currentReserved, asOf: change.asOf });
         setChanged({ from: change.expectedOnHand, to: change.currentOnHand, requestId: result.requestId });
+        onStockChanged({ onHand: change.currentOnHand, reserved: change.currentReserved });
       } else {
-        setChanged({ from: current.onHand, to: current.onHand, requestId: result.requestId });
+        // 새 값을 읽지 못했다: 목록과 패널은 서버에서 다시 읽고, 이 창은 다시 계산했다고 말하지 않는다.
+        setChanged({ from: current.onHand, to: null, requestId: result.requestId });
+        onStockChanged(null);
       }
       setServerErrors(null);
     }
   }
 
   async function attempt() {
-    if (write.locked) return;
+    if (write.locked || stale) return;
     setSubmitted(true);
     setServerErrors(null);
     setChanged(null);
@@ -313,11 +318,6 @@ export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onCl
     if (counted === null) {
       // 숫자가 아닌 글자가 섞였다: 값이 있는데 틀린 칸이라 흔들지 않고 칸 오류와 알림만 보인다.
       validation.fail(`실사 수량: ${adjustInvalidMessage}.`, [], 1);
-      return;
-    }
-    if (belowReserved || sameAsCurrent) {
-      // 서버에 보내지 않는다. 오류는 칸 아래에 남고 포커스는 누른 버튼에 있다(assertive 알림이 읽는다).
-      validation.fail(belowReserved ? belowReservedMessage(current.reserved) : `실사 수량: ${adjustSameMessage}.`, [], 1);
       return;
     }
     validation.clear();
@@ -363,9 +363,9 @@ export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onCl
           title="그사이 수량이 바뀌었습니다"
           meta={<RequestMeta requestId={changed.requestId} code="STOCK_CHANGED" status={409} />}
         >
-          {changed.from === changed.to
-            ? "다른 사용자의 입고나 출고로 실재고가 바뀌었습니다. 새 현재값으로 차이를 다시 계산했으니 확인하고 저장하세요."
-            : `다른 사용자의 입고나 출고로 실재고가 ${formatCount(changed.from)}개에서 ${formatCount(changed.to)}개로 바뀌었습니다. 새 현재값으로 차이를 다시 계산했으니 확인하고 저장하세요.`}
+          {changed.to === null
+            ? "다른 작업으로 실재고가 바뀌었지만 새 현재값을 읽지 못했습니다. 이 창을 닫고 재고 목록에서 현재값을 확인한 뒤 다시 조정하세요."
+            : `다른 작업으로 실재고가 ${formatCount(changed.from)}개에서 ${formatCount(changed.to)}개로 바뀌었습니다. 새 현재값으로 차이를 다시 계산했으니 확인하고 저장하세요.`}
         </InlineAlert>
       )}
       {state.status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={() => void attempt()} loading={false} />}
@@ -415,13 +415,13 @@ export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onCl
       <div className="border-r border-hairline p-3">
         <dt className="text-caption text-subtle">현재 실재고</dt>
         <dd className="m-0 text-right">
-          <Quantity value={current.onHand} size="large" tone="strong" />
+          {stale ? <span className="text-body text-muted">확인 필요</span> : <Quantity value={current.onHand} size="large" tone="strong" />}
         </dd>
       </div>
       <div className="border-r border-hairline p-3">
         <dt className="text-caption text-subtle">예약</dt>
         <dd className="m-0 text-right leading-7">
-          <Quantity value={current.reserved} tone="muted" />
+          {stale ? <span className="text-muted">확인 필요</span> : <Quantity value={current.reserved} tone="muted" />}
         </dd>
       </div>
       <div className="p-3">
@@ -546,7 +546,7 @@ export function AdjustDialog({ open, onOpenChange, row, baseAt, onAdjusted, onCl
       variant="primary"
       loading={sendingFirst}
       loadingLabel="저장 중"
-      disabled={unconfirmed || elsewhere}
+      disabled={unconfirmed || elsewhere || stale}
       className={narrow ? "min-w-0 flex-1" : "min-w-28"}
     >
       조정 저장

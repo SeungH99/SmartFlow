@@ -425,14 +425,17 @@ def adjust_stock(organization_id, membership, product_id, counted_quantity, expe
             [{"field": "/counted_quantity", "message": "현재 실재고와 같습니다. 실사 수량을 확인하세요."}]
         )
     if counted_quantity < balance.reserved:
+        # 화면은 문구가 아니라 code(BELOW_RESERVED)와 reserved_quantity로 알아보고 그 SKU의 확정 주문 링크를 보인다.
         raise InvalidInput(
             [
                 {
                     "field": "/counted_quantity",
                     "message": f"확정 주문이 예약한 {balance.reserved:,}개보다 적게 맞출 수 없습니다. "
                     "먼저 확정을 취소하거나 수량을 줄이세요.",
+                    "code": "BELOW_RESERVED",
                 }
-            ]
+            ],
+            extra={"reserved_quantity": balance.reserved},
         )
 
     movement = StockMovement.objects.create(

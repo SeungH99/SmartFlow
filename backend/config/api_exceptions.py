@@ -13,14 +13,18 @@ class CsrfFailed(exceptions.PermissionDenied):
 
 
 class InvalidInput(exceptions.APIException):
-    """쿼리나 본문 검증 실패. errors는 [{field, message}] 목록이다."""
+    """쿼리나 본문 검증 실패. errors는 [{field, message}] 목록이다.
+
+    화면이 문구가 아니라 값으로 알아봐야 하는 오류는 error에 code를, 본문에 extra(예: reserved_quantity)를 더한다.
+    """
 
     status_code = 400
     default_code = "invalid_input"
 
-    def __init__(self, errors):
+    def __init__(self, errors, extra=None):
         super().__init__()
         self.errors = errors
+        self.extra = extra
 
 
 class StorageIntegrityError(Exception):
@@ -35,7 +39,7 @@ def handle_exception(exc, context):
 
     request = context["request"]
     if isinstance(exc, InvalidInput):
-        return problem_response(request, "INVALID_INPUT", errors=exc.errors)
+        return problem_response(request, "INVALID_INPUT", errors=exc.errors, extra=exc.extra)
     if isinstance(exc, CsrfFailed):
         return problem_response(request, "CSRF_FAILED")
     if isinstance(exc, (exceptions.NotAuthenticated, exceptions.AuthenticationFailed)):

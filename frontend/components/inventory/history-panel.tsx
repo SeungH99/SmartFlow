@@ -75,9 +75,11 @@ export type HistoryPanelProps = {
   canAdjust?: boolean;
   baseAt?: number;
   onAdjusted?: (adjustment: StockAdjustment | null, productId: string) => void;
+  // The server said the on-hand the dialog saw is old (409 STOCK_CHANGED): the screen sets the list and this panel to the server's numbers.
+  onStockChanged?: (productId: string, current: { onHand: number; reserved: number } | null) => void;
 };
 
-export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onClose, onRestoreFocus, canAdjust = false, baseAt = 0, onAdjusted }: HistoryPanelProps) {
+export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onClose, onRestoreFocus, canAdjust = false, baseAt = 0, onAdjusted, onStockChanged }: HistoryPanelProps) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const docked = mode !== "sheet";
 
@@ -114,6 +116,7 @@ export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onCl
             canAdjust={canAdjust}
             baseAt={baseAt}
             onAdjusted={onAdjusted}
+            onStockChanged={onStockChanged}
           />
         </SheetContent>
       </Sheet>
@@ -148,6 +151,7 @@ export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onCl
         canAdjust={canAdjust}
         baseAt={baseAt}
         onAdjusted={onAdjusted}
+        onStockChanged={onStockChanged}
       />
     </aside>
   );
@@ -163,9 +167,10 @@ type PanelBodyProps = {
   canAdjust: boolean;
   baseAt: number;
   onAdjusted?: (adjustment: StockAdjustment | null, productId: string) => void;
+  onStockChanged?: (productId: string, current: { onHand: number; reserved: number } | null) => void;
 };
 
-function PanelBody({ row, pending, orgId, narrow, title, onClose, canAdjust, baseAt, onAdjusted }: PanelBodyProps) {
+function PanelBody({ row, pending, orgId, narrow, title, onClose, canAdjust, baseAt, onAdjusted, onStockChanged }: PanelBodyProps) {
   const pad = narrow ? "p-4" : "p-6";
   const { product } = row;
   const history = useHistory(orgId, product.id);
@@ -214,6 +219,7 @@ function PanelBody({ row, pending, orgId, narrow, title, onClose, canAdjust, bas
             setAdjust((current) => (current ? { ...current, open: false } : current));
             onAdjusted?.(adjustment, product.id);
           }}
+          onStockChanged={(current) => onStockChanged?.(product.id, current)}
           onCloseAutoFocus={(event) => {
             // The focus goes back to [재고 조정] (SB-ERP-S03-1440-adjust 2번).
             event.preventDefault();
@@ -231,7 +237,7 @@ function PanelBody({ row, pending, orgId, narrow, title, onClose, canAdjust, bas
           <>
             <Summary row={row} pending={pending} />
             {/* A new product starts a new list: the key resets the loaded count and the focus bookkeeping. */}
-            <HistoryList key={product.id} history={history} orgId={orgId} narrow={narrow} />
+            <HistoryList key={product.id} history={history} orgId={orgId} narrow={narrow} canAdjust={canAdjust} />
           </>
         )}
       </div>
@@ -301,7 +307,7 @@ function useHistory(orgId: string, productId: string) {
 
 type History = ReturnType<typeof useHistory>;
 
-function HistoryList({ history, orgId, narrow }: { history: History; orgId: string; narrow: boolean }) {
+function HistoryList({ history, orgId, narrow, canAdjust }: { history: History; orgId: string; narrow: boolean; canAdjust: boolean }) {
   const toast = useToast();
 
   const rows = mergeMovements((history.data?.pages ?? []).map((page) => page.results));
@@ -412,7 +418,11 @@ function HistoryList({ history, orgId, narrow }: { history: History; orgId: stri
       {rows.length > 0 && !history.hasNextPage && loadedMore && (
         <p role="status" className="text-muted">모든 이력을 표시했습니다</p>
       )}
-      <p className="text-muted">수량을 잘못 입력했다면 관리자에게 알려 주세요.</p>
+      {/* ADMIN and WAREHOUSE have [재고 조정] (1.0 기능 3), so for them the line points there; the others still ask the administrator.
+          The adjust chapters do not redraw this line: the wording for the roles that can adjust is Claude's. */}
+      <p className="text-muted">
+        {canAdjust ? "수량이 실제와 다르면 [재고 조정]으로 맞추세요." : "수량을 잘못 입력했다면 관리자에게 알려 주세요."}
+      </p>
     </>
   );
 }

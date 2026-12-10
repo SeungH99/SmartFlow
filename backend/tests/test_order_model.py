@@ -634,6 +634,28 @@ def test_inventory_0005_reverse_removes_adjust_from_the_ledger_and_reapplies_it(
 
 
 @pytest.mark.django_db(transaction=True)
+def test_inventory_0005_reverse_refuses_while_adjust_rows_exist_and_deletes_nothing(world):
+    from django.db.migrations.exceptions import IrreversibleError
+
+    insert(
+        "inventory_stockmovement",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "ADJUST", -3, 0, adjust_reason="COUNT_DIFF"),
+    )
+    definitions_before = ledger_constraint_and_index_definitions()
+    try:
+        with pytest.raises(IrreversibleError, match="ADJUST"):
+            call_command("migrate", "inventory", "0004", verbosity=0)
+        # 거절은 아무것도 지우지 않고 스키마도 그대로다.
+        assert row_count("inventory_stockmovement") == 1
+        assert StockMovement.objects.get().adjust_reason == "COUNT_DIFF"
+        assert {"adjust_reason", "adjust_note"} <= {column[0] for column in ledger_columns(include_adjust=True)}
+        assert ledger_constraint_and_index_definitions() == definitions_before
+    finally:
+        StockMovement.objects.all().delete()
+        call_command("migrate", verbosity=0)
+
+
+@pytest.mark.django_db(transaction=True)
 def test_sales_0002_reverse_removes_the_cancel_columns_and_the_old_state_check_comes_back():
     try:
         call_command("migrate", "sales", "0001", verbosity=0)

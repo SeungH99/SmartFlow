@@ -865,8 +865,18 @@ describe("stock adjustment", () => {
         ...overrides,
       },
     }) as ApiResult;
-  const invalidInput = (field: string, message: string): ApiResult =>
-    ({ kind: "problem", problem: { status: 400, code: "INVALID_INPUT", requestId: "req-8", errors: [{ field, message }] } }) as ApiResult;
+  const invalidInput = (field: string, message: string, code?: string, extra: Record<string, unknown> = {}): ApiResult =>
+    ({
+      kind: "problem",
+      problem: { status: 400, code: "INVALID_INPUT", requestId: "req-8", errors: [{ field, message, ...(code ? { code } : {}) }], ...extra },
+    }) as ApiResult;
+  const belowReserved = (reserved: number): ApiResult =>
+    invalidInput(
+      "/counted_quantity",
+      `확정 주문이 예약한 ${reserved}개보다 적게 맞출 수 없습니다. 먼저 확정을 취소하거나 수량을 줄이세요.`,
+      "BELOW_RESERVED",
+      { reservedQuantity: reserved },
+    );
   const sent = () => api.apiWrite.mock.calls.map(([path, options]) => ({ path: String(path), ...(options as { body: unknown; idempotencyKey: string; method?: string }) }));
 
   const panelEl = () => document.querySelector<HTMLElement>("[data-slot='history-panel']")!;
@@ -951,31 +961,38 @@ describe("stock adjustment", () => {
     expect(within(dialog()).getByText("사유가 기타이면 메모를 입력하세요")).toBeTruthy();
   });
 
-  test("a quantity below the reserved one stops here with the field error and the link to the SKU's confirmed orders", async () => {
+  test("a count below the reserved quantity is not decided by the screen: it is sent, and the server's 400 (code BELOW_RESERVED) draws the field error and the link", async () => {
     const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(belowReserved(40));
     screenFor();
     await openDialog(user);
     await fill(user, "30", "실사 차이");
+    expect(within(dialog()).queryByRole("alert")).toBeNull();
     await user.click(save());
-    expect(sent()).toEqual([]);
-    expect(within(dialog()).getByRole("alert").textContent).toBe("확정 주문이 예약한 40개보다 적게 맞출 수 없습니다. 먼저 확정을 취소하거나 수량을 줄이세요.");
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({ counted_quantity: 30, expected_on_hand: 1240, reason: "COUNT_DIFF" });
+    expect((await within(dialog()).findByRole("alert")).textContent).toBe("확정 주문이 예약한 40개보다 적게 맞출 수 없습니다. 먼저 확정을 취소하거나 수량을 줄이세요.");
     const link = within(dialog()).getByRole("link", { name: "TWL-4001의 확정 주문 보기" });
     expect(link.getAttribute("href")).toBe(`/o/${orgId}/orders?status=CONFIRMED&q=TWL-4001`);
     expect(diff()).toBe("현재 실재고 1,240 → 실사 30, 차이 −1,210");
+    expect(document.activeElement).toBe(countedBox());
   });
 
-  test("the same quantity as now, and a quantity that is not a number, are field errors and send nothing", async () => {
+  test("the same quantity as the screen's current one is also the server's decision (a stale screen would be wrong); a text that is not a number is the screen's", async () => {
     const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(invalidInput("/counted_quantity", "현재 실재고와 같습니다. 실사 수량을 확인하세요."));
     screenFor();
     await openDialog(user);
     await fill(user, "1240", "실사 차이");
     await user.click(save());
-    expect(sent()).toEqual([]);
-    expect(within(dialog()).getByText("현재 실재고와 같습니다. 실사 수량을 확인하세요")).toBeTruthy();
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect((await within(dialog()).findByRole("alert")).textContent).toBe("현재 실재고와 같습니다. 실사 수량을 확인하세요.");
+    // No code: no link to the confirmed orders.
+    expect(within(dialog()).queryByRole("link")).toBeNull();
     await user.clear(countedBox());
     await user.type(countedBox(), "12a");
     await user.click(save());
-    expect(sent()).toEqual([]);
+    expect(sent()).toHaveLength(1);
     expect(within(dialog()).getByText("실사 수량은 0 이상의 정수로 입력하세요")).toBeTruthy();
   });
 
@@ -1030,7 +1047,8 @@ describe("stock adjustment", () => {
 
     const alert = await screen.findByText("그사이 수량이 바뀌었습니다");
     expect(alert.closest("[data-tone=warning]")).not.toBeNull();
-    expect(dialog().textContent).toContain("실재고가 1,240개에서 1,280개로 바뀌었습니다");
+    expect(dialog().textContent).toContain("다른 작업으로 실재고가 1,240개에서 1,280개로 바뀌었습니다");
+    expect(dialog().textContent).not.toContain("입고");
     expect(dialog().textContent).toContain("요청 ID");
     const summary = dialog().querySelector("[data-slot=adjust-current]")!;
     expect(summary.textContent).toContain("현재 실재고1,280");
@@ -1052,9 +1070,7 @@ describe("stock adjustment", () => {
 
   test("a 400 below the reserved quantity from the server shows its sentence with the link, and the focus goes to the quantity box", async () => {
     const user = userEvent.setup();
-    api.apiWrite.mockResolvedValueOnce(
-      invalidInput("/counted_quantity", "확정 주문이 예약한 60개보다 적게 맞출 수 없습니다. 먼저 확정을 취소하거나 수량을 줄이세요."),
-    );
+    api.apiWrite.mockResolvedValueOnce(belowReserved(60));
     screenFor();
     await openDialog(user);
     await fill(user, "50", "실사 차이");
@@ -1083,6 +1099,95 @@ describe("stock adjustment", () => {
     const [first, second] = sent();
     expect(second.idempotencyKey).toBe(first.idempotencyKey);
     expect(second.body).toEqual(first.body);
+  });
+
+  test("a 409 sets the list and the open panel to the server's numbers and reads them again, so reopening the dialog does not meet the same 409", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(stockChanged());
+    screenFor();
+    await openDialog(user);
+    await fill(user, "1234", "실사 차이");
+    // The server's list now says 1,280 (the receipt that made the screen's 1,240 old).
+    routes.balances = () => ok(rawPage(pageOf([{ ...rows[0], onHand: 1280, available: 1240 }, rows[1], rows[2]])));
+    api.apiFetch.mockClear();
+    await user.click(save());
+    await screen.findByText("그사이 수량이 바뀌었습니다");
+    // The panel's summary and the table row show the server's 1,280 at once.
+    expect(within(panelEl()).getByText("1,280")).toBeTruthy();
+    expect(within(document.querySelector<HTMLElement>("tr[data-product-id='p-1']")!).getByText("1,280")).toBeTruthy();
+    // And both are read again.
+    await waitFor(() => expect(listPaths().length).toBeGreaterThan(0));
+    await waitFor(() => expect(historyPaths().length).toBeGreaterThan(0));
+
+    await user.click(within(dialog()).getByRole("button", { name: "취소" }));
+    await user.click(await screen.findByRole("button", { name: "입력 버리고 닫기" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "재고 조정" })).toBeNull());
+    await user.click(adjustButton());
+    await screen.findByRole("dialog", { name: "재고 조정" });
+    expect(dialog().querySelector("[data-slot=adjust-current]")!.textContent).toContain("현재 실재고1,280");
+    api.apiWrite.mockResolvedValueOnce(ok(adjustBody({ delta: -46 })));
+    await fill(user, "1234", "실사 차이");
+    await user.click(save());
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1].body).toMatchObject({ expected_on_hand: 1280 });
+  });
+
+  test("a 409 without numbers the screen can read does not claim a new calculation: the numbers are unknown, saving is off, the lists are read again", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(stockChanged({ stockChange: undefined }));
+    screenFor();
+    await openDialog(user);
+    await fill(user, "1234", "실사 차이");
+    api.apiFetch.mockClear();
+    await user.click(save());
+    const alert = await screen.findByText("그사이 수량이 바뀌었습니다");
+    const box = alert.closest("[data-slot=stock-changed-alert]")!;
+    expect(box.textContent).toContain("새 현재값을 읽지 못했습니다");
+    expect(box.textContent).not.toContain("다시 계산했으니");
+    const summary = dialog().querySelector("[data-slot=adjust-current]")!;
+    expect(summary.textContent).not.toContain("1,240");
+    expect(summary.textContent).toContain("확인 필요");
+    expect(diff()).toBe("");
+    expect(save().hasAttribute("disabled")).toBe(true);
+    expect(countedBox().value).toBe("1234");
+    await waitFor(() => expect(listPaths().length).toBeGreaterThan(0));
+  });
+
+  test("after a saved adjustment the panel keeps the server's numbers even when the re-read no longer returns the row (a filter, another page)", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(ok(adjustBody())).mockResolvedValueOnce(ok(adjustBody({ delta: 1, balance: { on_hand: 1235, reserved: 40, available: 1195 } })));
+    screenFor();
+    await openDialog(user);
+    await fill(user, "1234", "실사 차이");
+    // The list read behind the save no longer has the row.
+    routes.balances = () => ok(rawPage(pageOf([], 0)));
+    await user.click(save());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "재고 조정" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "TWL-4001 변경 이력" })).toBeNull());
+    expect(within(panelEl()).getByText("1,194")).toBeTruthy();
+
+    await user.click(adjustButton());
+    await screen.findByRole("dialog", { name: "재고 조정" });
+    expect(dialog().querySelector("[data-slot=adjust-current]")!.textContent).toContain("현재 실재고1,234");
+    await fill(user, "1235", "실사 차이");
+    await user.click(save());
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1].body).toMatchObject({ counted_quantity: 1235, expected_on_hand: 1234 });
+  });
+
+  test("the line under the history points to [재고 조정] for the roles that have it and still asks the administrator of the others", async () => {
+    for (const [role, text] of [
+      ["ADMIN", "수량이 실제와 다르면 [재고 조정]으로 맞추세요."],
+      ["WAREHOUSE", "수량이 실제와 다르면 [재고 조정]으로 맞추세요."],
+      ["SALES", "수량을 잘못 입력했다면 관리자에게 알려 주세요."],
+    ] as const) {
+      const view = screenFor({ role });
+      await userEvent.click(historyButton("TWL-4001"));
+      await waitFor(() => expect(within(panelEl()).queryByText(text)).not.toBeNull());
+      expect(within(panelEl()).queryByText(role === "SALES" ? "수량이 실제와 다르면 [재고 조정]으로 맞추세요." : "수량을 잘못 입력했다면 관리자에게 알려 주세요.")).toBeNull();
+      view.unmount();
+      cleanup();
+    }
   });
 
   test("closing with input asks before it throws the input away; closing an empty dialog does not ask", async () => {

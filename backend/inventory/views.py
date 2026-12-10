@@ -171,16 +171,25 @@ class ReceiptCreate(OrganizationScopedMixin, APIView):
 ADJUST_FIELDS = ("counted_quantity", "expected_on_hand", "reason", "note")
 
 
+# 칸 이름과 받침에 맞는 조사(목적격, 주제). 「실사 수량」은 받침이 있어 을/은, 「화면이 본 실재고」는 없어서 를/는이다.
+COUNT_LABELS = {
+    "counted_quantity": ("실사 수량", "을", "은"),
+    "expected_on_hand": ("화면이 본 실재고", "를", "는"),
+}
+
+
 def read_stock_count(data, name, errors):
     """0 이상 저장 상한 이하의 JSON 정수를 돌려준다. 문제가 있으면 errors에 더하고 None을 돌려준다(불리언, 소수, 문자열은 거절)."""
     value = data.get(name)
-    label = "실사 수량" if name == "counted_quantity" else "화면이 본 실재고"
+    label, object_particle, topic_particle = COUNT_LABELS[name]
     if value is None:
-        errors.append({"field": "/" + name, "message": f"{label}을 입력하세요."})
+        errors.append({"field": "/" + name, "message": f"{label}{object_particle} 입력하세요."})
     elif type(value) is not int:
-        errors.append({"field": "/" + name, "message": f"{label}은 정수로 입력하세요."})
+        errors.append({"field": "/" + name, "message": f"{label}{topic_particle} 정수로 입력하세요."})
     elif not 0 <= value <= STOCK_LIMIT:
-        errors.append({"field": "/" + name, "message": f"{label}은 0 이상 2,147,483,647 이하로 입력하세요."})
+        errors.append(
+            {"field": "/" + name, "message": f"{label}{topic_particle} 0 이상 2,147,483,647 이하로 입력하세요."}
+        )
     else:
         return value
     return None

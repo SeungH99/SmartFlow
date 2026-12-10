@@ -3,7 +3,6 @@
 
 import { historyPageSize, inventoryListSchema, toApiQuery, type ListState } from "./list-query.ts";
 import type { AdjustReason, MovementType, StockMovement } from "./erp.ts";
-import { formatCount } from "./format.ts";
 
 function base(orgId: string): string {
   return `/api/v1/organizations/${encodeURIComponent(orgId)}/`;
@@ -258,18 +257,12 @@ export const adjustRequiredMessages = {
   note: "사유가 기타이면 메모를 입력하세요",
 } as const;
 
-// The server's 400 for the same case has the same opening words; with it the dialog also shows the link to the SKU's confirmed orders.
-export function isBelowReservedMessage(message: string): boolean {
-  return message.startsWith("확정 주문이 예약한 ");
-}
-
 export const adjustInvalidMessage = "실사 수량은 0 이상의 정수로 입력하세요";
-export const adjustSameMessage = "현재 실재고와 같습니다. 실사 수량을 확인하세요";
 
-// 3-B: the adjusted on-hand quantity cannot be below what confirmed orders reserve. The server's sentence has the same words.
-export function belowReservedMessage(reserved: number): string {
-  return `확정 주문이 예약한 ${formatCount(reserved)}개보다 적게 맞출 수 없습니다. 먼저 확정을 취소하거나 수량을 줄이세요.`;
-}
+// The `code` of the server's 400 on /counted_quantity when the count is below what confirmed orders reserve (1.0 계획 3-B). The screen shows
+// the link to the SKU's confirmed orders by this code, not by the sentence. Whether the count is below the reserved quantity, or the same as
+// the current one, is the server's decision: the numbers the screen holds can be old.
+export const belowReservedCode = "BELOW_RESERVED";
 
 // The SKU's confirmed orders: the order list with the confirmed filter and the SKU as the search (it matches an order number or an item SKU).
 export function confirmedOrdersOfSkuHref(orgId: string, sku: string): string {

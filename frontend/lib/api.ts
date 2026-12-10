@@ -27,7 +27,8 @@ export const problemCodes = [
 
 export type ProblemCode = (typeof problemCodes)[number];
 
-export type FieldError = { field: string; message: string };
+// `code` is present only on an error the screen must tell by value, not by its sentence (1.0 기능 3: BELOW_RESERVED on /counted_quantity).
+export type FieldError = { field: string; message: string; code?: string };
 
 // One row of the INSUFFICIENT_STOCK shortage list (API spec section 6): the quantity asked for
 // and the quantity that was sellable when the server decided.
@@ -65,7 +66,8 @@ type ProblemText = {
 // Extension fields are present only when the body carried them in the documented shape. A
 // field with a wrong shape is dropped as a whole and the problem itself is kept.
 export type Problem =
-  | (ProblemText & { code: "INVALID_INPUT"; errors: FieldError[] })
+  // `reservedQuantity`: the 400 BELOW_RESERVED of a stock adjustment says how many confirmed orders reserve (the server's number).
+  | (ProblemText & { code: "INVALID_INPUT"; errors: FieldError[]; reservedQuantity?: number })
   | (ProblemText & { code: "INSUFFICIENT_STOCK"; shortages?: Shortage[] })
   | (ProblemText & {
       code: "ORDER_STATE_CONFLICT";
@@ -200,7 +202,13 @@ export function parseProblem(status: number, body: unknown): Problem | null {
 
   if (body.code === "INVALID_INPUT") {
     const errors = Array.isArray(body.errors) ? body.errors.filter(isFieldError) : [];
-    return { code: body.code, ...text, errors: errors.map(({ field, message }) => ({ field, message })) };
+    const parsed = errors.map(({ field, message, code }) => ({ field, message, ...(typeof code === "string" ? { code } : {}) }));
+    return {
+      code: body.code,
+      ...text,
+      errors: parsed,
+      ...(isCount(body.reserved_quantity) ? { reservedQuantity: body.reserved_quantity } : {}),
+    };
   }
   if (body.code === "INSUFFICIENT_STOCK") {
     const shortages = parseShortages(body.shortages);

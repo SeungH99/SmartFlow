@@ -5,9 +5,8 @@ import {
   adjustLeaveSummary,
   adjustReasonLabels,
   adjustReasonOptions,
-  belowReservedMessage,
+  belowReservedCode,
   confirmedOrdersOfSkuHref,
-  isBelowReservedMessage,
   mergeMovements,
   movementTypeLabels,
   readFailureCause,
@@ -194,12 +193,8 @@ test("the counted quantity is read as digits only, with spaces and commas allowe
   }
 });
 
-test("the below-reserved sentence has the server's words and is recognised by its opening", () => {
-  const message = belowReservedMessage(360);
-  assert.equal(message, "확정 주문이 예약한 360개보다 적게 맞출 수 없습니다. 먼저 확정을 취소하거나 수량을 줄이세요.");
-  assert.equal(belowReservedMessage(1200), "확정 주문이 예약한 1,200개보다 적게 맞출 수 없습니다. 먼저 확정을 취소하거나 수량을 줄이세요.");
-  assert.equal(isBelowReservedMessage(message), true);
-  assert.equal(isBelowReservedMessage("현재 실재고와 같습니다."), false);
+test("the below-reserved case is told by the server's code, not by its sentence", () => {
+  assert.equal(belowReservedCode, "BELOW_RESERVED");
 });
 
 test("the link to a SKU's confirmed orders carries the status and the SKU as the search", () => {

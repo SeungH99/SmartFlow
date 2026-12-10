@@ -2,6 +2,18 @@
 
 from django.conf import settings
 from django.db import migrations, models
+from django.db.migrations.exceptions import IrreversibleError
+
+
+def refuse_reverse_while_adjust_rows_exist(apps, schema_editor):
+    """되돌리면 원장 CHECK에서 ADJUST가 빠져 기존 ADJUST 행이 제약 위반이 된다. 데이터를 지우지 않고 먼저 거절한다."""
+    movement = apps.get_model("inventory", "StockMovement")
+    count = movement.objects.filter(type="ADJUST").count()
+    if count:
+        raise IrreversibleError(
+            f"원장에 ADJUST 행이 {count}개 있어 inventory 0005를 되돌릴 수 없습니다. "
+            "재고 조정 이력은 지우지 않습니다. 되돌려야 한다면 먼저 데이터를 따로 보관하고 처리하세요."
+        )
 
 
 class Migration(migrations.Migration):
@@ -42,4 +54,6 @@ class Migration(migrations.Migration):
             model_name='stockmovement',
             constraint=models.CheckConstraint(condition=models.Q(models.Q(('adjust_reason__in', ['OPENING_STOCK', 'COUNT_DIFF', 'DAMAGE_LOSS', 'OTHER']), ('adjust_reason__isnull', False), ('type', 'ADJUST'), models.Q(models.Q(('adjust_reason', 'OTHER'), _negated=True), ('adjust_note__isnull', False), _connector='OR')), models.Q(models.Q(('type', 'ADJUST'), _negated=True), ('adjust_note__isnull', True), ('adjust_reason__isnull', True)), _connector='OR'), name='stock_movement_adjust_detail'),
         ),
+        # 되돌릴 때는 목록의 거꾸로 실행하므로 이 작업이 가장 먼저 돌아 위의 제약과 열 변경보다 앞서 거절한다.
+        migrations.RunPython(migrations.RunPython.noop, reverse_code=refuse_reverse_while_adjust_rows_exist),
     ]

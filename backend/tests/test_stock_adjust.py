@@ -263,6 +263,33 @@ def test_note_at_the_limit_is_accepted(warehouse):
 # ---------- 의미 검사: 차이 0, 예약 아래, 상한 ----------
 
 
+def test_other_400s_carry_no_structured_code_or_reserved_quantity(warehouse):
+    browser, token = warehouse
+    with_stock(TWL, 130)
+    same = assert_problem(adjust(browser, token, TWL, 130, 130), 400, "INVALID_INPUT")
+    assert "reserved_quantity" not in same and all("code" not in error for error in same["errors"])
+    shape = assert_problem(send(browser, token, "post", adjust_url(pid(TWL)), {}, new_key()), 400, "INVALID_INPUT")
+    assert "reserved_quantity" not in shape and all("code" not in error for error in shape["errors"])
+
+
+def test_required_messages_use_the_right_korean_particles(warehouse):
+    browser, token = warehouse
+    problem = assert_problem(send(browser, token, "post", adjust_url(pid(TWL)), {}, new_key()), 400, "INVALID_INPUT")
+    messages = {error["field"]: error["message"] for error in problem["errors"]}
+    assert messages["/counted_quantity"] == "실사 수량을 입력하세요."
+    assert messages["/expected_on_hand"] == "화면이 본 실재고를 입력하세요."
+    typed = {"counted_quantity": "1", "expected_on_hand": "2", "reason": "COUNT_DIFF"}
+    problem = assert_problem(send(browser, token, "post", adjust_url(pid(TWL)), typed, new_key()), 400, "INVALID_INPUT")
+    messages = {error["field"]: error["message"] for error in problem["errors"]}
+    assert messages["/counted_quantity"] == "실사 수량은 정수로 입력하세요."
+    assert messages["/expected_on_hand"] == "화면이 본 실재고는 정수로 입력하세요."
+    big = {**typed, "counted_quantity": -1, "expected_on_hand": STOCK_LIMIT + 1}
+    problem = assert_problem(send(browser, token, "post", adjust_url(pid(TWL)), big, new_key()), 400, "INVALID_INPUT")
+    messages = {error["field"]: error["message"] for error in problem["errors"]}
+    assert messages["/counted_quantity"].startswith("실사 수량은 0 이상")
+    assert messages["/expected_on_hand"].startswith("화면이 본 실재고는 0 이상")
+
+
 def test_same_quantity_is_400_on_counted_quantity_and_writes_nothing(warehouse):
     browser, token = warehouse
     with_stock(TWL, 130)
@@ -283,7 +310,11 @@ def test_below_the_reserved_quantity_is_400_with_the_reserved_count_and_writes_n
     response = adjust(browser, token, TWL, 300, 1600)
 
     problem = assert_problem(response, 400, "INVALID_INPUT")
-    assert problem["errors"] == [{"field": "/counted_quantity", "message": OVER_RESERVED.format(n=360)}]
+    # 화면은 문구가 아니라 코드와 예약 수량으로 알아본다(확정 주문 링크).
+    assert problem["errors"] == [
+        {"field": "/counted_quantity", "message": OVER_RESERVED.format(n=360), "code": "BELOW_RESERVED"}
+    ]
+    assert problem["reserved_quantity"] == 360
     assert rows_written() == before
     assert_books_balance()
     evidence(
@@ -319,6 +350,8 @@ def test_a_changed_on_hand_is_409_stock_changed_with_the_new_current_values(ware
     assert set(problem) == STOCK_CHANGED_KEYS
     assert (problem["expected_on_hand"], problem["current_on_hand"], problem["current_reserved"]) == (1600, 1640, 360)
     assert ISO_Z.match(problem["as_of"])
+    # 원인을 입고나 출고로 단정하지 않는다(조정끼리도 겹친다).
+    assert "입고" not in problem["detail"] and "출고" not in problem["detail"]
     assert rows_written()[0] == before[0]  # 원장 변화 없음(키 행만 409 응답을 저장해 늘었다)
     assert IdempotencyRecord.objects.count() == 1
     assert stock_of(TWL) == (1640, 360)
