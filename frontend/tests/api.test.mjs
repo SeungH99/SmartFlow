@@ -409,3 +409,21 @@ test("the problem listener hears only 403 PASSWORD_CHANGE_REQUIRED and 403 MEMBE
   serve((response) => response.writeHead(403).end(JSON.stringify({ code: "PASSWORD_CHANGE_REQUIRED" })));
   assert.equal((await apiFetch("/api/v1/x/", { origin: serverUrl })).kind, "problem");
 });
+
+test("a 409 UNIT_PRICE_REQUIRED carries the lines without a price; a malformed list is dropped and the problem kept", () => {
+  const missing = [
+    { line_id: "66666666-6666-4666-8666-666666666666", sku: "MUG-350-CR", position: 2 },
+    { line_id: "77777777-7777-4777-8777-777777777777", sku: "PLW-5070-BG", position: 3 },
+  ];
+  assert.deepEqual(parseProblem(409, { code: "UNIT_PRICE_REQUIRED", request_id: "req-1", missing_prices: missing }), {
+    code: "UNIT_PRICE_REQUIRED",
+    status: 409,
+    requestId: "req-1",
+    missingPrices: [
+      { lineId: "66666666-6666-4666-8666-666666666666", sku: "MUG-350-CR", position: 2 },
+      { lineId: "77777777-7777-4777-8777-777777777777", sku: "PLW-5070-BG", position: 3 },
+    ],
+  });
+  assert.deepEqual(parseProblem(409, { code: "UNIT_PRICE_REQUIRED", missing_prices: [{ line_id: 5 }] }), { code: "UNIT_PRICE_REQUIRED", status: 409 });
+  assert.deepEqual(parseProblem(409, { code: "UNIT_PRICE_REQUIRED" }), { code: "UNIT_PRICE_REQUIRED", status: 409 });
+});

@@ -323,6 +323,17 @@ test("rewriteRequestBody는 취소된 주문의 품목 순서와 수량을 그�
   });
 });
 
+test("rewriteRequestBody는 품목의 단가도 옮기고(1.0 기능 7) 단가가 없는 품목은 단가를 보내지 않는다", () => {
+  const lines = [
+    { id: "l-1", product: { id: "p-2" }, quantity: 48, unitPrice: 7500 },
+    { id: "l-2", product: { id: "p-1" }, quantity: 360, unitPrice: null },
+    { id: "l-3", product: { id: "p-3" }, quantity: 2 },
+  ];
+  assert.deepEqual(rewriteRequestBody(lines), {
+    lines: [{ product_id: "p-2", quantity: 48, unit_price: 7500 }, { product_id: "p-1", quantity: 360 }, { product_id: "p-3", quantity: 2 }],
+  });
+});
+
 test("arrival toast: the next screen takes it once, and only for the same person and organization", () => {
   const storage = memory();
   const toast = { userId: "u-1", orgId, message: deleteToastMessage, savedAt: 1_000_000 };

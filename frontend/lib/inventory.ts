@@ -86,6 +86,8 @@ export type ReceiptFlash = {
   // The quantity that was received and the server's sellable number after it (화면정의서: "판매 가능 {서버 값}개").
   quantity: number;
   available: number;
+  // 1.0 기능 7: the amount the server worked out for the receipt (quantity x unit cost, in won). Absent: the server sent none.
+  amount?: number;
   savedAt: number;
 };
 
@@ -113,6 +115,7 @@ function parseFlash(raw: string | null): ReceiptFlash | null {
   return {
     userId: note.userId, orgId: note.orgId, productId: note.productId, sku: note.sku,
     quantity: note.quantity, available: note.available, savedAt: note.savedAt,
+    ...(isCount(note.amount) ? { amount: note.amount } : {}),
   };
 }
 

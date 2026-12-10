@@ -302,14 +302,21 @@ export function releasedTotal(lines: readonly { quantity: number }[]): number {
 // [다시 작성]: 취소된 주문의 품목과 수량으로 새 초안을 만드는 본문(기존 `POST orders/`). 순서는 취소된 주문의 표시 순서다.
 // 1.0 기능 4: 거래처도 복사한다. 다만 그 거래처가 그사이 사용 안 함이 됐으면 새 초안에는 붙이지 않는다(사용 안 함 거래처는 새로 고를 수 없고
 // 서버가 400으로 거절한다). 새 초안에서 다른 거래처를 고를 수 있다. 거래처가 없는 주문은 customer_id 키를 보내지 않는다.
+// 1.0 기능 7: a line's unit price is copied too (the new draft starts from what the cancelled order sold at); a line without one sends none.
 export function rewriteRequestBody(
-  lines: readonly { product: { id: string }; quantity: number }[],
+  lines: readonly { product: { id: string }; quantity: number; unitPrice?: number | null }[],
   customer?: { id: string; isActive: boolean } | null,
 ): {
-  lines: { product_id: string; quantity: number }[];
+  lines: { product_id: string; quantity: number; unit_price?: number }[];
   customer_id?: string;
 } {
-  const body = { lines: lines.map((line) => ({ product_id: line.product.id, quantity: line.quantity })) };
+  const body = {
+    lines: lines.map((line) => ({
+      product_id: line.product.id,
+      quantity: line.quantity,
+      ...(line.unitPrice !== undefined && line.unitPrice !== null ? { unit_price: line.unitPrice } : {}),
+    })),
+  };
   return customer && customer.isActive ? { ...body, customer_id: customer.id } : body;
 }
 

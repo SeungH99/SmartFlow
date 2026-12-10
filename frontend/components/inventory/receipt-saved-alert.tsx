@@ -5,6 +5,7 @@ import { availableRoutes } from "@/components/app-shell/nav-model";
 import { InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { formatCount } from "@/lib/format";
+import { formatWon } from "@/lib/money";
 
 // The receipt was saved and the server confirmed it (화면정의서 "쓰기 결과와 복구", SB-09-2 number 6):
 // 「{SKU} 입고 {수량}개를 저장했습니다. 판매 가능 {서버 값}개」, the line for a mistake nobody can fix here, and [입고 더 등록].
@@ -16,11 +17,13 @@ type ReceiptSavedAlertProps = {
   sku: string;
   quantity: number;
   available: number;
+  // 1.0 기능 7: the amount the server worked out for this receipt (quantity x unit cost). Saved, so it is drawn as it is, with no 「예상」.
+  amount?: number;
   orgId: string;
   alertRef?: Ref<HTMLDivElement>;
 };
 
-export function ReceiptSavedAlert({ sku, quantity, available, orgId, alertRef }: ReceiptSavedAlertProps) {
+export function ReceiptSavedAlert({ sku, quantity, available, amount, orgId, alertRef }: ReceiptSavedAlertProps) {
   return (
     <InlineAlert
       ref={alertRef}
@@ -31,6 +34,7 @@ export function ReceiptSavedAlert({ sku, quantity, available, orgId, alertRef }:
         <>
           <span className="font-mono text-mono">{sku}</span>
           {` 입고 ${formatCount(quantity)}개를 저장했습니다. 판매 가능 ${formatCount(available)}개`}
+          {amount !== undefined && ` · 매입 금액 ${formatWon(amount)}`}
         </>
       }
       actions={

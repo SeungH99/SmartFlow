@@ -258,7 +258,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
 
   // ---- the receipt hand-off and the unconfirmed receipt --------------------------------------------------------
   const [flash, setFlash] = useState<ReceiptFlash | null>(null);
-  const [saved, setSaved] = useState<Pick<ReceiptFlash, "sku" | "quantity" | "available"> | null>(null);
+  const [saved, setSaved] = useState<Pick<ReceiptFlash, "sku" | "quantity" | "available" | "amount"> | null>(null);
   const [checkFailed, setCheckFailed] = useState<{ kind: "key-conflict" | "rejected"; requestId?: string; code?: string; status?: number } | null>(null);
   const arrived = useRef(false);
   const alertRef = useRef<HTMLDivElement>(null);
@@ -443,6 +443,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
             sku={showFlash.sku}
             quantity={showFlash.quantity}
             available={showFlash.available}
+            amount={showFlash.amount}
             orgId={orgId}
           />
         )}

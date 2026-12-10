@@ -33,6 +33,7 @@ import { ordersPath } from "@/lib/auth";
 import { parseOrderDetail, parseStockBalancePage, type CustomerRef, type OrderDetail as Order } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import { readFailureCause, referenceSearchPath } from "@/lib/inventory";
+import { blankAmount, formatWon, priceMessages, vatCaption } from "@/lib/money";
 import {
   clientLineErrors,
   isDraftChanged,
@@ -42,6 +43,7 @@ import {
   excessRowCount,
   inactiveMessage,
   inactiveRows,
+  missingPriceRows,
   serverLineProblems,
   splitCustomerError,
   shortageMessage,
@@ -50,6 +52,7 @@ import {
   activeLines,
   visibleLineErrors,
   type DraftLine,
+  type MissingPriceRow,
   type ServerLineProblems,
   type Shortage,
 } from "@/lib/order-lines";
@@ -74,7 +77,7 @@ import { useArrivalToast } from "./arrival-toast";
 import { useOrderLifecycle } from "./order-lifecycle";
 import { orderWriteLabels, WriteAlerts } from "./order-write-alerts";
 import { ShipDialog } from "./ship-dialog";
-import { InactiveProductAlert, ShipShortageAlert, ShortageAlert } from "./shortage-table";
+import { InactiveProductAlert, MissingPriceAlert, ShipShortageAlert, ShortageAlert } from "./shortage-table";
 
 // ERP-S07 주문 상세·수정 (화면정의서 ERP-S07, SB-ERP-S07-1440-draft-unsaved / -draft-saved / -confirmed / -shipped / -409 and -390,
 // SB-09-1 number 4 수정 취소 확인, SB-09-2 and SB-09-4 쓰기 결과, SB-09-3 접근). One page for the three states of an order:
@@ -177,6 +180,8 @@ type ConflictState = {
 type ShortageState = { rows: readonly Shortage[]; requestId?: string; code?: string; status?: number };
 // 409 PRODUCT_INACTIVE: the SKUs of the products that are switched off (1.0 계획 D3, SB-ERP-S07-1440-inactive).
 type InactiveState = { skus: readonly string[]; requestId?: string; code?: string; status?: number };
+// 409 UNIT_PRICE_REQUIRED (1.0 기능 7): the lines without a unit price that the server named (SB-ERP-S07-1440-price-error).
+type MissingPriceState = { rows: readonly MissingPriceRow[]; requestId?: string; code?: string; status?: number };
 
 function useDetailLinks(orgId: string, userId: string, orderNo: string, fallback: string) {
   // The way back keeps the list's filter: the note the list left when this order was opened (ERP-S05).
@@ -262,6 +267,7 @@ function OrderView({
   const [server, setServer] = useState<ServerLineProblems | null>(null);
   const [shortage, setShortage] = useState<ShortageState | null>(null);
   const [inactive, setInactive] = useState<InactiveState | null>(null);
+  const [missingPrice, setMissingPrice] = useState<MissingPriceState | null>(null);
   const [cleared, setCleared] = useState<ReadonlySet<string>>(() => new Set());
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [confirmedNote, setConfirmedNote] = useState(false);
@@ -273,6 +279,7 @@ function OrderView({
     setServer(null);
     setShortage(null);
     setInactive(null);
+    setMissingPrice(null);
     setCleared(new Set());
   }
 
@@ -307,10 +314,12 @@ function OrderView({
   function editedLine(key: string) {
     setCleared((previous) => new Set(previous).add(key));
     setServer((previous) => {
-      if (!previous || previous.rows[key] === undefined) return previous;
+      if (!previous || (previous.rows[key] === undefined && previous.prices[key] === undefined)) return previous;
       const rows = { ...previous.rows };
       delete rows[key];
-      return { ...previous, rows };
+      const prices = { ...previous.prices };
+      delete prices[key];
+      return { ...previous, rows, prices };
     });
   }
 
@@ -473,6 +482,13 @@ function OrderView({
   useEffect(() => {
     if (inactive) shortageAlert.current?.focus();
   }, [inactive]);
+  // 409 UNIT_PRICE_REQUIRED: the focus goes to the unit price of the first named line (SB-ERP-S07-1440-price-error number 2).
+  useEffect(() => {
+    if (!missingPrice) return;
+    const first = missingPriceRows(linesRef.current, missingPrice.rows)[0];
+    if (first) editor.current?.focusPrice(first);
+    else shortageAlert.current?.focus();
+  }, [missingPrice]);
   useEffect(() => {
     if (conflict) (conflictAlert.current ?? document.getElementById("page-title"))?.focus();
   }, [conflict]);
@@ -492,16 +508,19 @@ function OrderView({
     if (target === null) return;
     if (target === "list") editor.current?.focusSearch();
     else if (target === customerLink) document.getElementById(customerTriggerId)?.focus();
+    else if (target.startsWith("price:")) editor.current?.focusPrice(target.slice("price:".length));
     else editor.current?.focusQuantity(target);
   }
 
-  function focusFirst(found: { list: string | null; rows: Record<string, string> }) {
+  function focusFirst(found: { list: string | null; rows: Record<string, string>; prices?: Record<string, string> }) {
     if (found.list) {
       editor.current?.focusSearch();
       return;
     }
-    const first = lines.find((line) => found.rows[line.key] !== undefined);
-    if (first) editor.current?.focusQuantity(first.key);
+    const first = lines.find((line) => found.rows[line.key] !== undefined || found.prices?.[line.key] !== undefined);
+    if (!first) return;
+    if (found.rows[first.key] !== undefined) editor.current?.focusQuantity(first.key);
+    else editor.current?.focusPrice(first.key);
   }
 
   // The server answered with the order (or the check read it): put it in the cache and read the order and its history again, so
@@ -580,6 +599,17 @@ function OrderView({
       setCleared(new Set());
       setInactive({
         skus: (result.problem.products ?? []).map((product) => product.sku),
+        requestId: result.requestId,
+        code: result.problem.code,
+        status: result.problem.status,
+      });
+      return;
+    }
+    if ((kind === "rejected" || kind === "business-conflict") && result.problem?.code === "UNIT_PRICE_REQUIRED") {
+      // The server checked before it reserved: nothing changed and the draft stays. The lines it named carry the message.
+      setCleared(new Set());
+      setMissingPrice({
+        rows: result.problem.missingPrices ?? [],
         requestId: result.requestId,
         code: result.problem.code,
         status: result.problem.status,
@@ -702,7 +732,7 @@ function OrderView({
     setSubmitted(true);
     setServer(null);
     const found = clientLineErrors(lines);
-    if (found.list || Object.keys(found.rows).length > 0) {
+    if (found.list || Object.keys(found.rows).length > 0 || Object.keys(found.prices ?? {}).length > 0) {
       validation.fail(lineProblemSentence(activeLines(lines), found), [], lineProblemList(activeLines(lines), found).length);
       editor.current?.shake(found);
       return;
@@ -721,6 +751,7 @@ function OrderView({
     setConflict(null);
     setShortage(null);
     setInactive(null);
+    setMissingPrice(null);
     await afterConfirm(await confirm.submit({ version: order.version }));
   }
 
@@ -800,12 +831,19 @@ function OrderView({
       tinted.add(line.key);
     }
   }
+  // 1.0 기능 7: 「단가를 입력하세요.」 under the unit price of each line the 409 named (a line whose price was edited since is let go).
+  const missingKeys = missingPrice ? missingPriceRows(lines, missingPrice.rows).filter((key) => !cleared.has(key)) : [];
+  const priceNotes: Record<string, string> = {};
+  for (const key of missingKeys) {
+    priceNotes[key] = priceMessages.lineEmpty;
+    tinted.add(key);
+  }
   const base = visibleLineErrors(lines, { submitted, touched, server });
-  const errors = { list: base.list, rows: { ...base.rows, ...shortageErrors } };
+  const errors = { list: base.list, rows: { ...base.rows, ...shortageErrors }, prices: base.prices };
 
   const serverSummary: InputProblem[] =
     server && updateKind === "invalid-input"
-      ? lineProblemList(activeLines(lines), { list: server.list, rows: server.rows }, server.other, server.kinds).map((problem) => ({
+      ? lineProblemList(activeLines(lines), { list: server.list, rows: server.rows, prices: server.prices }, server.other, server.kinds).map((problem) => ({
           label: problem.label,
           message: problem.message,
           fieldId: problem.target ?? undefined,
@@ -1042,6 +1080,18 @@ function OrderView({
             }}
           />
         )}
+        {missingPrice && (
+          <MissingPriceAlert
+            alertRef={shortageAlert}
+            count={missingKeys.length}
+            requestId={missingPrice.requestId}
+            code={missingPrice.code}
+            status={missingPrice.status}
+            onGoFirst={() => {
+              if (missingKeys[0]) editor.current?.focusPrice(missingKeys[0]);
+            }}
+          />
+        )}
         {serverSummary.length > 0 && <InvalidInputAlert problems={serverSummary} requestId={updateState.outcome?.requestId} onGo={goTo} />}
         {localSummary.length >= 2 && <InvalidInputAlert problems={localSummary} local onGo={goTo} />}
 
@@ -1129,6 +1179,8 @@ function OrderView({
               lines={editorLines}
               onChange={changeLines}
               errors={errors}
+              serverTotal={order.orderTotal}
+              priceNotes={priceNotes}
               locked={editorLocked}
               onEdit={editedLine}
               onLeave={(key) => setTouched((previous) => new Set(previous).add(key))}
@@ -1240,10 +1292,27 @@ function StateConflictAlert({ conflict, alertRef, onRetry }: { conflict: Conflic
   );
 }
 
-// ---- the lines as text (CONFIRMED, SHIPPED, and a draft seen by WAREHOUSE) -------------------------------------------------
+// ---- the lines as text (CONFIRMED, SHIPPED, CANCELLED, and a draft seen by WAREHOUSE) ------------------------------------
+// 1.0 기능 7 (SB-ERP-S07-1440-price-confirmed): the unit price and the amount are the server's saved numbers (text-strong, no 「예상」) and the
+// price is text, not a field: after the confirm it cannot be changed (the server refuses). Everyone who can see the order sees them.
 
 function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
   const count = order.lines.length;
+  const unpriced = order.lines.filter((line) => line.unitPrice === null).length;
+  const notes = [
+    order.status === "DRAFT" ? null : "확정 뒤에는 단가를 바꿀 수 없습니다",
+    unpriced > 0 ? `단가가 없는 ${formatCount(unpriced)}행은 합계에 넣지 않았습니다` : null,
+    vatCaption,
+  ].filter(Boolean);
+  const total = (
+    <div data-slot="order-total" className="flex flex-col items-end gap-1">
+      <p className="m-0 flex items-baseline gap-3 text-body-strong">
+        <span className="text-muted">주문 합계</span>
+        <span className="num text-strong">{order.orderTotal === null ? blankAmount : formatWon(order.orderTotal)}</span>
+      </p>
+      <p className="m-0 text-caption text-muted">{notes.join(" · ")}</p>
+    </div>
+  );
   return (
     <section aria-labelledby="order-lines-title" data-slot="order-lines" className="flex min-w-0 flex-col gap-3">
       <h2 id="order-lines-title" className={narrow ? "sr-only" : "text-body-strong text-strong"}>
@@ -1263,6 +1332,14 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
                 <span>수량(개)</span>
                 <Quantity value={line.quantity} size="key" tone="strong" />
               </div>
+              <div className="flex items-baseline justify-between gap-2 text-caption text-muted">
+                <span>단가</span>
+                <span className="num text-default">{line.unitPrice === null ? blankAmount : formatWon(line.unitPrice)}</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2 text-caption text-muted">
+                <span>금액</span>
+                <span className="num font-medium text-strong">{line.lineAmount === null ? blankAmount : formatWon(line.lineAmount)}</span>
+              </div>
             </li>
           ))}
         </ul>
@@ -1274,6 +1351,8 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
               <TableHead className="w-48">SKU</TableHead>
               <TableHead>상품</TableHead>
               <TableHead className="num w-40">수량</TableHead>
+              <TableHead className="num w-44">단가</TableHead>
+              <TableHead className="num w-48">금액</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -1287,11 +1366,14 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
                 <TableCell className="num">
                   <Quantity value={line.quantity} size="key" tone="strong" />
                 </TableCell>
+                <TableCell className="num text-default">{line.unitPrice === null ? blankAmount : formatWon(line.unitPrice)}</TableCell>
+                <TableCell className="num font-medium text-strong">{line.lineAmount === null ? blankAmount : formatWon(line.lineAmount)}</TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       )}
+      {total}
     </section>
   );
 }

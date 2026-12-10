@@ -5,6 +5,7 @@
 // that order (API 명세서 POST orders/). Nothing here sorts.
 
 import { formatCount } from "./format.ts";
+import { estimateAmount, parsePrice, priceInputText, type PriceCheck } from "./money.ts";
 import { formatQuantityInput, parseQuantity, type QuantityCheck } from "./quantity.ts";
 import type { OrderLine } from "./erp.ts";
 
@@ -29,8 +30,13 @@ export type DraftLine = {
   available?: number;
   // What the person typed in the quantity field (commas allowed, checked by parseQuantity).
   quantityText: string;
+  // 1.0 기능 7: what the person typed in the unit price field (commas allowed, checked by parsePrice; empty is allowed in a draft).
+  unitPriceText: string;
   // ERP-S07 (the draft that is edited): the quantity the last saved version has for this product. A line without it is new.
   savedQuantity?: number;
+  // ERP-S07: the unit price (null: none) and the amount the server worked out for the saved line. Only a saved line has them.
+  savedUnitPrice?: number | null;
+  savedAmount?: number | null;
   // ERP-S07: a saved line the person deleted. It stays in the list (struck through, [되살리기]) until the draft is saved,
   // keeps its place in `lines`, and is not part of the request.
   removed?: boolean;
@@ -41,10 +47,59 @@ export type LineErrors = {
   list: string | null;
   // The message of a row, by row key.
   rows: Record<string, string>;
+  // 1.0 기능 7: the message of a row's unit price, by row key (a row can have one for the quantity and one for the price).
+  prices?: Record<string, string>;
 };
 
 export function lineQuantity(line: DraftLine): QuantityCheck {
   return parseQuantity(line.quantityText);
+}
+
+export function linePrice(line: DraftLine): PriceCheck {
+  return parsePrice(line.unitPriceText);
+}
+
+// 1.0 기능 7: the amount of a line as the screen may draw it. `saved`: the server's number for a saved line nothing was changed in.
+// `expected`: worked out here from what is typed (quantity x unit price), so it is only an estimate. `none`: no price, or an input
+// that is not valid, so there is no amount to show.
+export type AmountView = { kind: "saved" | "expected"; amount: number } | { kind: "none" };
+
+export function lineAmountView(line: DraftLine): AmountView {
+  const quantity = lineQuantity(line);
+  const price = linePrice(line);
+  const q = quantity.ok ? quantity.value : null;
+  const p = price.ok ? price.value : null;
+  if (
+    line.savedQuantity !== undefined && !line.removed && q === line.savedQuantity && p === (line.savedUnitPrice ?? null) &&
+    line.savedAmount !== undefined && line.savedAmount !== null
+  ) {
+    return { kind: "saved", amount: line.savedAmount };
+  }
+  const estimate = estimateAmount(q, p);
+  return estimate === null ? { kind: "none" } : { kind: "expected", amount: estimate };
+}
+
+// The total under the lines. `saved`: nothing was changed since the last save, so it is the server's total (`serverTotal`, null when
+// no line has a price). `expected`: the sum of what the lines show now (the saved amounts of unchanged lines and the estimates of the
+// others), only an estimate. `unpriced`: the lines without a unit price, which the total leaves out.
+export type TotalView = { kind: "saved" | "expected"; amount: number | null; unpriced: number };
+
+export function orderTotalView(lines: readonly DraftLine[], serverTotal: number | null | undefined): TotalView {
+  const shown = activeLines(lines);
+  const unpriced = shown.filter((line) => {
+    const price = linePrice(line);
+    return price.ok && price.value === null;
+  }).length;
+  if (serverTotal !== undefined && !isDraftChanged(lines)) return { kind: "saved", amount: serverTotal, unpriced };
+  let sum = 0;
+  let priced = 0;
+  for (const line of shown) {
+    const view = lineAmountView(line);
+    if (view.kind === "none") continue;
+    sum += view.amount;
+    priced += 1;
+  }
+  return { kind: "expected", amount: priced > 0 ? sum : null, unpriced };
 }
 
 // The lines the request carries and the count shows: the ones not deleted, in the order entered.
@@ -62,19 +117,33 @@ export function linesFromOrder(lines: readonly OrderLine[], references: Readonly
     name: line.product.name,
     ...(references[line.product.id] !== undefined ? { available: references[line.product.id] } : {}),
     quantityText: formatQuantityInput(String(line.quantity)),
+    unitPriceText: priceInputText(line.unitPrice),
     savedQuantity: line.quantity,
+    savedUnitPrice: line.unitPrice,
+    savedAmount: line.lineAmount,
   }));
 }
 
 // What the person changed in a line, against the last saved version (DESIGN LineItemEditor, Decisions 127): a new line, a deleted
-// one, or a saved one whose quantity differs. A quantity that is not a valid number counts as changed (it is not the saved one).
+// one, or a saved one whose quantity or unit price differs. A quantity or price that is not a valid number counts as changed (it is
+// not the saved one).
 export type LineChange = "added" | "removed" | "edited";
+
+// Which of the two fields of a saved line differs from the saved version.
+export function savedLineDiff(line: DraftLine): { quantity: boolean; price: boolean } {
+  const quantity = lineQuantity(line);
+  const price = linePrice(line);
+  return {
+    quantity: !(quantity.ok && quantity.value === line.savedQuantity),
+    price: !(price.ok && price.value === (line.savedUnitPrice ?? null)),
+  };
+}
 
 export function lineChange(line: DraftLine): LineChange | null {
   if (line.savedQuantity === undefined) return line.removed ? null : "added";
   if (line.removed) return "removed";
-  const check = lineQuantity(line);
-  return check.ok && check.value === line.savedQuantity ? null : "edited";
+  const diff = savedLineDiff(line);
+  return diff.quantity || diff.price ? "edited" : null;
 }
 
 export function isDraftChanged(lines: readonly DraftLine[]): boolean {
@@ -94,11 +163,15 @@ export function updateRequestBody(
   lines: readonly DraftLine[],
   version: number,
   customerId?: string | null,
-): { version: number; lines: { product_id: string; quantity: number }[]; customer_id?: string | null } | null {
+): { version: number; lines: RequestLine[]; customer_id?: string | null } | null {
   const body = draftRequestBody(activeLines(lines));
   if (!body) return null;
   return customerId === undefined ? { version, lines: body.lines } : { version, lines: body.lines, customer_id: customerId };
 }
+
+// 1.0 기능 7: the unit price is in the request only for a line that has one (an empty price is no key: the server reads it as no price,
+// and a saved line whose price was cleared is cleared the same way, because a save replaces the lines).
+export type RequestLine = { product_id: string; quantity: number; unit_price?: number };
 
 // ERP-S07 409 INSUFFICIENT_STOCK: the shortages the server named, by the key of the line of that SKU. The numbers are the server's.
 export type Shortage = { sku: string; requestedQuantity: number; available: number };
@@ -120,6 +193,20 @@ export function inactiveRows(lines: readonly DraftLine[], skus: readonly string[
 
 export const inactiveMessage = "사용 안 함 상품입니다. 행을 지우거나 다른 상품으로 바꾸세요.";
 
+// 409 UNIT_PRICE_REQUIRED (1.0 기능 7, D10): the lines the server named, by the key of the line. The server names a line by its id (a saved
+// line's key is `s-{id}`), the SKU and the position; the id is tried first, then the SKU.
+export type MissingPriceRow = { lineId: string; sku: string; position: number };
+
+export function missingPriceRows(lines: readonly DraftLine[], missing: readonly MissingPriceRow[]): string[] {
+  const keys: string[] = [];
+  const shown = activeLines(lines);
+  for (const row of missing) {
+    const line = shown.find((candidate) => candidate.key === `s-${row.lineId}`) ?? shown.find((candidate) => candidate.sku === row.sku);
+    if (line && !keys.includes(line.key)) keys.push(line.key);
+  }
+  return keys;
+}
+
 // 「판매 가능 0개 · 12개 부족」 (SB-ERP-S07-1440-409 number 3).
 export function shortageMessage(shortage: Shortage): string {
   return `판매 가능 ${formatCount(shortage.available)}개 · ${formatCount(shortage.requestedQuantity - shortage.available)}개 부족`;
@@ -129,6 +216,7 @@ export function shortageMessage(shortage: Shortage): string {
 // visibleLineErrors.
 export function clientLineErrors(lines: readonly DraftLine[]): LineErrors {
   const rows: Record<string, string> = {};
+  const prices: Record<string, string> = {};
   const seen = new Set<string>();
   const shown = activeLines(lines);
   for (const line of shown) {
@@ -139,18 +227,21 @@ export function clientLineErrors(lines: readonly DraftLine[]): LineErrors {
     seen.add(line.productId);
     const check = lineQuantity(line);
     if (!check.ok) rows[line.key] = check.message;
+    const price = linePrice(line);
+    if (!price.ok) prices[line.key] = price.message;
   }
   const list = shown.length === 0 ? lineMessages.empty : shown.length > maxOrderLines ? lineMessages.limit : null;
-  return { list, rows };
+  return { list, rows, prices };
 }
 
-// The body of POST orders/ in the order of the lines, or null while a quantity is not valid.
-export function draftRequestBody(lines: readonly DraftLine[]): { lines: { product_id: string; quantity: number }[] } | null {
-  const body: { product_id: string; quantity: number }[] = [];
+// The body of POST orders/ in the order of the lines, or null while a quantity or a price is not valid.
+export function draftRequestBody(lines: readonly DraftLine[]): { lines: RequestLine[] } | null {
+  const body: RequestLine[] = [];
   for (const line of lines) {
     const check = lineQuantity(line);
-    if (!check.ok) return null;
-    body.push({ product_id: line.productId, quantity: check.value });
+    const price = linePrice(line);
+    if (!check.ok || !price.ok) return null;
+    body.push({ product_id: line.productId, quantity: check.value, ...(price.value !== null ? { unit_price: price.value } : {}) });
   }
   return body.length === 0 ? null : { lines: body };
 }
@@ -177,6 +268,8 @@ export function splitCustomerError<T extends { field?: string; message: string }
 export type ServerLineProblems = {
   list: string | null;
   rows: Record<string, string>;
+  // 1.0 기능 7: the messages about a row's unit price (/lines/N/unit_price).
+  prices: Record<string, string>;
   kinds: Record<string, "sku" | "quantity">;
   other: string[];
 };
@@ -185,12 +278,14 @@ export function serverLineProblems(
   errors: readonly { field?: string; message: string }[],
   lines: readonly DraftLine[],
 ): ServerLineProblems {
-  const problems: ServerLineProblems = { list: null, rows: {}, kinds: {}, other: [] };
+  const problems: ServerLineProblems = { list: null, rows: {}, prices: {}, kinds: {}, other: [] };
   for (const error of errors) {
     if (!error.message) continue;
-    const match = /^\/lines\/(\d+)(?:\/(product_id|quantity))?$/.exec(error.field ?? "");
+    const match = /^\/lines\/(\d+)(?:\/(product_id|quantity|unit_price))?$/.exec(error.field ?? "");
     if (error.field === "/lines") {
       problems.list ??= error.message;
+    } else if (match && lines[Number(match[1])] && match[2] === "unit_price") {
+      problems.prices[lines[Number(match[1])].key] ??= error.message;
     } else if (match && lines[Number(match[1])]) {
       const key = lines[Number(match[1])].key;
       if (problems.rows[key] === undefined) {
@@ -212,14 +307,19 @@ export function visibleLineErrors(
 ): LineErrors {
   const client = clientLineErrors(lines);
   const rows: Record<string, string> = {};
+  const prices: Record<string, string> = {};
   for (const line of lines) {
     const server = options.server?.rows[line.key];
     if (server !== undefined) rows[line.key] = server;
     else if (client.rows[line.key] !== undefined && (options.submitted || options.touched.has(line.key))) {
       rows[line.key] = client.rows[line.key];
     }
+    const serverPrice = options.server?.prices?.[line.key];
+    const clientPrice = client.prices?.[line.key];
+    if (serverPrice !== undefined) prices[line.key] = serverPrice;
+    else if (clientPrice !== undefined && (options.submitted || options.touched.has(line.key))) prices[line.key] = clientPrice;
   }
-  return { list: options.server?.list ?? (options.submitted ? client.list : null), rows };
+  return { list: options.server?.list ?? (options.submitted ? client.list : null), rows, prices };
 }
 
 // One entry of the summary alert 「입력을 확인하세요 (n개)」: where it is (the list, or a line by its key; null for a message that has
@@ -236,9 +336,12 @@ export function lineProblemList(
   if (errors.list) list.push({ label: "품목", message: errors.list, target: "list" });
   lines.forEach((line, index) => {
     const message = errors.rows[line.key];
-    if (message === undefined) return;
-    const sku = kinds[line.key] === "sku" || message === lineMessages.duplicate;
-    list.push({ label: `${index + 1}행 ${sku ? "SKU" : "수량"}`, message, target: line.key });
+    if (message !== undefined) {
+      const sku = kinds[line.key] === "sku" || message === lineMessages.duplicate;
+      list.push({ label: `${index + 1}행 ${sku ? "SKU" : "수량"}`, message, target: line.key });
+    }
+    const priceMessage = errors.prices?.[line.key];
+    if (priceMessage !== undefined) list.push({ label: `${index + 1}행 단가`, message: priceMessage, target: `price:${line.key}` });
   });
   for (const message of extra) list.push({ label: "입력", message, target: null });
   return list;

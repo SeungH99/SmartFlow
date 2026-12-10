@@ -13,13 +13,17 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useNarrow } from "@/components/use-narrow";
 import { ValidationLive, shakeFields, useValidationFeedback, type ValidationFeedback } from "@/components/validation-feedback";
 import { formatCount } from "@/lib/format";
+import { blankAmount, cleanPriceInput, formatPriceInput, formatWon, priceInputText, vatCaption } from "@/lib/money";
 import {
   activeLines,
   excessRowCount,
+  lineAmountView,
   lineChange,
   lineMessages,
   maxOrderLines,
+  orderTotalView,
   referenceExcess,
+  savedLineDiff,
   type DraftLine,
   type LineErrors,
 } from "@/lib/order-lines";
@@ -44,7 +48,13 @@ import { cn } from "@/lib/utils";
 //   errors    a quantity that is empty, 0, a decimal or over 1,000,000 is told on its own line when the person leaves the field and
 //             after a try to save. The parent decides what shows (visibleLineErrors: the saving try, the server's messages) and gives it as `errors`.
 //   limit     at 20 lines the search and [품목 추가] are disabled and the limit sentence says what to do.
-//   narrow    below 768px the table becomes two-line cards (SKU and name, then the reference number, the quantity and delete).
+//   narrow    below 768px the table becomes cards (SKU and name, then the reference number, the quantity and delete, then the unit price
+//             beside it and the amount line at the bottom).
+//   price     1.0 기능 7 (SB-ERP-S06-1440-price, SB-ERP-S07-1440-price-draft, -390-price): a 「단가(원)」 field after the quantity (a new line gets the
+//             product's default selling price; it can be changed or left empty, a draft is saved with it empty) and a 「금액」 column
+//             (quantity x unit price). An amount that is typed and not saved yet is 「예상 …원」 in text-muted 400; a saved line's amount is the
+//             server's, text-strong, with no label. A line without a price shows 「-」. Under the lines: 「예상 합계」 (text-muted) while any
+//             value is not saved, the server's 「주문 합계」 (text-strong) when nothing is changed. The lines without a price are not in it.
 //   search    only the modal's read can fail: the lines the person entered stay, and the modal offers its own retry.
 // The sellable number of a line is the reference the search gave when the line was added (판매 가능 (참고)). It is never worked
 // out here and the server checks the real stock when the order is confirmed.
@@ -56,6 +66,8 @@ export type LinesEditorHandle = {
   focusSearch: () => void;
   // The quantity input of a line.
   focusQuantity: (key: string) => void;
+  // The unit price input of a line (1.0 기능 7).
+  focusPrice: (key: string) => void;
   // The empty fields a failed check of the screen blocked (an empty list, an empty quantity) shake once. A field that has a value
   // the check refuses (0, a decimal, too many, a product twice) keeps its border and message and stays still (Decisions 146).
   // No focus moves.
@@ -67,6 +79,11 @@ type Props = {
   onChange: (lines: DraftLine[]) => void;
   // Messages the person is meant to see now (from visibleLineErrors, which adds the server's).
   errors: LineErrors;
+  // 1.0 기능 7: the server's order total of the saved order (ERP-S07; null when no line has a price). Left out (ERP-S06, a new draft):
+  // the total is always an estimate.
+  serverTotal?: number | null;
+  // 1.0 기능 7: the message under a line's unit price that is not the client's own check (409 UNIT_PRICE_REQUIRED: 「단가를 입력하세요.」), by row key.
+  priceNotes?: Readonly<Record<string, string>>;
   // A write is in the air or waits for its check: nothing can be changed.
   locked?: boolean;
   // The quantity text of a line changed: the parent forgets the server's message for that line.
@@ -85,7 +102,7 @@ type Props = {
   ref?: Ref<LinesEditorHandle>;
 };
 
-type Picked = { product: { id: string; sku: string; name: string }; available: number };
+type Picked = { product: { id: string; sku: string; name: string }; available: number; defaultPrice: number | null };
 type Target = { kind: "quantity"; key: string; token: number } | { kind: "restore"; key: string; token: number } | { kind: "add"; token: number };
 
 function FieldError({ id, children }: { id: string; children: string }) {
@@ -123,7 +140,7 @@ export function ReferenceHelp({ side = "bottom", className }: { side?: "top" | "
   );
 }
 
-export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, onLeave, tracking = false, head = "bar", tinted, validation: shared, ref }: Props) {
+export function LinesEditor({ lines, onChange, errors, serverTotal, priceNotes, locked = false, onEdit, onLeave, tracking = false, head = "bar", tinted, validation: shared, ref }: Props) {
   const base = useId();
   const narrow = useNarrow();
   const ids = {
@@ -136,6 +153,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   };
   const qtyId = (key: string) => `${base}-q-${key}`;
   const noteId = (key: string) => `${base}-n-${key}`;
+  const priceId = (key: string) => `${base}-p-${key}`;
   const restoreId = (key: string) => `${base}-r-${key}`;
   // The lines on screen and in the request. A deleted saved line is listed after them (tracking).
   const shown = activeLines(lines);
@@ -155,7 +173,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
 
   function pick(choice: SkuPickerChoice) {
     setPickError(null);
-    setPicked({ product: choice.product, available: choice.available });
+    setPicked({ product: choice.product, available: choice.available, defaultPrice: choice.defaultPrice });
   }
 
   // ---- focus -------------------------------------------------------------------------------------------------------
@@ -177,6 +195,7 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   useImperativeHandle(ref, () => ({
     focusSearch: focusSearchQuietly,
     focusQuantity: (key) => document.getElementById(qtyId(key))?.focus(),
+    focusPrice: (key) => document.getElementById(priceId(key))?.focus(),
     shake: (found) =>
       shakeFields([
         ...(found.list && shown.length === 0 ? [ids.search] : []),
@@ -211,7 +230,16 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     const key = `l${counter.current}`;
     onChange([
       ...lines,
-      { key, productId: picked.product.id, sku: picked.product.sku, name: picked.product.name, available: picked.available, quantityText: "" },
+      {
+        key,
+        productId: picked.product.id,
+        sku: picked.product.sku,
+        name: picked.product.name,
+        available: picked.available,
+        quantityText: "",
+        // The product's default selling price starts the unit price (empty when it has none); the person can change it.
+        unitPriceText: priceInputText(picked.defaultPrice),
+      },
     ]);
     setPicked(null);
     setPickError(null);
@@ -249,7 +277,14 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     onEdit?.(key);
     onChange(
       lines.map((candidate) =>
-        candidate.key === key ? { ...candidate, removed: false, quantityText: formatQuantityInput(String(line.savedQuantity)) } : candidate,
+        candidate.key === key
+          ? {
+              ...candidate,
+              removed: false,
+              quantityText: formatQuantityInput(String(line.savedQuantity)),
+              unitPriceText: priceInputText(line.savedUnitPrice),
+            }
+          : candidate,
       ),
     );
     setTarget({ kind: "quantity", key, token: (target?.token ?? 0) + 1 });
@@ -258,6 +293,19 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
   function changeQuantity(key: string, raw: string) {
     onEdit?.(key);
     onChange(lines.map((line) => (line.key === key ? { ...line, quantityText: cleanQuantityInput(raw) } : line)));
+  }
+
+  function changePrice(key: string, raw: string) {
+    onEdit?.(key);
+    onChange(lines.map((line) => (line.key === key ? { ...line, unitPriceText: cleanPriceInput(raw) } : line)));
+  }
+
+  function leavePrice(key: string) {
+    const line = lines.find((candidate) => candidate.key === key);
+    if (!line) return;
+    if (line.unitPriceText.trim() !== "") onLeave?.(key);
+    const formatted = formatPriceInput(line.unitPriceText);
+    if (formatted !== line.unitPriceText) onChange(lines.map((candidate) => (candidate.key === key ? { ...candidate, unitPriceText: formatted } : candidate)));
   }
 
   function leaveQuantity(key: string) {
@@ -278,8 +326,77 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     if (!tracking) return null;
     const change = lineChange(line);
     if (change === "added") return "추가됨";
-    if (change === "edited" && line.savedQuantity !== undefined) return `수정됨 · 저장값 ${formatCount(line.savedQuantity)}`;
+    if (change === "edited" && line.savedQuantity !== undefined) {
+      const diff = savedLineDiff(line);
+      if (!diff.quantity && diff.price) {
+        return `단가 수정됨 · 저장값 ${line.savedUnitPrice === null || line.savedUnitPrice === undefined ? "없음" : formatWon(line.savedUnitPrice)}`;
+      }
+      return `수정됨 · 저장값 ${formatCount(line.savedQuantity)}`;
+    }
     return null;
+  }
+
+  // The unit price field of a line and its message (the client's check, the server's 400, or the 409 note).
+  function priceMessageOf(line: DraftLine): string | undefined {
+    return errors.prices?.[line.key] ?? priceNotes?.[line.key];
+  }
+
+  function priceInput(line: DraftLine, index: number, className: string) {
+    const message = priceMessageOf(line);
+    return (
+      <div data-shake className={cn("relative flex items-center", className)}>
+        <Input
+          id={priceId(line.key)}
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          aria-label={`${index + 1}행 ${line.sku} 단가(원)`}
+          aria-invalid={message ? true : undefined}
+          aria-describedby={message ? `${priceId(line.key)}-error` : undefined}
+          readOnly={locked}
+          value={line.unitPriceText}
+          onChange={(event) => changePrice(line.key, event.target.value)}
+          onBlur={() => leavePrice(line.key)}
+          className="num pr-8"
+        />
+        <span aria-hidden="true" className="pointer-events-none absolute right-3 text-caption text-subtle">
+          원
+        </span>
+      </div>
+    );
+  }
+
+  // The amount of a line: the server's (saved, text-strong) or the estimate typed here (「예상」, text-muted), 「-」 without a price.
+  function amountCell(line: DraftLine) {
+    const view = lineAmountView(line);
+    if (view.kind === "none") return <span className="text-muted">{blankAmount}</span>;
+    if (view.kind === "saved") return <span className="font-medium text-strong">{formatWon(view.amount)}</span>;
+    return <span className="text-muted">{`예상 ${formatWon(view.amount)}`}</span>;
+  }
+
+  function totalBlock() {
+    const total = orderTotalView(lines, serverTotal);
+    const saved = total.kind === "saved";
+    const notes = [
+      !saved && tracking && isChangedAny() ? "고친 값이 저장되기 전입니다" : null,
+      total.unpriced > 0 ? `단가가 없는 ${formatCount(total.unpriced)}행은 합계에 넣지 않았습니다` : null,
+      vatCaption,
+    ].filter(Boolean);
+    return (
+      <div data-slot="order-total" className="flex flex-col items-end gap-1">
+        <p className="m-0 flex items-baseline gap-3 text-body-strong">
+          <span className="text-muted">{saved ? "주문 합계" : "예상 합계"}</span>
+          <span className={cn("num", saved ? "text-strong" : "font-normal text-muted")}>
+            {total.amount === null ? blankAmount : formatWon(total.amount)}
+          </span>
+        </p>
+        <p className="m-0 text-caption text-muted">{notes.join(" · ")}</p>
+      </div>
+    );
+  }
+
+  function isChangedAny() {
+    return lines.some((line) => lineChange(line) !== null);
   }
 
   // The message of a line: its error, or (with a valid quantity) the caption that the quantity is over the reference number.
@@ -297,11 +414,11 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
     return null;
   }
 
-  function quantityInput(line: DraftLine, index: number) {
+  function quantityInput(line: DraftLine, index: number, className = "w-44 shrink-0 max-md:w-33") {
     const error = errors.rows[line.key];
     const excess = error ? 0 : referenceExcess(line);
     return (
-      <div data-shake className="relative flex w-44 shrink-0 items-center max-md:w-33">
+      <div data-shake className={cn("relative flex items-center", className)}>
         <Input
           id={qtyId(line.key)}
           type="text"
@@ -423,11 +540,25 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
                     판매 가능(참고)
                     {line.available !== undefined && <Quantity value={line.available} size="key" tone="default" />}
                   </span>
-                  {quantityInput(line, index)}
                   {deleteButton(line, index)}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="text-caption text-muted">수량</span>
+                    {quantityInput(line, index, "w-full")}
+                  </div>
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="text-caption text-muted">단가</span>
+                    {priceInput(line, index, "w-full")}
+                  </div>
                 </div>
                 {caption && <p className="text-right text-caption text-warning-text">{caption}</p>}
                 {quantityMessage(line, "text-right")}
+                {priceMessageOf(line) && <FieldError id={`${priceId(line.key)}-error`}>{priceMessageOf(line) as string}</FieldError>}
+                <div className="flex items-baseline justify-between gap-2 text-caption">
+                  <span className="text-muted">금액</span>
+                  <span className="num">{amountCell(line)}</span>
+                </div>
               </li>
             );
           })}
@@ -459,7 +590,9 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
                   <ReferenceHelp />
                 </span>
               </TableHead>
-              <TableHead className={cn("num", tracking ? "w-56 xl:w-80" : "w-56")}>주문 수량</TableHead>
+              <TableHead className="num w-56">주문 수량</TableHead>
+              <TableHead className="num w-52">단가(원)</TableHead>
+              <TableHead className="num w-48">금액</TableHead>
               <TableHead className="w-14">
                 <span className="sr-only">삭제</span>
               </TableHead>
@@ -480,14 +613,20 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
                   </TableCell>
                   <TableCell className="py-2 whitespace-normal">
                     <div className="ml-auto flex flex-col gap-1">
-                      {/* The change caption is left of the input from 1280px and under it below, where the column is narrower. */}
-                      <div className="flex flex-col items-end gap-1 xl:flex-row-reverse xl:items-center xl:justify-start xl:gap-3">
+                      <div className="flex flex-col items-end gap-1">
                         {quantityInput(line, index)}
                         {caption && <span className="text-caption whitespace-nowrap text-warning-text">{caption}</span>}
                       </div>
-                      <div className={tracking ? "ml-auto" : "ml-auto w-44"}>{quantityMessage(line, tracking ? "whitespace-nowrap" : "")}</div>
+                      <div className="ml-auto w-44">{quantityMessage(line, "")}</div>
                     </div>
                   </TableCell>
+                  <TableCell className="py-2 whitespace-normal">
+                    <div className="ml-auto flex w-44 flex-col gap-1">
+                      {priceInput(line, index, "w-44")}
+                      {priceMessageOf(line) && <FieldError id={`${priceId(line.key)}-error`}>{priceMessageOf(line) as string}</FieldError>}
+                    </div>
+                  </TableCell>
+                  <TableCell className="num">{amountCell(line)}</TableCell>
                   <TableCell className="px-1">{deleteButton(line, index)}</TableCell>
                 </TableRow>
               );
@@ -501,12 +640,15 @@ export function LinesEditor({ lines, onChange, errors, locked = false, onEdit, o
                 </TableCell>
                 <TableCell className="border-l border-hairline" />
                 <TableCell className="text-right text-caption text-warning-text">{removedNote(line)}</TableCell>
+                <TableCell />
+                <TableCell />
                 <TableCell className="px-1">{restoreButton(line)}</TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       )}
+      {shown.length > 0 && totalBlock()}
     </section>
   );
 }

@@ -1061,3 +1061,172 @@ describe("the customer of the order", () => {
     expect(slot("order-customer-line")!.textContent).toBe("거래처우리집 인테리어(가상)사용 안 함");
   });
 });
+
+// ---- 1.0 기능 7: 단가와 금액 (SB-ERP-S07-1440-price-draft, -price-error, -price-confirmed, -390-price) ------------------------------
+const pricedLine = (n: number, quantity: number, unitPrice: number | null) => ({
+  ...line(n, quantity),
+  unit_price: unitPrice,
+  line_amount: unitPrice === null ? null : quantity * unitPrice,
+});
+const priceBox = (n: number, row: number) => screen.getByRole("textbox", { name: `${row}행 TWL-${4000 + n} 단가(원)` }) as HTMLInputElement;
+const totalOf = () => slot("order-total")!;
+
+describe("unit price and amount", () => {
+  test("a saved draft shows the server's amounts and total (text-strong, no 「예상」); a changed price turns that amount and the total into estimates", async () => {
+    current = orderBody({ lines: [pricedLine(1, 120, 8900), pricedLine(3, 5, 32000)], order_total: 1_228_000 });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    expect(priceBox(1, 1).value).toBe("8,900");
+    expect(priceBox(3, 2).value).toBe("32,000");
+    expect(screen.getByText("1,068,000원").className).toContain("text-strong");
+    expect(screen.getByText("160,000원").className).toContain("text-strong");
+    expect(totalOf().textContent).toContain("주문 합계");
+    expect(within(totalOf()).getByText("1,228,000원").className).toContain("text-strong");
+    expect(screen.queryByText(/^예상 /)).toBeNull();
+
+    await user.clear(priceBox(3, 2));
+    await user.type(priceBox(3, 2), "40000");
+    expect(screen.getByText("예상 200,000원").className).toContain("text-muted");
+    expect(screen.getByText("1,068,000원").className).toContain("text-strong");
+    expect(totalOf().textContent).toContain("예상 합계");
+    expect(totalOf().textContent).toContain("1,268,000원");
+    expect(totalOf().textContent).toContain("고친 값이 저장되기 전입니다 · 부가세 별도 계산 안 함");
+    // A changed price is an unsaved edit: [초안 저장] is the accent and [주문 확정] waits for the save.
+    expect(saveButton().className).toContain("bg-accent");
+    expect(confirmButton().disabled).toBe(true);
+  });
+
+  test("[초안 저장] sends each line's unit price as a number, the line without one sends none, and the server's amounts replace the estimates", async () => {
+    current = orderBody({ lines: [pricedLine(1, 120, 8900), pricedLine(3, 5, null)], order_total: 1_068_000 });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.type(priceBox(3, 2), "32000");
+    api.apiWrite.mockImplementation(async () => {
+      current = orderBody({ version: 4, lines: [pricedLine(1, 120, 8900), pricedLine(3, 5, 32000)], order_total: 1_228_000 });
+      return ok(current);
+    });
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({
+      version: 3,
+      lines: [
+        { product_id: "p-1", quantity: 120, unit_price: 8900 },
+        { product_id: "p-3", quantity: 5, unit_price: 32000 },
+      ],
+      customer_id: null,
+    });
+    await waitFor(() => expect(within(totalOf()).getByText("1,228,000원").className).toContain("text-strong"));
+    expect(totalOf().textContent).toContain("주문 합계");
+    expect(screen.queryByText(/^예상 /)).toBeNull();
+  });
+
+  test("a 400 on a line's unit price goes under that price field and into the summary", async () => {
+    current = orderBody({ lines: [pricedLine(1, 120, 8900), pricedLine(3, 5, 32000)], order_total: 1_228_000 });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.type(priceBox(1, 1), "0");
+    api.apiWrite.mockResolvedValue(
+      problem(400, "INVALID_INPUT", { errors: [{ field: "/lines/0/unit_price", message: "단가는 0 이상 100,000,000 이하로 입력하세요." }] }),
+    );
+    await user.click(saveButton());
+    expect((await screen.findAllByText("단가는 0 이상 100,000,000 이하로 입력하세요.")).length).toBeGreaterThan(0);
+    expect(priceBox(1, 1).getAttribute("aria-invalid")).toBe("true");
+    await waitFor(() => expect(document.activeElement).toBe(priceBox(1, 1)));
+    expect(slot("invalid-input-alert")!.textContent).toContain("1행 단가");
+    // Editing the price takes the message off that row.
+    await user.type(priceBox(1, 1), "0");
+    await waitFor(() => expect(priceBox(1, 1).getAttribute("aria-invalid")).toBeNull());
+  });
+
+  test("409 UNIT_PRICE_REQUIRED: a danger alert with the count, the named row tinted with 「단가를 입력하세요.」, the focus on its unit price, the draft kept", async () => {
+    current = orderBody({ lines: [pricedLine(1, 120, 8900), pricedLine(3, 5, null)], order_total: 1_068_000 });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    api.apiWrite.mockResolvedValue(
+      problem(409, "UNIT_PRICE_REQUIRED", { missingPrices: [{ lineId: "ol-3", sku: "TWL-4003", position: 2 }] }),
+    );
+    await user.click(confirmButton());
+    const alert = await shown("missing-price-alert");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain("주문을 확정하지 못했습니다");
+    expect(alert.textContent).toContain("단가를 입력하지 않은 품목이 1개 있습니다. 표시된 행에 단가를 입력한 뒤 다시 확정하세요. 초안은 그대로 남아 있습니다.");
+    expect(alert.textContent).toContain("요청 ID req-4b81e0d2");
+    // The generic refusal alert is not drawn next to it, and the draft stays a draft.
+    expect(slot("rejected-alert")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("주문 SO-2026-001286 초안");
+    expect(priceBox(3, 2).closest("tr")!.className).toContain("bg-danger-bg");
+    expect(priceBox(1, 1).closest("tr")!.className).not.toContain("bg-danger-bg");
+    const message = screen.getByText("단가를 입력하세요.");
+    expect(message.className).toContain("text-danger-text");
+    expect(priceBox(3, 2).getAttribute("aria-invalid")).toBe("true");
+    await waitFor(() => expect(document.activeElement).toBe(priceBox(3, 2)));
+    // The saved total stays the server's and leaves the unpriced line out.
+    expect(totalOf().textContent).toContain("주문 합계");
+    expect(totalOf().textContent).toContain("단가가 없는 1행은 합계에 넣지 않았습니다");
+    // [해당 행으로 이동] leads to the unit price again; typing a price takes the sentence off.
+    await user.click(within(alert).getByRole("button", { name: "해당 행으로 이동" }));
+    expect(document.activeElement).toBe(priceBox(3, 2));
+    await user.type(priceBox(3, 2), "7");
+    expect(screen.queryByText("단가를 입력하세요.")).toBeNull();
+    expect(priceBox(3, 2).closest("tr")!.className).not.toContain("bg-danger-bg");
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0].path).toBe(confirmUrl);
+  });
+
+  test("a CONFIRMED order shows the locked unit prices, amounts and the total as text for every role, with the sentences of the sheet", async () => {
+    current = orderBody({
+      status: "CONFIRMED",
+      version: 5,
+      confirmed_at: "2026-12-01T07:40:00Z",
+      lines: [pricedLine(1, 120, 8900), pricedLine(3, 30, 32000)],
+      order_total: 2_028_000,
+    });
+    render(tree("WAREHOUSE"));
+    await loaded();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    const table = screen.getByRole("table");
+    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["#", "SKU", "상품", "수량", "단가", "금액"]);
+    expect(within(table).getByText("8,900원").className).toContain("num");
+    expect(within(table).getByText("1,068,000원").className).toContain("text-strong");
+    expect(within(totalOf()).getByText("2,028,000원").className).toContain("text-strong");
+    expect(totalOf().textContent).toContain("주문 합계");
+    expect(totalOf().textContent).toContain("확정 뒤에는 단가를 바꿀 수 없습니다 · 부가세 별도 계산 안 함");
+    expect(screen.queryByText(/^예상 /)).toBeNull();
+  });
+
+  test("an order stored before prices existed shows 「-」 for its prices and amounts and a total of 「-」 with the caption", async () => {
+    current = orderBody({ status: "SHIPPED", version: 6, confirmed_at: "2026-12-01T07:40:00Z", shipped_at: "2026-12-02T07:40:00Z" });
+    render(tree("ADMIN"));
+    await loaded();
+    const table = screen.getByRole("table");
+    expect(within(table).getAllByText("-").length).toBeGreaterThanOrEqual(4);
+    expect(within(totalOf()).getByText("-")).toBeTruthy();
+    expect(totalOf().textContent).toContain("단가가 없는 2행은 합계에 넣지 않았습니다");
+  });
+
+  test("below 768px a confirmed order's cards carry the unit price and the amount lines and the total sits under them", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("max-width: 767"),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    current = orderBody({
+      status: "CONFIRMED",
+      version: 5,
+      confirmed_at: "2026-12-01T07:40:00Z",
+      lines: [pricedLine(1, 120, 8900)],
+      order_total: 1_068_000,
+    });
+    render(tree("SALES"));
+    const cards = await screen.findByRole("list", { name: "품목 목록" });
+    const card = within(cards).getAllByRole("listitem")[0];
+    expect(within(card).getByText("8,900원")).toBeTruthy();
+    expect(within(card).getByText("1,068,000원").className).toContain("text-strong");
+    expect(within(totalOf()).getByText("1,068,000원")).toBeTruthy();
+  });
+});

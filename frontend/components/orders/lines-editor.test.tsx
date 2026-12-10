@@ -23,6 +23,8 @@ function balance(n: number, onHand = 1000, reserved = 0) {
     reserved,
     available: onHand - reserved,
     updated_at: "2026-12-08T05:00:00Z",
+    // 1.0 기능 7: p-1 and p-3 have a default selling price, the others none.
+    default_price: n === 1 ? 8900 : n === 3 ? 32000 : null,
   };
 }
 // p-1 sells 1,240, p-2 nothing, p-3 36.
@@ -31,7 +33,7 @@ const stockPage = (results: unknown[]) => ({ count: results.length, next_cursor:
 const ok = (data: unknown): ApiResult => ({ kind: "success", status: 200, data }) as ApiResult;
 
 function line(n: number, quantityText = "", available?: number): DraftLine {
-  return { key: `k${n}`, productId: `p-${n}`, sku: `TWL-${4000 + n}`, name: `수건 ${n}호`, available, quantityText };
+  return { key: `k${n}`, productId: `p-${n}`, sku: `TWL-${4000 + n}`, name: `수건 ${n}호`, available, quantityText, unitPriceText: "" };
 }
 
 // ---- harness ----------------------------------------------------------------------------------------------------
@@ -43,8 +45,10 @@ type HarnessProps = {
   tracking?: boolean;
   head?: "bar" | "own";
   tinted?: ReadonlySet<string>;
+  serverTotal?: number | null;
+  priceNotes?: Readonly<Record<string, string>>;
 };
-function Harness({ initial = [], locked = false, submitted = false, onLines, tracking = false, head, tinted }: HarnessProps) {
+function Harness({ initial = [], locked = false, submitted = false, onLines, tracking = false, head, tinted, serverTotal, priceNotes }: HarnessProps) {
   const [lines, setLines] = useState<DraftLine[]>(initial);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
   const ref = useRef<LinesEditorHandle>(null);
@@ -64,6 +68,8 @@ function Harness({ initial = [], locked = false, submitted = false, onLines, tra
         tracking={tracking}
         head={head}
         tinted={tinted}
+        serverTotal={serverTotal}
+        priceNotes={priceNotes}
       />
     </QueryProvider>
   );
@@ -484,6 +490,8 @@ describe("the table and its help", () => {
       "상품",
       "판매 가능 (참고)",
       "주문 수량",
+      "단가(원)",
+      "금액",
       "삭제",
     ]);
     const help = screen.getByRole("button", { name: "판매 가능 (참고) 뜻" });
@@ -557,7 +565,10 @@ describe("tracking the saved version", () => {
     sku: `TWL-${4000 + n}`,
     name: `수건 ${n}호`,
     quantityText: String(quantity),
+    unitPriceText: "",
     savedQuantity: quantity,
+    savedUnitPrice: null,
+    savedAmount: null,
     available: 100,
   });
 
@@ -628,5 +639,226 @@ describe("tracking the saved version", () => {
     );
     expect(screen.getByRole("textbox", { name: "2행 TWL-4002 수량" }).closest("tr")!.className).toContain("bg-danger-bg");
     expect(screen.getByRole("textbox", { name: "1행 TWL-4001 수량" }).closest("tr")!.className).not.toContain("bg-danger-bg");
+  });
+});
+
+// ---- 1.0 기능 7: 단가와 금액 (SB-ERP-S06-1440-price, SB-ERP-S07-1440-price-draft, -390-price) -----------------------------------
+const priceOf = (n: number, row = n) => screen.getByRole("textbox", { name: `${row}행 TWL-${4000 + n} 단가(원)` }) as HTMLInputElement;
+const totalBlock = () => document.querySelector<HTMLElement>("[data-slot=order-total]")!;
+
+describe("unit price and amount", () => {
+  test("a new line takes the product's default selling price (empty when it has none), and the person can change it", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await add(user, 1);
+    expect(priceOf(1).value).toBe("8,900");
+    await add(user, 2);
+    expect(priceOf(2).value).toBe("");
+    await user.clear(priceOf(1));
+    await user.type(priceOf(1), "9100");
+    await user.tab();
+    expect(priceOf(1).value).toBe("9,100");
+    expect(priceOf(1).getAttribute("inputmode")).toBe("numeric");
+  });
+
+  test("before anything is saved every amount is an estimate: 「예상 …원」 in text-muted, 「예상 합계」, and no amount without a price", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await add(user, 1);
+    await user.type(qtyOf(1), "120");
+    const estimate = screen.getByText("예상 1,068,000원");
+    expect(estimate.className).toContain("text-muted");
+    expect(estimate.className).not.toContain("text-strong");
+    await add(user, 2);
+    await user.type(qtyOf(2), "5");
+    // The second line has no price: its amount is the blank 「-」 and the total leaves it out, and says so.
+    const row = screen.getByRole("textbox", { name: "2행 TWL-4002 단가(원)" }).closest("tr")!;
+    expect(within(row).getByText("-")).toBeTruthy();
+    const total = totalBlock();
+    expect(total.textContent).toContain("예상 합계");
+    expect(total.textContent).toContain("1,068,000원");
+    expect(total.textContent).toContain("단가가 없는 1행은 합계에 넣지 않았습니다 · 부가세 별도 계산 안 함");
+    expect(within(total).getByText("1,068,000원").className).toContain("text-muted");
+    // A price typed later gives the second line its estimate and the caption goes.
+    await user.type(priceOf(2), "1000");
+    expect(screen.getByText("예상 5,000원")).toBeTruthy();
+    expect(totalBlock().textContent).toContain("1,073,000원");
+    expect(totalBlock().textContent).not.toContain("단가가 없는");
+    expect(totalBlock().textContent).toContain("부가세 별도 계산 안 함");
+  });
+
+  test("a price that is not a whole number from 0 up says so once the field is left; an empty price is no error (a draft is saved without)", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial={[line(1, "5", 1240)]} />);
+    await user.click(priceOf(1));
+    await user.tab();
+    expect(screen.queryByText("원 단위 정수로 0 이상 입력하세요.")).toBeNull();
+    await user.type(priceOf(1), "12.5");
+    await user.tab();
+    expect(await screen.findByText("원 단위 정수로 0 이상 입력하세요.")).toBeTruthy();
+    expect(priceOf(1).getAttribute("aria-invalid")).toBe("true");
+    // The estimate waits for a valid price.
+    expect(screen.queryByText(/^예상 .*원$/)).toBeNull();
+    await user.clear(priceOf(1));
+    await user.type(priceOf(1), "0");
+    await user.tab();
+    expect(screen.queryByText("원 단위 정수로 0 이상 입력하세요.")).toBeNull();
+    // 0 is a price: the amount is 0원.
+    expect(screen.getByText("예상 0원")).toBeTruthy();
+  });
+
+  test("letters and minus signs are the keys the field keeps only to be told (cleaned like the quantity), and the unit is 「원」", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial={[line(1, "5", 1240)]} />);
+    await user.type(priceOf(1), "1a2b");
+    expect(priceOf(1).value).toBe("12");
+    expect(priceOf(1).parentElement!.textContent).toContain("원");
+  });
+
+  test("the table has the price and amount columns and the lines of a saved order show the server's amount without 「예상」", () => {
+    const savedLine = (n: number, quantity: number, price: number | null, amount: number | null): DraftLine => ({
+      key: `s-${n}`,
+      productId: `p-${n}`,
+      sku: `TWL-${4000 + n}`,
+      name: `수건 ${n}호`,
+      quantityText: String(quantity),
+      unitPriceText: price === null ? "" : price.toLocaleString("ko-KR"),
+      savedQuantity: quantity,
+      savedUnitPrice: price,
+      savedAmount: amount,
+      available: 100,
+    });
+    render(<Harness tracking head="own" serverTotal={2_028_000} initial={[savedLine(1, 120, 8900, 1_068_000), savedLine(2, 30, 32000, 960_000), savedLine(3, 512, null, null)]} />);
+    const amount = screen.getByText("1,068,000원");
+    expect(amount.className).toContain("text-strong");
+    expect(screen.queryByText(/^예상 /)).toBeNull();
+    const total = totalBlock();
+    expect(total.textContent).toContain("주문 합계");
+    expect(within(total).getByText("2,028,000원").className).toContain("text-strong");
+    expect(total.textContent).toContain("단가가 없는 1행은 합계에 넣지 않았습니다 · 부가세 별도 계산 안 함");
+    expect(total.textContent).not.toContain("고친 값이 저장되기 전입니다");
+  });
+
+  test("a changed quantity turns that row's amount and the total into estimates; the other rows keep the server's amount", async () => {
+    const user = userEvent.setup();
+    const savedLine = (n: number, quantity: number, price: number, amount: number): DraftLine => ({
+      key: `s-${n}`,
+      productId: `p-${n}`,
+      sku: `TWL-${4000 + n}`,
+      name: `수건 ${n}호`,
+      quantityText: String(quantity),
+      unitPriceText: price.toLocaleString("ko-KR"),
+      savedQuantity: quantity,
+      savedUnitPrice: price,
+      savedAmount: amount,
+      available: 100,
+    });
+    render(<Harness tracking head="own" serverTotal={2_028_000} initial={[savedLine(1, 120, 8900, 1_068_000), savedLine(2, 30, 32000, 960_000)]} />);
+    await user.clear(qtyOf(2));
+    await user.type(qtyOf(2), "40");
+    expect(screen.getByText("예상 1,280,000원").className).toContain("text-muted");
+    expect(screen.getByText("1,068,000원").className).toContain("text-strong");
+    const total = totalBlock();
+    expect(total.textContent).toContain("예상 합계");
+    expect(total.textContent).toContain("2,348,000원");
+    expect(total.textContent).toContain("고친 값이 저장되기 전입니다 · 부가세 별도 계산 안 함");
+    expect(within(total).getByText("2,348,000원").className).toContain("text-muted");
+    // Putting the saved quantity back gives the server's numbers back.
+    await user.clear(qtyOf(2));
+    await user.type(qtyOf(2), "30");
+    expect(screen.queryByText(/^예상 /)).toBeNull();
+    expect(totalBlock().textContent).toContain("주문 합계");
+  });
+
+  test("a changed price only is 「단가 수정됨 · 저장값 …」, and [되살리기] puts the saved price back with the saved quantity", async () => {
+    const user = userEvent.setup();
+    const savedLine: DraftLine = {
+      key: "s-1",
+      productId: "p-1",
+      sku: "TWL-4001",
+      name: "수건 1호",
+      quantityText: "120",
+      unitPriceText: "8,900",
+      savedQuantity: 120,
+      savedUnitPrice: 8900,
+      savedAmount: 1_068_000,
+      available: 100,
+    };
+    render(<Harness tracking head="own" serverTotal={1_068_000} initial={[savedLine]} />);
+    await user.clear(priceOf(1));
+    await user.type(priceOf(1), "9000");
+    expect(screen.getByText("단가 수정됨 · 저장값 8,900원")).toBeTruthy();
+    expect(screen.getByText("예상 1,080,000원")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "1행 TWL-4001 삭제" }));
+    await user.click(screen.getByRole("button", { name: "TWL-4001 되살리기" }));
+    expect(priceOf(1).value).toBe("8,900");
+    expect(within(priceOf(1).closest("tr")!).getByText("1,068,000원").className).toContain("text-strong");
+  });
+
+  test("the sentence the 409 gave goes under that line's unit price (danger sentence, aria-invalid) and the row is tinted", () => {
+    render(
+      <Harness
+        tracking
+        head="own"
+        initial={[line(1, "5", 1240), line(2, "3", 100)]}
+        tinted={new Set(["k2"])}
+        priceNotes={{ k2: "단가를 입력하세요." }}
+      />,
+    );
+    const price = priceOf(2);
+    expect(price.getAttribute("aria-invalid")).toBe("true");
+    const message = screen.getByText("단가를 입력하세요.");
+    expect(message.className).toContain("text-danger-text");
+    expect(price.getAttribute("aria-describedby")).toBe(message.id);
+    expect(price.closest("tr")!.className).toContain("bg-danger-bg");
+    expect(priceOf(1).getAttribute("aria-invalid")).toBeNull();
+  });
+
+  test("the focus handle reaches a line's unit price", async () => {
+    const handle: { current: LinesEditorHandle | null } = { current: null };
+    function WithHandle() {
+      const ref = useRef<LinesEditorHandle>(null);
+      handle.current = ref.current;
+      return (
+        <QueryProvider userId={userId} orgId={orgId}>
+          <LinesEditor
+            ref={(node) => {
+              ref.current = node;
+              handle.current = node;
+            }}
+            lines={[line(1, "5", 1240)]}
+            onChange={() => {}}
+            errors={{ list: null, rows: {} }}
+          />
+        </QueryProvider>
+      );
+    }
+    render(<WithHandle />);
+    act(() => handle.current!.focusPrice("k1"));
+    expect(document.activeElement).toBe(priceOf(1));
+  });
+
+  describe("below 768px", () => {
+    beforeEach(() => {
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query.includes("max-width: 767"),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }));
+    });
+
+    test("a card has the quantity and the unit price side by side and the amount line at the bottom; the total sits under the cards", async () => {
+      const user = userEvent.setup();
+      render(<Harness initial={[line(1, "120", 1240)]} />);
+      expect(screen.queryByRole("table")).toBeNull();
+      const card = within(screen.getByRole("list", { name: "품목 목록" })).getAllByRole("listitem")[0];
+      expect(within(card).getByText("수량")).toBeTruthy();
+      expect(within(card).getByText("단가")).toBeTruthy();
+      expect(within(card).getByText("금액")).toBeTruthy();
+      await user.type(priceOf(1), "8900");
+      expect(within(card).getByText("예상 1,068,000원")).toBeTruthy();
+      expect(totalBlock().textContent).toContain("예상 합계");
+    });
   });
 });

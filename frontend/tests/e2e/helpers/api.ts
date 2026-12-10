@@ -7,8 +7,12 @@ import { accounts, baseURL, demoPassword, orgAId, type Role } from "./env";
 // 응답 본문은 API 명세서의 snake_case 그대로이고, 테스트가 읽는 필드만 타입으로 적었다.
 
 export type Product = { id: string; sku: string; name: string };
-// 상품 화면(1.0 기능 2)의 행.
-export type ProductRow = Product & { is_active: boolean; has_history: boolean; created_at: string };
+// 상품 화면(1.0 기능 2)의 행. default_price는 기본 판매가(1.0 기능 7, 없으면 null)다.
+export type ProductRow = Product & { is_active: boolean; has_history: boolean; created_at: string; default_price: number | null };
+
+// 1.0 기능 7: 확정은 모든 품목에 판매 단가가, 새 입고는 매입 단가가 있어야 한다. 헬퍼가 따로 받지 않을 때 보내는 값(원)이다.
+export const defaultUnitPrice = 1000;
+export const defaultUnitCost = 600;
 // 거래처 화면(1.0 기능 4)의 행과 주문이 담는 거래처 요약.
 export type CustomerRow = { id: string; name: string; contact_name: string; contact_memo: string; is_active: boolean; created_at: string };
 export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number };
@@ -18,7 +22,8 @@ export type Order = {
   order_no: string;
   status: OrderStatus;
   version: number;
-  lines: { id: string; product: Product; quantity: number }[];
+  lines: { id: string; product: Product; quantity: number; unit_price: number | null; line_amount: number | null }[];
+  order_total: number | null;
   cancel_note?: string | null;
   customer?: { id: string; name: string; is_active: boolean } | null;
 };
@@ -142,8 +147,12 @@ export class ApiClient {
 
   // ---- 쓰기(역할이 맞아야 한다: 입고와 출고는 창고/관리자, 주문 작성과 확정은 영업/관리자) ----
 
-  async receive(productId: string, quantity: number): Promise<{ receipt_no: string; balance: StockBalance }> {
-    return this.write("receipts/", { product_id: productId, quantity });
+  async receive(
+    productId: string,
+    quantity: number,
+    unitCost: number = defaultUnitCost,
+  ): Promise<{ receipt_no: string; unit_cost: number; amount: number; balance: StockBalance }> {
+    return this.write("receipts/", { product_id: productId, quantity, unit_cost: unitCost });
   }
 
   // 1.0 기능 3: 재고 조정(창고/관리자). 실사 수량으로 실재고를 맞춘다. expected는 호출하는 쪽이 본 실재고다.
@@ -154,9 +163,34 @@ export class ApiClient {
     return this.write(`stock-balances/${productId}/adjust/`, body);
   }
 
-  async createDraft(lines: { productId: string; quantity: number }[], customerId?: string): Promise<Order> {
-    const body = { lines: lines.map(({ productId, quantity }) => ({ product_id: productId, quantity })) };
+  // unitPrice: 정하지 않으면 defaultUnitPrice다(확정이 단가를 요구한다). null이면 단가를 보내지 않는다(단가 없는 초안).
+  async createDraft(
+    lines: { productId: string; quantity: number; unitPrice?: number | null }[],
+    customerId?: string,
+  ): Promise<Order> {
+    const body = {
+      lines: lines.map(({ productId, quantity, unitPrice }) => {
+        const price = unitPrice === undefined ? defaultUnitPrice : unitPrice;
+        return { product_id: productId, quantity, ...(price === null ? {} : { unit_price: price }) };
+      }),
+    };
     return this.write("orders/", customerId ? { ...body, customer_id: customerId } : body);
+  }
+
+  // 초안의 품목을 통째로 바꿔 저장한다(단가를 넣을 때 쓴다). 서버가 돌려준 최신 주문을 돌려준다.
+  async saveDraft(
+    order: Pick<Order, "id" | "version">,
+    lines: { productId: string; quantity: number; unitPrice?: number | null }[],
+  ): Promise<Order> {
+    const body = {
+      version: order.version,
+      lines: lines.map(({ productId, quantity, unitPrice }) => ({
+        product_id: productId,
+        quantity,
+        ...(unitPrice === undefined || unitPrice === null ? {} : { unit_price: unitPrice }),
+      })),
+    };
+    return this.write(`orders/${order.id}/`, body, "patch");
   }
 
   // 초안 주문이 min건 이상이 되도록 모자란 만큼만 만든다(초안은 재고를 예약하지 않는다). 이미 충분하면 아무것도 만들지 않으므로
@@ -184,11 +218,14 @@ export class ApiClient {
   }
 
   // 1.0 기능 2: 상품 등록, 수정(이름, SKU, 사용 여부), 삭제(관리자).
-  async registerProduct(sku: string, name: string): Promise<ProductRow> {
-    return this.write("products/", { sku, name });
+  async registerProduct(sku: string, name: string, defaultPrice?: number): Promise<ProductRow> {
+    return this.write("products/", defaultPrice === undefined ? { sku, name } : { sku, name, default_price: defaultPrice });
   }
 
-  async updateProduct(productId: string, body: { sku?: string; name?: string; is_active?: boolean }): Promise<ProductRow> {
+  async updateProduct(
+    productId: string,
+    body: { sku?: string; name?: string; is_active?: boolean; default_price?: number | null },
+  ): Promise<ProductRow> {
     return this.write(`products/${productId}/`, body, "patch");
   }
 

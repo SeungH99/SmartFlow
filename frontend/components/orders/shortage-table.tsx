@@ -165,6 +165,40 @@ export function InactiveProductAlert({ count, requestId, code, status, onGoFirst
   );
 }
 
+// 409 UNIT_PRICE_REQUIRED on [주문 확정] (SB-ERP-S07-1440-price-error number 2, 1.0 기능 7, Eng Review 2 D10): lines of the draft have no unit price. The
+// server checked before it reserved anything, so nothing changed. A danger alert with the count of the lines, [해당 행으로 이동], the request ID and the way to
+// fix it. The draft stays as it is. The line itself is tinted and says 「단가를 입력하세요.」 under its unit price (priceRequiredMessage); the alert only
+// leads there. role="alert"; the focus goes to the first line's unit price when the answer comes.
+export function MissingPriceAlert({ count, requestId, code, status, onGoFirst, alertRef }: {
+  count: number;
+  requestId?: string;
+  code?: string;
+  status?: number;
+  onGoFirst: () => void;
+  alertRef?: Ref<HTMLDivElement>;
+}) {
+  return (
+    <InlineAlert
+      ref={alertRef}
+      tone="danger"
+      data-slot="missing-price-alert"
+      title="주문을 확정하지 못했습니다"
+      actions={
+        count > 0 ? (
+          <Button size="sm" variant="ghost" onClick={onGoFirst}>
+            해당 행으로 이동
+          </Button>
+        ) : undefined
+      }
+      meta={<RequestMeta requestId={requestId} code={code} status={status} />}
+    >
+      {count > 0
+        ? `단가를 입력하지 않은 품목이 ${count}개 있습니다. 표시된 행에 단가를 입력한 뒤 다시 확정하세요. 초안은 그대로 남아 있습니다.`
+        : "단가를 입력하지 않은 품목이 있습니다. 단가를 입력한 뒤 다시 확정하세요. 초안은 그대로 남아 있습니다."}
+    </InlineAlert>
+  );
+}
+
 // [전체 출고 기록]의 409 INSUFFICIENT_STOCK: danger 알림에 같은 표를 그린다(요구: 「일관된 UI」). 지금 백엔드는 출고 수량을 예약에서
 // 가져오므로 이 응답을 내지 않는다. 페이지가 이 응답을 받을 준비만 해 둔다. 주문은 확정으로 남는다. 서버가 준 수를 「판매 가능」이라
 // 부르지 않으므로 요청과 부족만 그린다.
