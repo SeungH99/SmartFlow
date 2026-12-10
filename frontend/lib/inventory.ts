@@ -25,11 +25,12 @@ export function stockMovementsPath(orgId: string, productId: string, cursor: str
   return `${base(orgId)}stock-movements/?${query.toString()}`;
 }
 
-// DESIGN HistoryPanel: the change type is one of three words (the API value stays out of the screen).
+// DESIGN HistoryPanel: the change type is one of four words (the API value stays out of the screen).
 export const movementTypeLabels: Record<MovementType, string> = {
   RECEIPT: "입고",
   RESERVE: "확정 예약",
   SHIP: "출고",
+  RELEASE: "예약 해제",
 };
 
 // Rows from several pages in order, each id once. The dedup is defensive only: cursor pages do not drift when new movements

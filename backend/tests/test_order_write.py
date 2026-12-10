@@ -127,7 +127,7 @@ def test_create_returns_the_exact_draft_detail_and_touches_neither_balance_nor_l
     body = response.json()
     assert set(body) == {
         "id", "order_no", "status", "version", "lines", "created_at", "updated_at",
-        "confirmed_at", "shipped_at", "movements_url",
+        "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
     }  # fmt: skip
     assert body["status"] == "DRAFT" and body["version"] == 1
     assert ORDER_NO.match(body["order_no"]) and body["order_no"].endswith("-000001")
@@ -831,7 +831,8 @@ def test_update_anonymous_csrf_and_methods(sales, browser):
         headers={"Idempotency-Key": new_key()},
     )
     assert_problem(response, 403, "CSRF_FAILED")
-    for method in ("put", "delete", "post"):
+    # 상세의 DELETE는 1.0 초안 삭제다(tests/test_order_delete.py).
+    for method in ("put", "post"):
         assert_problem(send(client, token, method, path, {}, new_key()), 405, "METHOD_NOT_ALLOWED")
     for method in ("put", "delete", "patch"):
         assert_problem(send(client, token, method, URL_A, {}, new_key()), 405, "METHOD_NOT_ALLOWED")

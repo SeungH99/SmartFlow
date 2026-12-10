@@ -11,7 +11,7 @@ from idempotency.service import read_idempotency_key, run_idempotent
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
 from organizations.models import Role
 from sales import services
-from sales.models import MAX_LINE_QUANTITY, MAX_LINES, OrderLine, OrderStatus, SalesOrder
+from sales.models import MAX_CANCEL_NOTE, MAX_LINE_QUANTITY, MAX_LINES, OrderLine, OrderStatus, SalesOrder
 from sales.serializers import (
     OrderDetailSerializer,
     OrderListSerializer,
@@ -177,6 +177,49 @@ def read_version_body(data):
     return version
 
 
+def is_storable_text(text):
+    """NUL이 없고 UTF-8로 쓸 수 있는 문자열이면 True(config.query_params의 검색어 검사와 같은 규칙)."""
+    if "\x00" in text:
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def read_cancel_body(data):
+    """확정 취소의 본문 {"version": n, "note": "..."}의 형식을 검증한다(R15). note는 선택이다.
+
+    note는 문자열만 받고(null은 없는 것과 같다) 앞뒤 공백을 뺀 글자 수가 MAX_CANCEL_NOTE 이하여야 한다.
+    NUL이나 짝 없는 서로게이트가 있으면 400(/note)이다. 돌려주는 값은 (version, note)이고 note가 없거나 공백뿐이면 None이다.
+    """
+    if not isinstance(data, dict):
+        raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
+    errors = [
+        {"field": pointer(key), "message": "허용하지 않는 항목입니다."} for key in data if key not in ("version", "note")
+    ]
+    version = check_version(data, errors)
+    note = data.get("note")
+    if note is not None:
+        if not isinstance(note, str):
+            errors.append({"field": "/note", "message": "사유 메모는 문자열로 입력하세요."})
+            note = None
+        else:
+            note = note.strip()
+            if not is_storable_text(note):
+                # NUL은 PostgreSQL이 문자열로 받지 못하고, 짝 없는 서로게이트(U+D800)는 UTF-8로 쓸 수 없다. 둘 다 UPDATE에서 500이 된다.
+                errors.append({"field": "/note", "message": "사용할 수 없는 문자가 있습니다."})
+            elif len(note) > MAX_CANCEL_NOTE:
+                errors.append(
+                    {"field": "/note", "message": f"사유 메모는 {MAX_CANCEL_NOTE}자 이하로 입력하세요."}
+                )
+            note = note or None
+    if errors:
+        raise InvalidInput(errors)
+    return version, note
+
+
 def read_order_id(raw):
     """경로의 주문 ID를 UUID로 바꾼다. 형식이 틀리면 404다(R25, 조직 ID와 같은 처리)."""
     order_id = parse_uuid(raw)
@@ -212,7 +255,7 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
             status = None
         if status is not None and status not in OrderStatus.values:
             raise InvalidInput(
-                [{"field": "/status", "message": "DRAFT, CONFIRMED, SHIPPED 중 하나를 입력하세요."}]
+                [{"field": "/status", "message": "DRAFT, CONFIRMED, SHIPPED, CANCELLED 중 하나를 입력하세요."}]
             )
 
         # 현재 조직으로 먼저 좁힌다.
@@ -256,7 +299,7 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
 
 class OrderDetail(OrganizationScopedMixin, RetrieveAPIView):
     allowed_roles = ANY_ROLE
-    method_roles = {"GET": ANY_ROLE, "PATCH": ORDER_WRITE_ROLES}
+    method_roles = {"GET": ANY_ROLE, "PATCH": ORDER_WRITE_ROLES, "DELETE": ORDER_WRITE_ROLES}
     serializer_class = OrderDetailSerializer
 
     def get_order_id(self):
@@ -293,6 +336,31 @@ class OrderDetail(OrganizationScopedMixin, RetrieveAPIView):
         )
 
 
+    def delete(self, request, org_id, order_id):
+        """DELETE orders/{id}/: DRAFT 주문과 품목을 지운다. 본문은 version만 받는다(1.0 초안 삭제).
+
+        R16 순서에서 주문 존재 확인(404)을 work 안으로 옮겼다. 지운 주문의 같은 키 재시도가 저장된 200을 재생해야
+        하기 때문이다(결과를 모르는 재시도가 404가 되면 지운 사실을 알 수 없다). 없는 주문의 404는 키를 저장하지 않는다.
+        """
+        key = read_idempotency_key(request)
+        version = read_version_body(request.data)
+        order_id = self.get_order_id()
+
+        def work():
+            deleted_id, order_no = services.delete_order(self.organization_id, order_id, version)
+            return 200, {"id": str(deleted_id), "order_no": order_no}
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="orders.delete",
+            target_key=str(order_id),
+            canonical={"version": version},
+            work=work,
+        )
+
+
 class OrderConfirm(OrganizationScopedMixin, APIView):
     """POST orders/{id}/confirm/: DRAFT 주문의 모든 품목을 예약하고 CONFIRMED로 바꾼다."""
 
@@ -317,6 +385,34 @@ class OrderConfirm(OrganizationScopedMixin, APIView):
             operation="orders.confirm",
             target_key=str(order_id),
             canonical={"version": version},
+            work=work,
+        )
+
+
+class OrderCancel(OrganizationScopedMixin, APIView):
+    """POST orders/{id}/cancel/: CONFIRMED 주문의 모든 품목 예약을 풀고 CANCELLED로 바꾼다(1.0 확정 취소). 출고와 경합하면 한쪽만 성공한다."""
+
+    allowed_roles = ORDER_WRITE_ROLES
+
+    def post(self, request, org_id, order_id):
+        # R16 순서: 헤더(400) -> 본문 형식(400) -> 경로 주문이 현재 조직에 있는지(404) -> run_idempotent.
+        key = read_idempotency_key(request)
+        version, note = read_cancel_body(request.data)
+        order_id = read_order_id(order_id)
+        if not SalesOrder.objects.filter(org_id=self.organization_id, id=order_id).exists():
+            raise NotFound()
+
+        def work():
+            services.cancel_order(self.organization_id, self.membership, order_id, version, note)
+            return 200, order_detail_body(self.organization_id, order_id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="orders.cancel",
+            target_key=str(order_id),
+            canonical={"version": version, "note": note},
             work=work,
         )
 

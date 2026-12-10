@@ -333,6 +333,13 @@ INVALID_LEDGER_ROWS = {
     "RESERVE with on_hand delta": ("RESERVE", 3, 3, None, "line"),
     "SHIP without source": ("SHIP", -3, -3, None, None),
     "SHIP with receipt": ("SHIP", -3, -3, "receipt", None),
+    "RELEASE without source": ("RELEASE", 0, -3, None, None),
+    "RELEASE with receipt": ("RELEASE", 0, -3, "receipt", None),
+    "RELEASE with both sources": ("RELEASE", 0, -3, "receipt", "line"),
+    "RELEASE zero": ("RELEASE", 0, 0, None, "line"),
+    "RELEASE positive": ("RELEASE", 0, 3, None, "line"),
+    "RELEASE with on_hand delta": ("RELEASE", -3, -3, None, "line"),
+    "RELEASE with positive on_hand delta": ("RELEASE", 3, -3, None, "line"),
     "SHIP positive": ("SHIP", 3, 3, None, "line"),
     "SHIP zero": ("SHIP", 0, 0, None, "line"),
     "SHIP deltas differ": ("SHIP", -3, -2, None, "line"),
@@ -374,7 +381,7 @@ def test_second_receipt_movement_for_the_same_receipt_is_rejected(world):
 
 def test_second_movement_of_the_same_type_for_one_order_line_is_rejected(world):
     line = make_order_line(world.org_a, world.product_a1, quantity=2).id
-    for type, on_hand_delta, reserved_delta in [("RESERVE", 0, 2), ("SHIP", -2, -2)]:
+    for type, on_hand_delta, reserved_delta in [("RESERVE", 0, 2), ("SHIP", -2, -2), ("RELEASE", 0, -2)]:
         insert(
             "inventory_stockmovement",
             **movement_columns(
@@ -516,6 +523,7 @@ EXPECTED_FOREIGN_KEYS = {
     "stock_movement_org_product_receipt_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, product_id, receipt_id) REFERENCES inventory_receipt(org_id, product_id, id)"),
     "stock_movement_org_product_order_line_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, product_id, order_line_id) REFERENCES sales_orderline(org_id, product_id, id)"),
     "sales_order_org_shipped_by_membership_fk": ("sales_salesorder", "FOREIGN KEY (org_id, shipped_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "sales_order_org_cancelled_by_membership_fk": ("sales_salesorder", "FOREIGN KEY (org_id, cancelled_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "order_line_org_order_fk": ("sales_orderline", "FOREIGN KEY (org_id, order_id) REFERENCES sales_salesorder(org_id, id)"),
     "order_line_org_product_fk": ("sales_orderline", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
     "idempotency_org_user_membership_fk": ("idempotency_idempotencyrecord", "FOREIGN KEY (org_id, user_id) REFERENCES organizations_membership(org_id, user_id)"),

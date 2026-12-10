@@ -9,5 +9,6 @@ urlpatterns = [
     path("orders/ship-batch/", views.OrderShipBatch.as_view()),
     path("orders/<order_id>/", views.OrderDetail.as_view()),
     path("orders/<order_id>/confirm/", views.OrderConfirm.as_view()),
+    path("orders/<order_id>/cancel/", views.OrderCancel.as_view()),
     path("orders/<order_id>/ship/", views.OrderShip.as_view()),
 ]

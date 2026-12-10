@@ -39,6 +39,7 @@ import {
   takeOrderReturn,
 } from "@/lib/orders";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { useArrivalToast } from "./arrival-toast";
 import { useBatchShip } from "./batch-ship";
 import { OrdersTable } from "./orders-table";
 
@@ -70,6 +71,7 @@ const statusOptions = [
   { value: "DRAFT", label: "초안" },
   { value: "CONFIRMED", label: "확정" },
   { value: "SHIPPED", label: "출고 완료" },
+  { value: "CANCELLED", label: "취소됨" },
 ] as const;
 
 // The skeleton has the columns of the table on screen: five from 768px, three below (SB S05 390).
@@ -113,6 +115,8 @@ export function OrdersScreen({ initialState, initial }: Props) {
   const schema = useMemo(() => orderListSchema(role), [role]);
   const scope = useQueryScope();
   const toast = useToast();
+  // 초안을 지우고 오면(ERP-S07) 「초안을 삭제했습니다」를 한 번 알린다.
+  useArrivalToast(userId, organization.id);
   const narrow = useNarrow();
   const listColumns = narrow ? narrowColumns : wideColumns;
 

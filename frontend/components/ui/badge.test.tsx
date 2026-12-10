@@ -6,6 +6,7 @@ const expected: Record<Status, string> = {
   DRAFT: "초안",
   CONFIRMED: "확정",
   SHIPPED: "출고 완료",
+  CANCELLED: "취소됨",
   AVAILABLE: "판매 가능",
   OUT_OF_STOCK: "판매 불가",
 };
@@ -16,7 +17,7 @@ function renderAll() {
   return values.map((status) => document.querySelector<HTMLElement>(`[data-status="${status}"]`)!);
 }
 
-test("다섯 값이 각각 정해진 한국어 라벨로 보인다", () => {
+test("여섯 값이 각각 정해진 한국어 라벨로 보인다", () => {
   const badges = renderAll();
   expect(badges.map((badge) => badge.textContent)).toEqual(values.map((status) => expected[status]));
 });
@@ -40,10 +41,11 @@ test("영어 API 값은 배지 글자에 넣지 않는다", () => {
   for (const badge of renderAll()) expect(badge.textContent).not.toMatch(/[A-Z_]{4,}/);
 });
 
-test("다섯 값이 아니면 배지를 그리지 않는다", () => {
-  const { container } = render(<StatusBadge status={"CANCELLED" as Status} />);
+test("여섯 값이 아니면 배지를 그리지 않는다", () => {
+  const { container } = render(<StatusBadge status={"ARCHIVED" as Status} />);
   expect(container.innerHTML).toBe("");
-  expect(isStatus("CANCELLED")).toBe(false);
+  expect(isStatus("ARCHIVED")).toBe(false);
+  expect(isStatus("CANCELLED")).toBe(true);
   expect(isStatus("toString")).toBe(false);
   expect(isStatus("SHIPPED")).toBe(true);
 });
@@ -66,4 +68,14 @@ test("값마다 상태색의 면, 글자, 테두리를 쓰고 초안은 중립�
   expect(tones.SHIPPED).toEqual(expect.arrayContaining(["bg-success-bg", "text-success-text", "border-success-border"]));
   expect(tones.AVAILABLE).toEqual(expect.arrayContaining(["bg-success-bg", "text-success-text", "border-success-border"]));
   expect(tones.OUT_OF_STOCK).toEqual(expect.arrayContaining(["bg-warning-bg", "text-warning-text", "border-warning-border"]));
+});
+
+test("취소됨은 초안과 같은 중립 색이고 원 안의 ×로 구분한다(danger 색을 쓰지 않는다)", () => {
+  render(<><StatusBadge status="DRAFT" /><StatusBadge status="CANCELLED" /></>);
+  const draft = document.querySelector<HTMLElement>('[data-status="DRAFT"]')!;
+  const cancelled = document.querySelector<HTMLElement>('[data-status="CANCELLED"]')!;
+  for (const name of ["border-panel", "bg-surface-2", "text-muted"]) expect(cancelled.className).toContain(name);
+  expect(cancelled.className).not.toMatch(/danger/);
+  expect(cancelled.querySelector("svg")!.getAttribute("data-glyph")).toBe("circle-x");
+  expect(draft.querySelector("svg")!.getAttribute("data-glyph")).toBe("dashed-circle");
 });

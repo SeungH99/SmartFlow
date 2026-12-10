@@ -111,7 +111,7 @@ export const inventoryListSchema: ListSchema = {
   filters: { stock_state: { allowed: ["AVAILABLE", "OUT_OF_STOCK"] } },
 };
 
-// S05: status is DRAFT, CONFIRMED, SHIPPED or ALL. Absent means CONFIRMED for WAREHOUSE and ALL for the others.
+// S05: status is DRAFT, CONFIRMED, SHIPPED, CANCELLED or ALL. Absent means CONFIRMED for WAREHOUSE and ALL for the others.
 // ALL is a value of its own (it is how WAREHOUSE asks for every order) and is not sent to the API.
 export function orderListSchema(role: string): ListSchema {
   return {
@@ -119,7 +119,7 @@ export function orderListSchema(role: string): ListSchema {
     search: "q",
     filters: {
       status: {
-        allowed: ["DRAFT", "CONFIRMED", "SHIPPED", "ALL"],
+        allowed: ["DRAFT", "CONFIRMED", "SHIPPED", "CANCELLED", "ALL"],
         fallback: role === "WAREHOUSE" ? "CONFIRMED" : "ALL",
         omitFromApi: ["ALL"],
         keepInUrl: role === "WAREHOUSE",

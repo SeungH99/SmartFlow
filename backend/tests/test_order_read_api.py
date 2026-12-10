@@ -80,11 +80,11 @@ def test_inactive_membership_is_not_found(browser, seeded):
 
 
 def test_list_and_detail_reject_methods_without_a_command(browser, seeded):
-    # 쓰기 명령은 POST(목록)와 PATCH(상세)뿐이고(T3 Task 3) 나머지 메서드는 405다.
+    # 쓰기 명령은 POST(목록)와 PATCH, DELETE(상세, 1.0 초안 삭제)뿐이고 나머지 메서드는 405다.
     order = make_order(ORG_A_ID, [(TWL, 2)])
     sign_in(browser, "admin-a")
     headers = {"X-CSRFToken": csrf(browser), "Origin": "http://testserver"}
-    unsupported = {"orders/": (browser.put, browser.patch, browser.delete), f"orders/{order.id}/": (browser.post, browser.put, browser.delete)}
+    unsupported = {"orders/": (browser.put, browser.patch, browser.delete), f"orders/{order.id}/": (browser.post, browser.put)}
     for path, methods in unsupported.items():
         for method in methods:
             response = method(BASE_A + path, {}, content_type="application/json", headers=headers)
@@ -127,11 +127,12 @@ def test_status_filter_and_invalid_status(browser, seeded):
     make_order(ORG_A_ID, [(TWL, 1)], order_no="SO-D")
     make_order(ORG_A_ID, [(MUG, 1)], status="CONFIRMED", order_no="SO-C")
     make_order(ORG_A_ID, [(PLW, 1)], status="SHIPPED", order_no="SO-S")
+    make_order(ORG_A_ID, [(BSK, 1)], status="CANCELLED", order_no="SO-X")
     sign_in(browser, "admin-a")
-    for status, expected in (("DRAFT", "SO-D"), ("CONFIRMED", "SO-C"), ("SHIPPED", "SO-S")):
+    for status, expected in (("DRAFT", "SO-D"), ("CONFIRMED", "SO-C"), ("SHIPPED", "SO-S"), ("CANCELLED", "SO-X")):
         assert order_nos(browser.get(BASE_A + "orders/", {"status": status})) == [expected]
-    assert len(results(browser.get(BASE_A + "orders/", {"status": ""}))) == 3
-    for bad in ("draft", "CANCELLED", "DRAFT,SHIPPED"):
+    assert len(results(browser.get(BASE_A + "orders/", {"status": ""}))) == 4
+    for bad in ("draft", "ARCHIVED", "DRAFT,SHIPPED"):
         problem = assert_problem(browser.get(BASE_A + "orders/", {"status": bad}), 400, "INVALID_INPUT")
         assert [error["field"] for error in problem["errors"]] == ["/status"]
 
@@ -268,7 +269,7 @@ def test_detail_exact_body_for_draft(browser, seeded):
     sign_in(browser, "warehouse-a")
     body = browser.get(f"{BASE_A}orders/{order.id}/").json()
     assert list(body) == [
-        "id", "order_no", "status", "version", "lines", "created_at", "updated_at", "confirmed_at", "shipped_at", "movements_url",
+        "id", "order_no", "status", "version", "lines", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
     ]
     assert body["id"] == str(order.id) and body["order_no"] == "SO-2026-000007"
     assert body["status"] == "DRAFT" and body["version"] == 4
