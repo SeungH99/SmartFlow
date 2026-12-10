@@ -90,6 +90,32 @@ export function SessionExpired() {
   );
 }
 
+// 이 조직의 소속이 비활성이다(403 MEMBERSHIP_INACTIVE, 1.0 기능 5, D4). 셸은 그리지 않는다: 셸의 조직 이름과 내비는 이제 접근할 수 없는 조직의
+// 것이다. 세션은 살아 있으므로 [조직 선택으로]가 다른 조직으로 이어 준다(소속이 하나 남았으면 조직 선택이 그 조직으로 바로 보낸다).
+// 이 화면의 accent는 이 버튼 하나다. 세션 만료 화면과 같은 틀이다.
+export function OrganizationRevoked() {
+  const title = useFocusOnMount<HTMLHeadingElement>();
+  return (
+    <>
+      <header className="relative flex min-h-11 items-center px-6 py-4 max-md:px-4 max-md:py-3">
+        <SkipLink />
+        <Brand />
+      </header>
+      <main id="main" aria-labelledby="page-title"
+        className="mx-auto w-full max-w-form bg-canvas px-6 pt-12 pb-8 max-md:px-4 max-md:pt-6">
+        <div data-slot="access-state" data-kind="organization-revoked" className="flex flex-col items-start gap-2 py-2">
+          <h1 id="page-title" ref={title} tabIndex={-1} className="text-panel-title text-strong">이 조직에 접근할 수 없습니다</h1>
+          <p className="max-w-[52ch] text-muted">이 조직에서 비활성으로 바뀐 계정입니다. 다른 조직의 접근은 바뀌지 않습니다.</p>
+          <SupportInfo code="MEMBERSHIP_INACTIVE" status={403} />
+          <div className="mt-2 flex gap-2">
+            <Button asChild variant="primary"><a href="/organizations">조직 선택으로</a></Button>
+          </div>
+        </div>
+      </main>
+    </>
+  );
+}
+
 // 403 CSRF_FAILED: 입력 위에 놓는 알림이다. 입력은 그대로 두고, 포커스는 알림으로 간다(SB-09-3 4번, open-items 77).
 // 이 Task는 컴포넌트만 만든다. 쓰기 화면이 입력 위에 놓고 [다시 제출]에 같은 입력의 제출을 잇는다.
 export function CsrfAlert({ onResubmit, loading = false }: { onResubmit: () => void; loading?: boolean }) {

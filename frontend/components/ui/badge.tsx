@@ -20,6 +20,8 @@ const statuses = {
   // 원 + 가로선이고 중립 색이다(경고가 아니다: 사용자가 끈 것이다). 주문 상태와 한 목록에 나오지 않아 글리프를 나눠 써도 구분된다.
   ACTIVE: { label: "사용", glyph: ShippedGlyph, tone: success },
   INACTIVE: { label: "사용 안 함", glyph: OutOfStockGlyph, tone: neutral },
+  // 구성원 화면(1.0 기능 5, SB-ERP-S12-1440 7번): 「사용」은 같은 ACTIVE를 쓰고, 이 조직에서 꺼진 구성원은 「비활성」이다(사용 안 함과 같은 글리프, 중립 색).
+  DEACTIVATED: { label: "비활성", glyph: OutOfStockGlyph, tone: neutral },
 } as const;
 
 type Status = keyof typeof statuses;

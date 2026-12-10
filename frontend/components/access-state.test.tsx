@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import { AccessState, CsrfAlert, SessionExpired } from "./access-state";
+import { AccessState, CsrfAlert, OrganizationRevoked, SessionExpired } from "./access-state";
 
 const classes = (element: Element) => element.className.split(/\s+/);
 
@@ -80,4 +80,18 @@ test("CSRF 알림의 다시 제출은 제출 중에 다시 눌리지 않는다",
   render(<CsrfAlert onResubmit={resubmit} loading />);
   await user.click(screen.getByRole("button", { name: "다시 제출" }));
   expect(resubmit).not.toHaveBeenCalled();
+});
+
+test("이 조직의 소속이 비활성이면 셸 없이 제목, 설명, 코드와 [조직 선택으로] 하나뿐이다(1.0 기능 5, D4)", () => {
+  render(<OrganizationRevoked />);
+  const title = screen.getByRole("heading", { level: 1, name: "이 조직에 접근할 수 없습니다" });
+  expect(document.activeElement).toBe(title);
+  expect(screen.getByText("이 조직에서 비활성으로 바뀐 계정입니다. 다른 조직의 접근은 바뀌지 않습니다.")).not.toBeNull();
+  expect(screen.getByText("MEMBERSHIP_INACTIVE · 403")).not.toBeNull();
+  const link = screen.getByRole("link", { name: "조직 선택으로" });
+  expect(link.getAttribute("href")).toBe("/organizations");
+  expect(classes(link)).toContain("bg-accent");
+  // 셸(내비, 조직 이름, 역할)은 없다. 제품 이름만 남는다.
+  expect(screen.queryByRole("navigation")).toBeNull();
+  expect(screen.getByText("SmartFlow ERP")).not.toBeNull();
 });

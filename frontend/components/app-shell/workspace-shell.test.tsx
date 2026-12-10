@@ -53,7 +53,7 @@ afterEach(() => {
 describe("항목", () => {
   test("입고 페이지가 열려 있어(플래그 켬) ADMIN과 WAREHOUSE에게만 입고 등록 항목이 있다", () => {
     const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
-    expect(names("ADMIN")).toEqual(["주문", "재고", "입고 등록", "상품", "거래처"]);
+    expect(names("ADMIN")).toEqual(["주문", "재고", "입고 등록", "상품", "거래처", "구성원"]);
     expect(names("WAREHOUSE")).toEqual(["주문", "재고", "입고 등록"]);
     expect(names("SALES")).toEqual(["주문", "재고", "거래처"]);
   });
@@ -61,7 +61,7 @@ describe("항목", () => {
   test("플래그를 끄면(입고 페이지가 없는 상태) 어느 역할에도 입고 등록 항목이 없다", async () => {
     availableRoutes.receipts = false;
     const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
-    expect(names("ADMIN")).toEqual(["주문", "재고", "상품", "거래처"]);
+    expect(names("ADMIN")).toEqual(["주문", "재고", "상품", "거래처", "구성원"]);
     expect(names("WAREHOUSE")).toEqual(["주문", "재고"]);
     const user = userEvent.setup();
     render(shell({ role: "WAREHOUSE" }));
@@ -73,31 +73,32 @@ describe("항목", () => {
 
   test("역할별 항목: 입고 등록은 관리자와 창고 담당만 본다", () => {
     const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
-    expect(names("ADMIN")).toEqual(["주문", "재고", "입고 등록", "상품", "거래처"]);
+    expect(names("ADMIN")).toEqual(["주문", "재고", "입고 등록", "상품", "거래처", "구성원"]);
     expect(names("WAREHOUSE")).toEqual(["주문", "재고", "입고 등록"]);
     expect(names("SALES")).toEqual(["주문", "재고", "거래처"]);
   });
 
-  test("묶음: 업무 / 기준 정보(상품은 ADMIN만, 거래처는 ADMIN과 SALES). 항목이 없는 묶음은 제목도 없다(설정은 구성원이 생길 때까지 비어 있다)", () => {
+  test("묶음: 업무 / 기준 정보(상품은 ADMIN만, 거래처는 ADMIN과 SALES) / 설정(구성원은 ADMIN만). 항목이 없는 묶음은 제목도 없다", () => {
     const { unmount } = render(shell({ role: "ADMIN" }));
     const nav = within(sideNav());
     const groups = nav.getAllByRole("group");
-    expect(groups.map((group) => group.getAttribute("aria-labelledby") && document.getElementById(group.getAttribute("aria-labelledby")!)!.textContent)).toEqual(["업무", "기준 정보"]);
+    expect(groups.map((group) => group.getAttribute("aria-labelledby") && document.getElementById(group.getAttribute("aria-labelledby")!)!.textContent)).toEqual(["업무", "기준 정보", "설정"]);
     expect(within(groups[0]).getAllByRole("link").map((link) => link.textContent)).toEqual(["주문", "재고", "입고 등록"]);
     expect(within(groups[1]).getAllByRole("link").map((link) => link.textContent)).toEqual(["상품", "거래처"]);
-    expect(nav.queryByText("설정")).toBeNull();
+    expect(within(groups[2]).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual([["구성원", "/o/org-1/members"]]);
     // 제목은 링크가 아니다.
     expect(nav.getByText("기준 정보").closest("a")).toBeNull();
     unmount();
 
     render(shell({ role: "WAREHOUSE" }));
     expect(within(sideNav()).queryByText("기준 정보")).toBeNull();
+    expect(within(sideNav()).queryByText("설정")).toBeNull();
     expect(within(sideNav()).getAllByRole("group")).toHaveLength(1);
   });
 
   test("64px 레일은 묶음 사이에 구분선만 두고 제목은 없다", () => {
     render(shell({ role: "ADMIN" }));
-    expect(within(rail()).getAllByRole("separator")).toHaveLength(1);
+    expect(within(rail()).getAllByRole("separator")).toHaveLength(2);
     expect(within(rail()).queryByText("업무")).toBeNull();
     expect(within(rail()).queryByText("기준 정보")).toBeNull();
     expect(within(rail()).getByRole("link", { name: "상품" }).getAttribute("href")).toBe("/o/org-1/products");
@@ -182,7 +183,7 @@ describe("세 형태", () => {
   test("레일 항목은 44px 아이콘 버튼이고 이름은 aria-label이다", () => {
     render(shell());
     const links = within(rail()).getAllByRole("link");
-    expect(links.map((link) => link.getAttribute("aria-label"))).toEqual(["조직 전환, 현재 한빛리빙(가상)", "주문", "재고", "입고 등록", "상품", "거래처"]);
+    expect(links.map((link) => link.getAttribute("aria-label"))).toEqual(["조직 전환, 현재 한빛리빙(가상)", "주문", "재고", "입고 등록", "상품", "거래처", "구성원"]);
     for (const link of links) {
       expect(classes(link)).toContain("size-11");
       expect(link.querySelector("svg[aria-hidden='true']")).not.toBeNull();

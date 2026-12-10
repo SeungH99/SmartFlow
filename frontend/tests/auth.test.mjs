@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
-import { entryPath, login, logout, readSession } from "../lib/auth.ts";
+import { canManageMembers, changePassword, entryPath, login, logout, membersPath, passwordPath, readSession } from "../lib/auth.ts";
 
 const oneOrganization = [{ id: "acme", name: "가상 조직", role: "WAREHOUSE" }];
 const userId = "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11";
@@ -84,7 +84,7 @@ test("a single membership opens the role's order route, while zero or many go to
 
 test("server-side session lookup derives membership from the supplied session cookie", async () => {
   assert.deepEqual(await readSession({ origin: backendUrl, cookie: "sessionid=existing" }), {
-    status: "active", userId, displayName: "박도윤", organizations: oneOrganization,
+    status: "active", userId, displayName: "박도윤", mustChangePassword: false, organizations: oneOrganization, inactiveOrganizationIds: [],
   });
   assert.deepEqual(await readSession({ origin: backendUrl, cookie: "sessionid=expired" }), { status: "signed-out" });
   for (const cookie of ["no-user-id", "numeric-user-id", "empty-user-id", "no-display-name", "no-user", "empty-display-name", "numeric-display-name"]) {
@@ -159,10 +159,90 @@ test("login and logout report CSRF rejection, invalid input and an unusable back
   assert.deepEqual(await readSession({ origin: failingUrl }), { status: "unavailable" });
 });
 
+test("the session carries the temporary-password flag and the organizations the user was switched off in (1.0 기능 5)", async () => {
+  const stub = createServer((request, response) => {
+    request.resume();
+    const base = { user_id: userId, user, organizations: oneOrganization };
+    const bodies = {
+      flagged: { ...base, must_change_password: true, inactive_organization_ids: ["gone"] },
+      "bad-flag": { ...base, must_change_password: "yes" },
+      "bad-ids": { ...base, inactive_organization_ids: [7] },
+    };
+    response.writeHead(200).end(JSON.stringify(bodies[request.headers.cookie?.replace("sessionid=", "")] ?? base));
+  });
+  await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${stub.address().port}`;
+  try {
+    const session = await readSession({ origin, cookie: "sessionid=flagged" });
+    assert.equal(session.status, "active");
+    assert.equal(session.mustChangePassword, true);
+    assert.deepEqual(session.inactiveOrganizationIds, ["gone"]);
+    // A body from before the two fields existed is an ordinary user. A field of the wrong shape makes the session unavailable.
+    const plain = await readSession({ origin, cookie: "sessionid=plain" });
+    assert.deepEqual([plain.mustChangePassword, plain.inactiveOrganizationIds], [false, []]);
+    assert.deepEqual(await readSession({ origin, cookie: "sessionid=bad-flag" }), { status: "unavailable" });
+    assert.deepEqual(await readSession({ origin, cookie: "sessionid=bad-ids" }), { status: "unavailable" });
+  } finally {
+    await new Promise((resolve) => stub.close(resolve));
+  }
+});
+
+test("only ADMIN manages members; the page is the organization's members page and the password page has no organization", () => {
+  assert.equal(canManageMembers("ADMIN"), true);
+  assert.equal(canManageMembers("SALES"), false);
+  assert.equal(canManageMembers("WAREHOUSE"), false);
+  assert.equal(membersPath({ id: "acme" }), "/o/acme/members");
+  assert.equal(passwordPath, "/password");
+});
+
+test("changePassword sends both passwords once, and maps each answer to a fixed result", async () => {
+  const seen = [];
+  let answer;
+  const stub = createServer(async (request, response) => {
+    if (request.url === "/api/v1/auth/csrf/") return response.writeHead(200).end(JSON.stringify({ csrf_token: "t" }));
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    seen.push({ url: request.url, method: request.method, body: JSON.parse(Buffer.concat(chunks).toString()) });
+    answer(response);
+  });
+  await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${stub.address().port}`;
+  const send = async (respond) => {
+    answer = respond;
+    // changePassword has no origin option (browser only), so point the shared request code at the stub with a global base.
+    const original = globalThis.fetch;
+    globalThis.fetch = (input, init) => original(new URL(String(input), origin), init);
+    try {
+      return await changePassword("temp-pass", "brand-new-pass");
+    } finally {
+      globalThis.fetch = original;
+    }
+  };
+  const reply = (status, body) => (response) => response.writeHead(status).end(body === undefined ? undefined : JSON.stringify(body));
+  try {
+    assert.deepEqual(await send(reply(204)), { kind: "ok" });
+    assert.deepEqual(seen.at(-1), { url: "/api/v1/auth/password/", method: "POST", body: { current_password: "temp-pass", new_password: "brand-new-pass" } });
+    assert.deepEqual(await send(reply(400, { code: "INVALID_CURRENT_PASSWORD", request_id: "req_1" })), { kind: "wrong-current", requestId: "req_1" });
+    assert.deepEqual(
+      await send(reply(400, { code: "INVALID_INPUT", errors: [{ field: "/new_password", message: "비밀번호는 10자 이상이어야 합니다." }] })),
+      { kind: "invalid", message: "비밀번호는 10자 이상이어야 합니다." },
+    );
+    assert.deepEqual(await send(reply(400, { code: "INVALID_INPUT", errors: [] })), { kind: "unavailable" });
+    assert.deepEqual(await send(reply(403, { code: "AUTH_REQUIRED" })), { kind: "signed-out" });
+    assert.deepEqual(await send(reply(403, { code: "CSRF_FAILED" })), { kind: "csrf" });
+    assert.deepEqual(await send(reply(500, { code: "INTERNAL_ERROR" })), { kind: "unavailable" });
+    assert.deepEqual(await send((response) => response.destroy()), { kind: "unavailable" });
+  } finally {
+    await new Promise((resolve) => stub.close(resolve));
+  }
+});
+
 // D17 regression contract, committed before lib/auth.ts is rebuilt on lib/api.ts.
 // Each row is the response to the final request: the POST for login and logout, the GET for
 // readSession. The CSRF request always succeeds. A rewrite must keep every cell.
-const active = { status: "active", userId, displayName: "박도윤", organizations: oneOrganization };
+const active = {
+  status: "active", userId, displayName: "박도윤", mustChangePassword: false, organizations: oneOrganization, inactiveOrganizationIds: [],
+};
 const signedOut = { status: "signed-out" };
 const unavailable = { status: "unavailable" };
 const organizationsBody = JSON.stringify({ user_id: userId, user, organizations: oneOrganization });

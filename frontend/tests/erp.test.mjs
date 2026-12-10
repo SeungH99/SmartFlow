@@ -467,6 +467,9 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "stock-adjust": ["재고 조정", "POST", "stock-balances/o-1/adjust/", "resend", false, "stock"],
     "customer-create": ["거래처 등록", "POST", "customers/", "resend", false, "customers"],
     "customer-update": ["거래처 수정", "PATCH", "customers/o-1/", "resend", false, "customers"],
+    "member-create": ["구성원 추가", "POST", "members/", "resend", false, "members"],
+    "member-update": ["구성원 변경", "PATCH", "members/o-1/", "resend", false, "members"],
+    "member-reset-password": ["비밀번호 재설정", "POST", "members/o-1/reset-password/", "resend", false, "members"],
   });
   // D18: confirm is done at CONFIRMED or beyond, ship only at SHIPPED. An edit is never read.
   // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect.

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
-import { entryPath, login, readSession } from "@/lib/auth";
+import { entryPath, login, passwordPath, readSession } from "@/lib/auth";
 
 type LoginError = "username" | "password" | "credentials" | "csrf" | "network" | "session" | null;
 
@@ -61,7 +61,8 @@ export function LoginForm() {
     setError(null);
     const session = await readSession();
     if (session.status === "active") {
-      window.location.replace(entryPath(session.organizations));
+      // 임시 비밀번호로 들어왔으면 비밀번호를 바꾸기 전에는 다른 화면이 없다(서버가 다른 API를 막는다).
+      window.location.replace(session.mustChangePassword ? passwordPath : entryPath(session.organizations));
     } else if (session.status === "signed-out") {
       setPhase("form");
       setError("credentials");

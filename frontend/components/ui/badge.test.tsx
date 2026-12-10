@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { StatusBadge, isStatus, type Status } from "./badge";
 
-const expected: Record<Exclude<Status, "ACTIVE" | "INACTIVE">, string> = {
+const expected: Record<Exclude<Status, "ACTIVE" | "INACTIVE" | "DEACTIVATED">, string> = {
   DRAFT: "초안",
   CONFIRMED: "확정",
   SHIPPED: "출고 완료",
@@ -23,6 +23,14 @@ test("상품의 사용과 사용 안 함은 한국어 라벨과 글리프를 가
   expect(active.querySelector("svg")!.getAttribute("data-glyph")).toBe("filled-circle-check");
   expect(inactive.querySelector("svg")!.getAttribute("data-glyph")).toBe("circle-minus");
   expect(isStatus("INACTIVE")).toBe(true);
+});
+
+test("구성원의 비활성은 사용 안 함과 같은 글리프의 중립 배지다", () => {
+  render(<StatusBadge status="DEACTIVATED" />);
+  const badge = document.querySelector<HTMLElement>('[data-status="DEACTIVATED"]')!;
+  expect(badge.textContent).toBe("비활성");
+  for (const name of ["border-panel", "bg-surface-2", "text-muted"]) expect(badge.className).toContain(name);
+  expect(badge.querySelector("svg")!.getAttribute("data-glyph")).toBe("circle-minus");
 });
 
 function renderAll() {

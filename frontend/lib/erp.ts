@@ -55,6 +55,23 @@ export type CustomerRow = {
   createdAt: string;
 };
 
+// One row of the member screen's list (ERP-S12, 1.0 기능 5). userId is the server's user id as a string. `name` is the person's
+// name (the username when the server has no name). `role` is the person's role in THIS organization. `isSelf`: the signed-in user.
+export type MemberRole = "ADMIN" | "SALES" | "WAREHOUSE";
+export type MemberRow = {
+  userId: string;
+  username: string;
+  name: string;
+  role: MemberRole;
+  department: string;
+  isActive: boolean;
+  isSelf: boolean;
+};
+
+// The body of a member add and of a password reset: the row and the temporary password, which the server sends exactly once.
+// `temporaryPassword` is null on a replay (a retry after a lost answer): the server does not keep the password and cannot give it again.
+export type MemberSecret = { member: MemberRow; temporaryPassword: string | null };
+
 export type StockBalance = {
   product: Product;
   onHand: number;
@@ -193,6 +210,33 @@ export function parseCustomerRow(data: unknown): CustomerRow | null {
     isActive: data.is_active,
     createdAt: data.created_at,
   };
+}
+
+const memberRoles: readonly string[] = ["ADMIN", "SALES", "WAREHOUSE"];
+
+export function parseMemberRow(data: unknown): MemberRow | null {
+  if (!isRecord(data) || !isText(data.user_id) || !/^[0-9]+$/.test(data.user_id) || !isText(data.username) || !isText(data.name) ||
+      typeof data.role !== "string" || !memberRoles.includes(data.role) || typeof data.department !== "string" ||
+      typeof data.is_active !== "boolean" || typeof data.is_self !== "boolean") {
+    return null;
+  }
+  return {
+    userId: data.user_id,
+    username: data.username,
+    name: data.name,
+    role: data.role as MemberRole,
+    department: data.department,
+    isActive: data.is_active,
+    isSelf: data.is_self,
+  };
+}
+
+export function parseMemberSecret(data: unknown): MemberSecret | null {
+  const member = parseMemberRow(data);
+  if (!member || !isRecord(data)) return null;
+  const password = data.temporary_password;
+  if (password !== null && !isText(password)) return null;
+  return { member, temporaryPassword: password };
 }
 
 // The list envelope shared by every list endpoint. parseRow decides what a row is.
@@ -417,6 +461,7 @@ export function parseSkuPickerPage(data: unknown): SkuPickerPage | null {
 
 export const parseProductPage = (data: unknown) => parsePage(data, parseProductRow);
 export const parseCustomerPage = (data: unknown) => parsePage(data, parseCustomerRow);
+export const parseMemberPage = (data: unknown) => parsePage(data, parseMemberRow);
 export const parseStockBalancePage = (data: unknown) => parsePage(data, parseStockBalance);
 export const parseStockMovementPage = (data: unknown) => parsePage(data, parseStockMovement);
 export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSummary);
@@ -426,11 +471,12 @@ export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSumma
 
 export type WriteActionName =
   | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "rewrite"
-  | "product-create" | "product-update" | "product-delete" | "stock-adjust" | "customer-create" | "customer-update";
+  | "product-create" | "product-update" | "product-delete" | "stock-adjust" | "customer-create" | "customer-update"
+  | "member-create" | "member-update" | "member-reset-password";
 
 // Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
 // (D16): the stock screen, the order list, or the order's own detail.
-export type ConflictDestination = "stock" | "orders" | "order-detail" | "products" | "customers";
+export type ConflictDestination = "stock" | "orders" | "order-detail" | "products" | "customers" | "members";
 
 export type WriteAction = {
   // The word in the alert titles: "{label} 요청을 보내지 못했습니다" and so on (DESIGN write table).
@@ -506,6 +552,20 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
   "customer-update": {
     label: "거래처 수정", method: "PATCH", path: (target) => `customers/${encodeURIComponent(target)}/`, recheck: "resend",
     leaveMarker: false, conflictDestination: "customers",
+  },
+  // 1.0 기능 5: 구성원 추가, 역할 변경과 비활성(수정), 비밀번호 재설정. 대상은 사용자 id다. 결과 확인은 같은 키로 다시 보낸다. 추가와
+  // 재설정의 재생은 임시 비밀번호가 null이다(서버가 비밀번호를 저장하지 않는다). 화면이 그 경우를 따로 알린다.
+  "member-create": {
+    label: "구성원 추가", method: "POST", path: () => "members/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "members",
+  },
+  "member-update": {
+    label: "구성원 변경", method: "PATCH", path: (target) => `members/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "members",
+  },
+  "member-reset-password": {
+    label: "비밀번호 재설정", method: "POST", path: (target) => `members/${encodeURIComponent(target)}/reset-password/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "members",
   },
   // 1.0 기능 3: 재고 조정. 대상은 상품 id다(상품마다 보류 요청이 따로다). 결과 확인은 같은 키로 다시 보낸다(서버가 키로 먼저 찾아 같은 응답을
   // 준다. 그사이 입고가 있었다면 다시 보낸 요청은 STOCK_CHANGED가 아니라 저장된 첫 응답을 받는다).

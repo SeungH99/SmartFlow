@@ -8,6 +8,10 @@ export const problemCodes = [
   "AUTH_REQUIRED",
   "CSRF_FAILED",
   "ROLE_REQUIRED",
+  "PASSWORD_CHANGE_REQUIRED",
+  "MEMBERSHIP_INACTIVE",
+  "CANNOT_CHANGE_SELF",
+  "INVALID_CURRENT_PASSWORD",
   "NOT_FOUND",
   "METHOD_NOT_ALLOWED",
   "NOT_ACCEPTABLE",
@@ -15,6 +19,7 @@ export const problemCodes = [
   "IDEMPOTENCY_KEY_CONFLICT",
   "INSUFFICIENT_STOCK",
   "ORDER_STATE_CONFLICT",
+  "USERNAME_ALREADY_EXISTS",
   "SKU_ALREADY_EXISTS",
   "CUSTOMER_NAME_ALREADY_EXISTS",
   "PRODUCT_HAS_RESERVATION",
@@ -255,7 +260,34 @@ function eitherSignal(first: AbortSignal, second: AbortSignal): AbortSignal {
   return either.signal;
 }
 
+// 어느 화면에서든 서버가 이 두 가지로 답하면 화면이 따로 다루지 않고 같은 곳으로 보낸다(1.0 기능 5).
+//   403 PASSWORD_CHANGE_REQUIRED: 임시 비밀번호 사용자는 비밀번호 변경 화면(/password)으로.
+//   403 MEMBERSHIP_INACTIVE: 이 조직의 소속이 꺼졌다. 같은 주소를 다시 열면 서버가 「이 조직에 접근할 수 없습니다」를 그린다.
+// 앱 셸(SessionBoundary)이 브라우저에서만 처리기를 등록하므로 서버 읽기와 node --test는 영향이 없다.
+export type ProblemListener = (problem: Problem) => void;
+let problemListener: ProblemListener | null = null;
+
+export function setProblemListener(listener: ProblemListener | null): void {
+  problemListener = listener;
+}
+
+function notify(result: ApiResult): ApiResult {
+  if (result.kind === "problem" && problemListener && result.problem.status === 403 &&
+      (result.problem.code === "PASSWORD_CHANGE_REQUIRED" || result.problem.code === "MEMBERSHIP_INACTIVE")) {
+    try {
+      problemListener(result.problem);
+    } catch {
+      // 처리기의 실패가 요청 결과를 바꾸지 않는다.
+    }
+  }
+  return result;
+}
+
 export async function apiFetch(path: string, options: FetchOptions = {}): Promise<ApiResult> {
+  return notify(await fetchOnce(path, options));
+}
+
+async function fetchOnce(path: string, options: FetchOptions): Promise<ApiResult> {
   const { origin, headers, signal, method, body } = options;
   // Every request gets its own eight-second limit. A caller's signal cancels in addition to it.
   const limit = AbortSignal.timeout(timeLimitMs);
