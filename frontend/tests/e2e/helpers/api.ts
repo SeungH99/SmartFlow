@@ -9,6 +9,8 @@ import { accounts, baseURL, demoPassword, orgAId, type Role } from "./env";
 export type Product = { id: string; sku: string; name: string };
 // 상품 화면(1.0 기능 2)의 행.
 export type ProductRow = Product & { is_active: boolean; has_history: boolean; created_at: string };
+// 거래처 화면(1.0 기능 4)의 행과 주문이 담는 거래처 요약.
+export type CustomerRow = { id: string; name: string; contact_name: string; contact_memo: string; is_active: boolean; created_at: string };
 export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number };
 export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED" | "CANCELLED";
 export type Order = {
@@ -18,6 +20,7 @@ export type Order = {
   version: number;
   lines: { id: string; product: Product; quantity: number }[];
   cancel_note?: string | null;
+  customer?: { id: string; name: string; is_active: boolean } | null;
 };
 export type StockMovement = {
   id: string;
@@ -151,8 +154,9 @@ export class ApiClient {
     return this.write(`stock-balances/${productId}/adjust/`, body);
   }
 
-  async createDraft(lines: { productId: string; quantity: number }[]): Promise<Order> {
-    return this.write("orders/", { lines: lines.map(({ productId, quantity }) => ({ product_id: productId, quantity })) });
+  async createDraft(lines: { productId: string; quantity: number }[], customerId?: string): Promise<Order> {
+    const body = { lines: lines.map(({ productId, quantity }) => ({ product_id: productId, quantity })) };
+    return this.write("orders/", customerId ? { ...body, customer_id: customerId } : body);
   }
 
   // 초안 주문이 min건 이상이 되도록 모자란 만큼만 만든다(초안은 재고를 예약하지 않는다). 이미 충분하면 아무것도 만들지 않으므로
@@ -190,6 +194,20 @@ export class ApiClient {
 
   async deleteProduct(productId: string): Promise<{ id: string; sku: string }> {
     return this.write(`products/${productId}/`, {}, "delete");
+  }
+
+  // 1.0 기능 4: 거래처 등록, 수정(삭제는 없다. 사용 안 함으로 바꾼다), 이름으로 찾기.
+  async registerCustomer(name: string, contactName = ""): Promise<CustomerRow> {
+    return this.write("customers/", { name, contact_name: contactName });
+  }
+
+  async updateCustomer(customerId: string, body: { name?: string; contact_name?: string; contact_memo?: string; is_active?: boolean }): Promise<CustomerRow> {
+    return this.write(`customers/${customerId}/`, body, "patch");
+  }
+
+  async customerByName(name: string): Promise<CustomerRow | null> {
+    const rows = (await this.read<Page<CustomerRow>>(`customers/?q=${encodeURIComponent(name)}&page_size=100`)).results;
+    return rows.find((row) => row.name === name) ?? null;
   }
 
   async deleteDraft(order: Pick<Order, "id" | "version">): Promise<{ id: string; order_no: string }> {
