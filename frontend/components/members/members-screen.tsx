@@ -19,7 +19,7 @@ import { formatCount } from "@/lib/format";
 import { readFailureCause, type ReadFailureKind } from "@/lib/inventory";
 import { initialListState, isCursorRejected, isInitialList, replaceListUrl, toApiQuery, type ListState } from "@/lib/list-query";
 import { memberLabel, memberListSchema, membersListHref, membersListPath } from "@/lib/members";
-import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { queryKey, ReadError, refreshAfterWrite, unwrapRead, useQueryScope } from "@/lib/query";
 import { AddDialog, ConfirmDialog, ManageSheet, RoleDialog, SecretDialog, type ConfirmAction, type MemberResult } from "./member-dialogs";
 import { MembersTable, type MemberAction } from "./members-table";
 
@@ -191,7 +191,8 @@ export function MembersScreen({ initialState, initial }: Props) {
     touched.current = true;
     setHeld(false);
     if (resetToFirst && list.cursor !== null) commit({ ...initialListState(schema) });
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "members") });
+    // 날아가는 읽기는 쓰기보다 먼저 보낸 것이라 답에 낡은 행이 남아 있을 수 있다: 취소하고 쓰기 뒤의 새 읽기로 바꾼다(refreshAfterWrite).
+    void refreshAfterWrite(queryClient, [queryKey(scope, "members")]);
   }
 
   function closeSecret() {

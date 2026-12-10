@@ -20,7 +20,7 @@ import { parseCustomerPage, type CustomerRow, type Page } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import { readFailureCause, type ReadFailureKind } from "@/lib/inventory";
 import { initialListState, isCursorRejected, isInitialList, replaceListUrl, toApiQuery, withFilterChange, type ListState } from "@/lib/list-query";
-import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { queryKey, ReadError, refreshAfterWrite, unwrapRead, useQueryScope } from "@/lib/query";
 import { CustomerDialog, type CustomerResult } from "./customer-dialog";
 import { CustomersTable } from "./customers-table";
 
@@ -199,10 +199,13 @@ export function CustomersScreen({ initialState, initial }: Props) {
     } else if (resetToFirst && list.cursor !== null) {
       commit({ ...list, cursor: null });
     }
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "customers") });
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "customers-total") });
-    // 주문의 거래처 선택 모달이 낡은 쪽을 보이지 않게 한다.
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "customer-picker") });
+    // 날아가는 읽기는 쓰기보다 먼저 보낸 것이라 답에 낡은 행이 남아 있을 수 있다: 취소하고 쓰기 뒤의 새 읽기로 바꾼다(refreshAfterWrite).
+    // 주문의 거래처 선택 모달이 낡은 쪽을 보이지 않게 하는 customer-picker도 같다.
+    void refreshAfterWrite(queryClient, [
+      queryKey(scope, "customers"),
+      queryKey(scope, "customers-total"),
+      queryKey(scope, "customer-picker"),
+    ]);
   }
 
   function handleResult(result: CustomerResult) {

@@ -482,6 +482,39 @@ describe("edit", () => {
     await waitFor(() => expect(document.activeElement).not.toBe(document.body));
   });
 
+  // 이슈: a12-products e2e가 CI에서 한 번 실패했다. 상품을 지운 뒤 토스트는 보이는데 목록 행이 10초 동안 남았다. 원인: 검색어를 막 쳐서
+  // 새 키의 읽기가 날아가는 중(그 키에는 데이터가 아직 없다)에 상품을 지우면, 쓰기 뒤의 invalidateQueries가 새 읽기를 보내지 않고 이미 날아가는
+  // 읽기(쓰기보다 먼저 보낸 것)를 그대로 돌려받는다. 그 늦은 답에는 지운 상품이 아직 있고, 그것이 마지막 답이라 행이 남는다.
+  test("a read that was already in the air when a product was deleted cannot bring its row back", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok({ id: "p-2", sku: "MUG-350-CR" }));
+    // The first read after the page opened is the search the person typed. It answers late, with the list as it was before the delete.
+    let answerLate!: (result: ApiResult) => void;
+    const lateRead = new Promise<ApiResult>((resolve) => {
+      answerLate = resolve;
+    });
+    let reads = 0;
+    listRoute = () => {
+      reads += 1;
+      return reads === 1 ? lateRead : ok(rawPage(pageOf([towel, blanket])));
+    };
+    await user.type(screen.getByRole("textbox", { name: "상품 검색" }), "MUG");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    // The rows of the list before the search stay on screen (keepPreviousData), so the person can still open and delete one.
+    await openEdit(user, mug);
+    await user.click(within(dialog()).getByRole("button", { name: "삭제" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "삭제" }));
+    expect(await screen.findByText("상품을 삭제했습니다")).toBeTruthy();
+
+    // The late answer still holds the deleted product. The refresh after the delete is a new read, sent after the write, so it wins.
+    answerLate(ok(rawPage(pageOf(rows))));
+
+    await waitFor(() => expect(listPaths().length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(document.querySelector('tr[data-product-sku="MUG-350-CR"]')).toBeNull());
+    expect(rowOf("TWL-4080-GY")).toBeTruthy();
+  });
+
   test("409 PRODUCT_HAS_HISTORY on delete: a warning, the SKU becomes read-only and [삭제] goes away", async () => {
     const user = userEvent.setup();
     screenFor();

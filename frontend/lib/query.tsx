@@ -52,6 +52,16 @@ export function queryKey(scope: QueryScope, ...parts: readonly unknown[]) {
   return [scope.userId, scope.orgId, ...parts] as const;
 }
 
+// Reads the queries of `keys` again after a write, as new reads sent after it. A plain invalidateQueries is not enough: a query that has no
+// data yet (a search just typed, a page just opened) and is already fetching hands its own read back to the invalidation instead of starting
+// another, and that read was sent BEFORE the write, so its answer can still hold what the write removed (a deleted row comes back and stays).
+// Cancelling the reads in the air first makes the refresh a new read. The cancelled answer is dropped.
+export function refreshAfterWrite(client: QueryClient, keys: readonly (readonly unknown[])[]): Promise<void> {
+  return Promise.all(keys.map((queryKey) => client.cancelQueries({ queryKey })))
+    .then(() => Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey }))))
+    .then(() => undefined);
+}
+
 // Why a read has no data. kind "shape" is a 2xx whose body is not the documented shape.
 export class ReadError extends Error {
   readonly kind: "problem" | "unavailable" | "aborted" | "shape";

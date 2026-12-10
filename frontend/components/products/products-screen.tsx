@@ -27,7 +27,7 @@ import {
   productsListPath,
   productsTotalPath,
 } from "@/lib/products";
-import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { queryKey, ReadError, refreshAfterWrite, unwrapRead, useQueryScope } from "@/lib/query";
 import { ProductDialog, type ProductResult } from "./product-dialog";
 import { ProductsTable } from "./products-table";
 
@@ -220,8 +220,8 @@ export function ProductsScreen({ initialState, initial }: Props) {
     } else if (resetToFirst && list.cursor !== null) {
       commit({ ...list, cursor: null });
     }
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "products") });
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "products-total") });
+    // 날아가는 읽기는 쓰기보다 먼저 보낸 것이라 답에 지운 행이 남아 있을 수 있다: 취소하고 쓰기 뒤의 새 읽기로 바꾼다(refreshAfterWrite).
+    void refreshAfterWrite(queryClient, [queryKey(scope, "products"), queryKey(scope, "products-total")]);
   }
 
   function handleResult(result: ProductResult) {
