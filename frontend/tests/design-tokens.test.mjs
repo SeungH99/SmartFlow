@@ -97,7 +97,7 @@ const textStyles = scale("fs");
 
 test("tokens.css에서 semantic 변수를 읽는다", () => {
   assert.equal(semantic["--text-strong"], "var(--fog-100)");
-  assert.equal(colors.length, 38);
+  assert.equal(colors.length, 40);
   assert.equal(new Set(colors.map(({ name }) => name)).size, colors.length, "역할 접두를 뗀 이름이 겹친다");
   assert.equal(textStyles.length, 14);
 });
@@ -133,13 +133,14 @@ const lightSemantic = {
   "--warning-border": "var(--amber-700)", "--danger-text": "var(--red-700)", "--danger-bg": "var(--red-50)",
   "--danger-border": "var(--red-550)", "--danger-solid": "var(--red-650)", "--danger-solid-hover": "var(--red-720)",
   "--danger-solid-active": "var(--red-850)",
+  "--chart-1": "var(--sky-820)", "--chart-2": "var(--orange-750)",
   "--shadow-popover": "0 8px 24px rgba(16, 24, 40, 0.12)", "--shadow-overlay": "0 16px 48px rgba(16, 24, 40, 0.18)",
 };
 const lightPrimitives = {
   "--fog-25": "#f2f4f7", "--fog-50": "#eef1f5", "--fog-110": "#e3e7ed", "--fog-130": "#e1e6ee", "--fog-150": "#d4dbe5",
   "--fog-160": "#d0d6df", "--fog-300": "#a3a9b4", "--night-430": "#7a8190", "--night-530": "#5f6676", "--night-540": "#5c6371",
   "--night-560": "#555c6a", "--black-a40": "rgba(10, 13, 20, 0.4)", "--sky-50": "#e7f1fb", "--sky-700": "#5286b8",
-  "--sky-820": "#0b6cc0", "--sky-840": "#0a62ad", "--sky-850": "#095ea8", "--sky-880": "#084e8c", "--green-50": "#e8f5ed",
+  "--orange-750": "#c2570c", "--sky-820": "#0b6cc0", "--sky-840": "#0a62ad", "--sky-850": "#095ea8", "--sky-880": "#084e8c", "--green-50": "#e8f5ed",
   "--green-700": "#4f9469", "--green-850": "#18703c", "--amber-50": "#fbf2df", "--amber-700": "#9c7832", "--amber-850": "#7f5300",
   "--red-50": "#fcebe9", "--red-550": "#cf6b62", "--red-650": "#c0392b", "--red-700": "#b3261e", "--red-720": "#a83226",
   "--red-850": "#8f2a20",
@@ -161,9 +162,9 @@ test("라이트 값은 [data-theme=\"light\"]와 기기 설정(prefers-color-sch
   assert.ok(tokens.indexOf("@media (prefers-color-scheme: light)") > tokens.indexOf('[data-theme="dark"] {'));
 });
 
-test("라이트 값은 디자인 시스템의 [data-theme=\"light\"] 블록과 같다(semantic 색 39개와 그림자 2개, primitive 30개)", () => {
-  assert.equal(Object.keys(lightSemantic).length, 39 + 2);
-  assert.equal(Object.keys(lightPrimitives).length, 30);
+test("라이트 값은 디자인 시스템의 [data-theme=\"light\"] 블록과 같다(semantic 색 41개와 그림자 2개, primitive 31개)", () => {
+  assert.equal(Object.keys(lightSemantic).length, 41 + 2);
+  assert.equal(Object.keys(lightPrimitives).length, 31);
   assert.deepEqual(lightByAttribute, { ...lightPrimitives, ...lightSemantic });
   // color-scheme은 원본에 없다. 브라우저 기본 컨트롤(스크롤바, 입력)을 테마에 맞춰 밝게 그리려고 더했다. 두 블록 모두에 있다.
   assert.match(squash(tokens), /\[data-theme="light"\] \{ color-scheme: light;/);
@@ -187,7 +188,10 @@ test("라이트는 다크와 같은 semantic 이름을 모두 다시 매핑하�
 test("디자인 시스템 원본이 이 저장소에 있으면 라이트 블록이 원본과 같다", { skip: !existsSync(new URL("../../Design/ds/project/tokens.css", import.meta.url)) }, () => {
   const source = read("../../Design/ds/project/tokens.css");
   const original = declarations(source, /\[data-theme="light"\]\s*\{/);
-  assert.deepEqual(lightByAttribute, original);
+  // 그래프 색(chart-1, chart-2)과 그 primitive(orange-750)는 1.0 대시보드에서 이 저장소가 먼저 더했다(Decisions 164, 원본에는 아직 없다).
+  const { "--chart-1": chart1, "--chart-2": chart2, "--orange-750": orange, ...rest } = lightByAttribute;
+  assert.deepEqual(rest, original);
+  assert.deepEqual([chart1, chart2, orange], ["var(--sky-820)", "var(--orange-750)", "#c2570c"]);
 });
 
 // WCAG 상대 휘도 대비. 라이트 값을 옮기다 틀린 글자를 잡는 표본 검사다(전체 96쌍은 Design/contrast-check.md 9절).
@@ -641,7 +645,7 @@ const allowedPrefixes = { text: ["text", "caret", "decoration"], bg: ["bg"], bor
 const shadcnNames = [
   "background", "foreground", "card", "card-foreground", "popover", "popover-foreground", "primary",
   "primary-foreground", "secondary", "secondary-foreground", "muted-foreground", "accent-foreground",
-  "destructive", "destructive-foreground", "input", "ring", "border", "sidebar[\\w-]*", "chart-\\d",
+  "destructive", "destructive-foreground", "input", "ring", "border", "sidebar[\\w-]*",
 ].join("|");
 const palette = "slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
 const start = "(?<![\\w-])";

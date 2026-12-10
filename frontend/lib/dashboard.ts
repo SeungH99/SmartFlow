@@ -1,0 +1,293 @@
+// ERP-S09 대시보드(1.0 기능 6): the request path, the checked shape of `GET dashboard/` and the sentences built from its numbers.
+// Pure and erasable TypeScript: node --test imports it directly (relative imports with the .ts extension, no enum).
+//
+// Every number on the screen is a number the server sent (DESIGN Decisions 165, 167): nothing here adds, rounds or corrects a
+// value. The one thing computed in the browser is how a server number is written (1,234,000원, 120만 on an axis tick).
+
+import { formatCount } from "./format.ts";
+import { formatWon } from "./money.ts";
+
+export type Period = 30 | 90;
+
+export const periods: readonly Period[] = [30, 90];
+
+// The address's ?period=. A missing or unknown value reads as 30 (SB-ERP-S09 4번: the screen corrects it, the 400 is never shown).
+export function parsePeriod(raw: string | null | undefined): Period {
+  return raw === "90" ? 90 : 30;
+}
+
+export function isPeriodValue(raw: string | null | undefined): boolean {
+  return raw === "30" || raw === "90";
+}
+
+export function dashboardApiPath(orgId: string, period: Period): string {
+  return `/api/v1/organizations/${encodeURIComponent(orgId)}/dashboard/?period=${period}`;
+}
+
+// A section the server could not work out: it names it in `unavailable` and leaves the section's own key null.
+export type Unavailable = { code: string; status: number; requestId: string };
+export type Block<T> = { ok: true; value: T } | { ok: false; problem: Unavailable };
+
+export type Metric = { value: number; previous: number; changePercent: number | null };
+// money: 매출 · 매입 (ADMIN, SALES). quantity: 출고 수량 · 입고 수량 (WAREHOUSE). The server leaves every money key out for WAREHOUSE.
+export type Metrics =
+  | { kind: "money"; first: Metric; second: Metric; shippedOrders: Metric }
+  | { kind: "quantity"; first: Metric; second: Metric; shippedOrders: Metric };
+
+// first = 매출 or 출고 수량, second = 매입 or 입고 수량. `start` and `end` are Korea dates (YYYY-MM-DD), end included.
+export type TrendBucket = { start: string; end: string; first: number; second: number };
+export type Trend = { granularity: "day" | "week"; buckets: TrendBucket[] };
+
+export type TopProduct = { productId: string; sku: string; name: string; value: number };
+export type Excluded = { shipped: number; received: number };
+
+export type OrderRow = {
+  id: string;
+  orderNo: string;
+  lineCount: number;
+  firstProductName: string | null;
+  totalQuantity: number;
+  // confirmed_at (출고 대기) or updated_at (초안).
+  at: string;
+};
+export type StockRow = { productId: string; sku: string; name: string; at: string };
+export type Area<T> = { count: number; rows: T[] };
+
+export type Dashboard = {
+  asOf: string;
+  period: Period;
+  hasProducts: boolean;
+  // Korea dates of the period, both included.
+  range: { start: string; end: string } | null;
+  metrics: Block<Metrics> | null;
+  trend: Block<Trend> | null;
+  topProducts: Block<TopProduct[]> | null;
+  // null for WAREHOUSE (the server leaves the key out).
+  excluded: Block<Excluded> | null;
+  awaitingShip: Block<Area<OrderRow>> | null;
+  outOfStock: Block<Area<StockRow>> | null;
+  drafts: Block<Area<OrderRow>> | null;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function readMetric(value: unknown): Metric | null {
+  if (!isRecord(value) || !isInt(value.value) || !isInt(value.previous)) return null;
+  const percent = value.change_percent;
+  if (percent !== null && !isInt(percent)) return null;
+  return { value: value.value, previous: value.previous, changePercent: percent };
+}
+
+function readMetrics(value: unknown, money: boolean): Metrics | null {
+  if (!isRecord(value)) return null;
+  const first = readMetric(money ? value.revenue : value.shipped_quantity);
+  const second = readMetric(money ? value.purchases : value.received_quantity);
+  const shippedOrders = readMetric(value.shipped_orders);
+  if (!first || !second || !shippedOrders) return null;
+  return { kind: money ? "money" : "quantity", first, second, shippedOrders };
+}
+
+function readTrend(value: unknown, money: boolean): Trend | null {
+  if (!isRecord(value) || (value.granularity !== "day" && value.granularity !== "week") || !Array.isArray(value.buckets)) return null;
+  const buckets: TrendBucket[] = [];
+  for (const raw of value.buckets) {
+    if (!isRecord(raw)) return null;
+    const first = money ? raw.revenue : raw.shipped_quantity;
+    const second = money ? raw.purchases : raw.received_quantity;
+    if (!isText(raw.start) || !isText(raw.end) || !isInt(first) || !isInt(second)) return null;
+    buckets.push({ start: raw.start, end: raw.end, first, second });
+  }
+  return { granularity: value.granularity, buckets };
+}
+
+function readTop(value: unknown, money: boolean): TopProduct[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: TopProduct[] = [];
+  for (const raw of value) {
+    const amount = isRecord(raw) ? (money ? raw.revenue : raw.shipped_quantity) : undefined;
+    if (!isRecord(raw) || !isText(raw.product_id) || !isText(raw.sku) || !isText(raw.name) || !isInt(amount)) return null;
+    rows.push({ productId: raw.product_id, sku: raw.sku, name: raw.name, value: amount });
+  }
+  return rows;
+}
+
+function readExcluded(value: unknown): Excluded | null {
+  if (!isRecord(value) || !isInt(value.shipped) || !isInt(value.received)) return null;
+  return { shipped: value.shipped, received: value.received };
+}
+
+function readOrderRows(value: unknown, timeKey: "confirmed_at" | "updated_at"): OrderRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: OrderRow[] = [];
+  for (const raw of value) {
+    if (
+      !isRecord(raw) || !isText(raw.id) || !isText(raw.order_no) || !isInt(raw.line_count) ||
+      !(raw.first_product_name === null || isText(raw.first_product_name)) || !isInt(raw.total_quantity) || !isText(raw[timeKey])
+    ) return null;
+    rows.push({ id: raw.id, orderNo: raw.order_no, lineCount: raw.line_count, firstProductName: raw.first_product_name, totalQuantity: raw.total_quantity, at: raw[timeKey] });
+  }
+  return rows;
+}
+
+function readStockRows(value: unknown): StockRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: StockRow[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw) || !isRecord(raw.product) || !isText(raw.updated_at)) return null;
+    const { id, sku, name } = raw.product;
+    if (!isText(id) || !isText(sku) || !isText(name)) return null;
+    rows.push({ productId: id, sku, name, at: raw.updated_at });
+  }
+  return rows;
+}
+
+function readUnavailable(value: unknown): Unavailable | null {
+  if (!isRecord(value) || !isText(value.code) || !isInt(value.status) || !isText(value.request_id)) return null;
+  return { code: value.code, status: value.status, requestId: value.request_id };
+}
+
+// One section: its own value, or the server's note that it failed. `undefined` (key absent) is `null`: the role has no such section.
+function readBlock<T>(body: Record<string, unknown>, key: string, unavailable: Record<string, unknown>, read: (value: unknown) => T | null): Block<T> | null | "bad" {
+  if (key in unavailable) {
+    const problem = readUnavailable(unavailable[key]);
+    return problem ? { ok: false, problem } : "bad";
+  }
+  const raw = body[key];
+  if (raw === undefined) return null;
+  const value = read(raw);
+  return value === null ? "bad" : { ok: true, value };
+}
+
+function readAreaOf(rows: (value: unknown) => unknown[] | null) {
+  return (value: unknown) => {
+    if (!isRecord(value) || !isInt(value.count)) return null;
+    const read = rows(value.rows);
+    return read === null ? null : { count: value.count, rows: read };
+  };
+}
+
+// `money` is whether the person's role is ADMIN or SALES: the shape of a WAREHOUSE answer has other keys, and a money key in a WAREHOUSE
+// answer is not read at all. null: the body is not the documented shape.
+export function parseDashboard(data: unknown, money: boolean): Dashboard | null {
+  if (!isRecord(data) || !isText(data.as_of) || (data.period !== 30 && data.period !== 90) || typeof data.has_products !== "boolean") return null;
+  const unavailable = data.unavailable === undefined ? {} : data.unavailable;
+  if (!isRecord(unavailable)) return null;
+  const result: Dashboard = {
+    asOf: data.as_of,
+    period: data.period,
+    hasProducts: data.has_products,
+    range: null,
+    metrics: null,
+    trend: null,
+    topProducts: null,
+    excluded: null,
+    awaitingShip: null,
+    outOfStock: null,
+    drafts: null,
+  };
+  if (!data.has_products) return result;
+
+  const range = data.range;
+  if (!isRecord(range) || !isText(range.start) || !isText(range.end)) return null;
+  result.range = { start: range.start, end: range.end };
+
+  const areas = isRecord(data.areas) ? data.areas : null;
+  if (!areas) return null;
+  const blocks = [
+    readBlock(data, "metrics", unavailable, (value) => readMetrics(value, money)),
+    readBlock(data, "trend", unavailable, (value) => readTrend(value, money)),
+    readBlock(data, "top_products", unavailable, (value) => readTop(value, money)),
+    money ? readBlock(data, "excluded", unavailable, readExcluded) : null,
+    readBlock(areas, "awaiting_ship", unavailable, readAreaOf((rows) => readOrderRows(rows, "confirmed_at"))),
+    readBlock(areas, "out_of_stock", unavailable, readAreaOf(readStockRows)),
+    readBlock(areas, "drafts", unavailable, readAreaOf((rows) => readOrderRows(rows, "updated_at"))),
+  ];
+  if (blocks.includes("bad")) return null;
+  [result.metrics, result.trend, result.topProducts, result.excluded, result.awaitingShip, result.outOfStock, result.drafts] =
+    blocks as [Dashboard["metrics"], Dashboard["trend"], Dashboard["topProducts"], Dashboard["excluded"], Dashboard["awaitingShip"], Dashboard["outOfStock"], Dashboard["drafts"]];
+  // A money role's answer must carry the money keys it should have: a missing metrics block is a wrong shape, not an empty one.
+  if (result.metrics === null || result.trend === null || result.topProducts === null) return null;
+  return result;
+}
+
+// ---- how a server number is written ----------------------------------------------------------------------------------------
+
+// 「11-11」 from a Korea date string.
+export function shortDate(date: string): string {
+  return date.slice(5);
+}
+
+export function rangeText(start: string, end: string): string {
+  return `${shortDate(start)} ~ ${shortDate(end)}`;
+}
+
+// 12-03 (목): the weekday of a Korea date. The date is read as a plain calendar date, so the weekday does not depend on the machine's zone.
+const weekdays = ["일", "월", "화", "수", "목", "금", "토"] as const;
+export function bucketLabel(bucket: Pick<TrendBucket, "start" | "end">, granularity: "day" | "week"): string {
+  if (granularity === "week") return rangeText(bucket.start, bucket.end);
+  const [year, month, day] = bucket.start.split("-").map(Number);
+  const weekday = weekdays[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];
+  return `${shortDate(bucket.start)} (${weekday})`;
+}
+
+// An axis tick only: 120만, 3.5억 (the tooltip and the table write the whole amount, DESIGN Decisions 167).
+export function formatWonTick(value: number): string {
+  if (value === 0) return "0";
+  const abs = Math.abs(value);
+  if (abs >= 100_000_000) return `${trim(value / 100_000_000)}억`;
+  if (abs >= 10_000) return `${trim(value / 10_000)}만`;
+  return formatCount(value);
+}
+
+// One decimal at most, none when it is .0 (1.5억, 3억). The thousands comma is for the whole part only.
+function trim(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  const whole = Math.trunc(rounded);
+  return rounded === whole ? formatCount(whole) : `${formatCount(whole)}.${Math.round((rounded - whole) * 10)}`;
+}
+
+// The unit of each KPI: 원 for money, 개 for a quantity, 건 for orders.
+export function formatMetricValue(kind: "money" | "quantity" | "orders", value: number): string {
+  if (kind === "money") return formatWon(value);
+  return kind === "orders" ? `${formatCount(value)}건` : `${formatCount(value)}개`;
+}
+
+// The line under a KPI value (DESIGN KPI 칸): 직전 30일보다 12% 많음 (1,100,000원) / 직전 30일 기록 없음.
+// `direction` is for the arrow icon that goes with the words (never alone, never coloured).
+export function compareText(metric: Metric, period: Period, kind: "money" | "quantity" | "orders"): { text: string; direction: "up" | "down" | null } {
+  if (metric.changePercent === null) return { text: `직전 ${period}일 기록 없음`, direction: null };
+  const previous = formatMetricValue(kind, metric.previous);
+  if (metric.value === metric.previous) return { text: `직전 ${period}일과 같음 (${previous})`, direction: null };
+  const up = metric.value > metric.previous;
+  const size = metric.changePercent === 0 ? "1% 미만" : `${formatCount(Math.abs(metric.changePercent))}%`;
+  return { text: `직전 ${period}일보다 ${size} ${up ? "많음" : "적음"} (${previous})`, direction: up ? "up" : "down" };
+}
+
+// The caption under the KPI row (ADMIN, SALES): the rule of the amounts and what was left out for lack of a price (Decisions 167).
+export function excludedCaption(excluded: Excluded | null): string {
+  const base = "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함.";
+  if (!excluded) return base;
+  const parts: string[] = [];
+  if (excluded.shipped > 0) parts.push(`출고 ${formatCount(excluded.shipped)}건`);
+  if (excluded.received > 0) parts.push(`입고 ${formatCount(excluded.received)}건`);
+  return parts.length === 0 ? base : `${base} 단가가 없는 ${parts.join("·")}은 빠졌습니다.`;
+}
+
+export function trendTitle(period: Period, money: boolean): string {
+  const unit = period === 30 ? "일별" : "주별";
+  return money ? `${unit} 매출과 매입` : `${unit} 출고 수량과 입고 수량`;
+}
+
+export function isQuiet(trend: Trend): boolean {
+  return trend.buckets.every((bucket) => bucket.first === 0 && bucket.second === 0);
+}

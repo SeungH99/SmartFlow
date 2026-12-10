@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { bucketLabel, compareText, dashboardApiPath, excludedCaption, formatMetricValue, formatWonTick, isPeriodValue, parseDashboard, parsePeriod, rangeText, trendTitle } from "../lib/dashboard.ts";
+
+const unavailable = { code: "DASHBOARD_UNAVAILABLE", status: 503, request_id: "req-1" };
+const metric = (value, previous, percent) => ({ value, previous, change_percent: percent });
+const read = (value, previous, changePercent) => ({ value, previous, changePercent });
+
+function moneyBody(extra = {}) {
+  return {
+    as_of: "2026-12-10T03:00:00Z",
+    period: 30,
+    has_products: true,
+    range: { start: "2026-11-11", end: "2026-12-10" },
+    metrics: { revenue: metric(1000, 800, 25), purchases: metric(500, 0, null), shipped_orders: metric(2, 2, 0) },
+    trend: { granularity: "day", buckets: [{ start: "2026-11-11", end: "2026-11-11", revenue: 1000, purchases: 0 }] },
+    top_products: [{ product_id: "p1", sku: "A-1", name: "상품", revenue: 1000 }],
+    excluded: { shipped: 1, received: 0 },
+    areas: {
+      awaiting_ship: { count: 1, rows: [{ id: "o1", order_no: "SO-1", status: "CONFIRMED", line_count: 2, first_product_name: "상품", total_quantity: 3, confirmed_at: "2026-12-09T01:00:00Z" }] },
+      out_of_stock: { count: 1, rows: [{ product: { id: "p1", sku: "A-1", name: "상품" }, updated_at: "2026-12-09T01:00:00Z" }] },
+      drafts: { count: 0, rows: [] },
+    },
+    ...extra,
+  };
+}
+
+test("period: only 30 and 90 are values, anything else reads as 30", () => {
+  assert.equal(parsePeriod("90"), 90);
+  assert.equal(parsePeriod("30"), 30);
+  for (const raw of [undefined, null, "", "7", "090", "abc"]) assert.equal(parsePeriod(raw), 30);
+  assert.equal(isPeriodValue("90"), true);
+  assert.equal(isPeriodValue("7"), false);
+  assert.equal(isPeriodValue(undefined), false);
+  assert.equal(dashboardApiPath("org 1", 90), "/api/v1/organizations/org%201/dashboard/?period=90");
+});
+
+test("a money answer is read as the server sent it", () => {
+  const data = parseDashboard(moneyBody(), true);
+  assert.equal(data.metrics.value.first.value, 1000);
+  assert.equal(data.metrics.value.second.changePercent, null);
+  assert.equal(data.trend.value.buckets[0].second, 0);
+  assert.equal(data.topProducts.value[0].value, 1000);
+  assert.deepEqual(data.excluded.value, { shipped: 1, received: 0 });
+  assert.equal(data.awaitingShip.value.rows[0].at, "2026-12-09T01:00:00Z");
+  assert.equal(data.outOfStock.value.rows[0].sku, "A-1");
+  assert.equal(data.drafts.value.count, 0);
+});
+
+test("a WAREHOUSE answer has quantity keys and no money keys, and a money key there is not read", () => {
+  const body = moneyBody({
+    metrics: { shipped_quantity: metric(10, 5, 100), received_quantity: metric(4, 4, 0), shipped_orders: metric(2, 1, 100) },
+    trend: { granularity: "day", buckets: [{ start: "2026-11-11", end: "2026-11-11", shipped_quantity: 10, received_quantity: 4 }] },
+    top_products: [{ product_id: "p1", sku: "A-1", name: "상품", shipped_quantity: 10 }],
+  });
+  delete body.excluded;
+  delete body.areas.drafts;
+  const data = parseDashboard(body, false);
+  assert.equal(data.metrics.value.kind, "quantity");
+  assert.equal(data.metrics.value.first.value, 10);
+  assert.equal(data.topProducts.value[0].value, 10);
+  assert.equal(data.excluded, null);
+  assert.equal(data.drafts, null);
+  // The same body is the wrong shape for a money role.
+  assert.equal(parseDashboard(body, true), null);
+});
+
+test("a section the server could not work out is a failed block, the others stay", () => {
+  const data = parseDashboard(moneyBody({ top_products: null, unavailable: { top_products: unavailable } }), true);
+  assert.deepEqual(data.topProducts, { ok: false, problem: { code: "DASHBOARD_UNAVAILABLE", status: 503, requestId: "req-1" } });
+  assert.equal(data.metrics.ok, true);
+});
+
+test("an organization without products has no sections", () => {
+  const data = parseDashboard({ as_of: "2026-12-10T03:00:00Z", period: 30, has_products: false }, true);
+  assert.equal(data.hasProducts, false);
+  assert.equal(data.metrics, null);
+  assert.equal(data.range, null);
+});
+
+test("a body that is not the documented shape is refused", () => {
+  assert.equal(parseDashboard(null, true), null);
+  assert.equal(parseDashboard({ ...moneyBody(), period: 7 }, true), null);
+  assert.equal(parseDashboard(moneyBody({ metrics: { revenue: metric(1.5, 0, null) } }), true), null);
+  assert.equal(parseDashboard(moneyBody({ trend: { granularity: "month", buckets: [] } }), true), null);
+  assert.equal(parseDashboard(moneyBody({ unavailable: { trend: { code: 1 } } }), true), null);
+  const noMetrics = moneyBody();
+  delete noMetrics.metrics;
+  assert.equal(parseDashboard(noMetrics, true), null);
+});
+
+test("amount and date text", () => {
+  assert.equal(formatMetricValue("money", 23147300), "23,147,300원");
+  assert.equal(formatMetricValue("orders", 99), "99건");
+  assert.equal(formatMetricValue("quantity", 1234), "1,234개");
+  assert.equal(formatWonTick(0), "0");
+  assert.equal(formatWonTick(1_200_000), "120만");
+  assert.equal(formatWonTick(35_000_000), "3,500만");
+  assert.equal(formatWonTick(150_000_000), "1.5억");
+  assert.equal(formatWonTick(5000), "5,000");
+  assert.equal(rangeText("2026-11-11", "2026-12-10"), "11-11 ~ 12-10");
+  // 2026-12-03 is a Thursday.
+  assert.equal(bucketLabel({ start: "2026-12-03", end: "2026-12-03" }, "day"), "12-03 (목)");
+  assert.equal(bucketLabel({ start: "2026-11-06", end: "2026-11-12" }, "week"), "11-06 ~ 11-12");
+  assert.equal(trendTitle(30, true), "일별 매출과 매입");
+  assert.equal(trendTitle(90, true), "주별 매출과 매입");
+  assert.equal(trendTitle(30, false), "일별 출고 수량과 입고 수량");
+});
+
+test("the comparison line", () => {
+  assert.deepEqual(compareText(read(23147300, 20587400, 12), 30, "money"), { text: "직전 30일보다 12% 많음 (20,587,400원)", direction: "up" });
+  assert.deepEqual(compareText(read(10794300, 11814200, -9), 30, "money"), { text: "직전 30일보다 9% 적음 (11,814,200원)", direction: "down" });
+  assert.deepEqual(compareText(read(5, 0, null), 90, "orders"), { text: "직전 90일 기록 없음", direction: null });
+  assert.deepEqual(compareText(read(5, 5, 0), 30, "orders"), { text: "직전 30일과 같음 (5건)", direction: null });
+  assert.equal(compareText(read(1001, 1000, 0), 30, "orders").text, "직전 30일보다 1% 미만 많음 (1,000건)");
+});
+
+test("the caption under the KPI row says what was left out for lack of a price", () => {
+  assert.equal(excludedCaption({ shipped: 3, received: 2 }), "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함. 단가가 없는 출고 3건·입고 2건은 빠졌습니다.");
+  assert.equal(excludedCaption({ shipped: 0, received: 2 }), "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함. 단가가 없는 입고 2건은 빠졌습니다.");
+  assert.equal(excludedCaption({ shipped: 0, received: 0 }), "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함.");
+});

@@ -25,7 +25,7 @@ export function OrganizationSwitch({ variant }: { variant: Variant }) {
   const cleanup = useOrganizationSwitchCleanup();
   const role = roleLabels[organization.role];
   const label = `조직 전환, 현재 ${organization.name}`;
-  const view = active === "inventory" ? "inventory" : "orders";
+  const view = active === "inventory" ? "inventory" : active === "dashboard" ? "dashboard" : "orders";
   const href = `/organizations?from=${encodeURIComponent(organization.id)}&view=${view}`;
 
   if (variant === "rail") {

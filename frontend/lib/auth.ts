@@ -75,13 +75,18 @@ export function productsPath(organization: Pick<Organization, "id">): string {
   return `/o/${encodeURIComponent(organization.id)}/products`;
 }
 
+// 1.0 기능 6: 로그인과 조직 선택 뒤의 첫 화면은 모든 역할이 대시보드다(DESIGN Decisions 152, 역할별 착지를 대체).
+export function dashboardPath(organization: Pick<Organization, "id">): string {
+  return `/o/${encodeURIComponent(organization.id)}/dashboard`;
+}
+
 export function ordersPath(organization: Organization): string {
   const path = `/o/${encodeURIComponent(organization.id)}/orders`;
   return organization.role === "WAREHOUSE" ? `${path}?status=CONFIRMED` : path;
 }
 
 export function entryPath(organizations: Organization[]): string {
-  return organizations.length === 1 ? ordersPath(organizations[0]) : "/organizations";
+  return organizations.length === 1 ? dashboardPath(organizations[0]) : "/organizations";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

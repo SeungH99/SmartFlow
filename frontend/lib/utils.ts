@@ -9,6 +9,7 @@ export const tokenNames = {
     "hairline", "panel", "control", "control-hover",
     "strong", "default", "muted", "subtle", "disabled", "on-accent", "on-inverse", "link", "link-hover",
     "accent", "accent-hover", "accent-active",
+    "chart-1", "chart-2",
     "success-text", "success-bg", "success-border",
     "info-text", "info-bg", "info-border",
     "warning-text", "warning-bg", "warning-border",

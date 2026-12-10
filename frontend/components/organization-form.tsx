@@ -5,7 +5,7 @@ import { ChevronRight } from "lucide-react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { ordersPath, roleLabels, type Organization } from "@/lib/auth";
+import { dashboardPath, roleLabels, type Organization } from "@/lib/auth";
 
 // ERP-S02 조직 목록. 행 하나가 버튼이고 누르면 바로 그 조직의 주문 목록으로 들어간다(화면정의서 "행 선택이 곧 열기").
 // 이동하는 동안에는 어느 행도 다시 누를 수 없고, 누른 행에는 아이콘 자리에 스피너가 돈다.
@@ -15,7 +15,7 @@ export function OrganizationForm({ organizations }: { organizations: Organizatio
   function openOrganization(organization: Organization) {
     if (opening) return;
     setOpening(organization.id);
-    window.location.assign(ordersPath(organization));
+    window.location.assign(dashboardPath(organization));
   }
 
   return (

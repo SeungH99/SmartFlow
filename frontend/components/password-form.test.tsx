@@ -90,7 +90,7 @@ describe("ERP-S13 비밀번호 변경", () => {
     await waitFor(() => expect(current().readOnly).toBe(true));
     expect(screen.getByRole("button", { name: /변경 중/ }).getAttribute("aria-busy")).toBe("true");
     release({ kind: "ok" });
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/o/org-1/orders"));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/o/org-1/dashboard"));
     // 알림은 화면 위의 안내 하나뿐이다(성공 토스트나 알림을 따로 띄우지 않는다).
     expect(screen.getAllByRole("status")).toHaveLength(1);
   });
@@ -121,7 +121,7 @@ describe("ERP-S13 비밀번호 변경", () => {
     expect(screen.queryByText("현재 비밀번호가 맞지 않습니다")).toBeNull();
     expect(screen.getByText("앞서 보낸 요청이 처리됐습니다. 업무 화면으로 이동합니다.")).toBeTruthy();
     expect(current().readOnly).toBe(true);
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/o/org-1/orders"), { timeout: 3000 });
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/o/org-1/dashboard"), { timeout: 3000 });
   });
 
   test("a wrong current password is a danger alert with the server's request id and a field error, the focus goes to the alert and the input is kept", async () => {

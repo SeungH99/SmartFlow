@@ -34,7 +34,7 @@ describe("비밀번호 변경 페이지(ERP-S13)", () => {
 
   test("평소 사용자는 첫 화면으로 보낸다", async () => {
     session.getServerSession.mockResolvedValue({ ...active, mustChangePassword: false });
-    await expect(PasswordPage()).rejects.toThrow("redirect:/o/org-1/orders");
+    await expect(PasswordPage()).rejects.toThrow("redirect:/o/org-1/dashboard");
   });
 
   test("세션이 없으면 로그인으로, 읽지 못하면 다시 불러오기 화면이다", async () => {

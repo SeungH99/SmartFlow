@@ -41,13 +41,14 @@ function makesCss(name: string) {
 }
 // Tailwind 유틸리티가 아닌 이름은 검사하지 않는다.
 // - Lucide가 svg에 붙이는 이름(lucide, lucide-search)
+// - Recharts가 그래프 요소에 붙이는 이름(recharts-wrapper, recharts-responsive-container ...)
 // - globals.css가 직접 정의한 전역 클래스(role-label, top-bar 등)
 // - CSS 없이 상태만 전하는 표식(group, peer)
 const globalClasses = new Set(
   [...readFileSync(join(appDirectory, "globals.css"), "utf8").matchAll(/\.([a-zA-Z][\w-]*)/g)].map(([, name]) => name),
 );
 const foreign = (name: string) =>
-  name === "lucide" || name.startsWith("lucide-") || globalClasses.has(name) || /^(?:group|peer)(?:\/|$)/.test(name);
+  name === "lucide" || name.startsWith("lucide-") || name.startsWith("recharts-") || globalClasses.has(name) || /^(?:group|peer)(?:\/|$)/.test(name);
 
 afterEach(() => {
   const names = new Set<string>();

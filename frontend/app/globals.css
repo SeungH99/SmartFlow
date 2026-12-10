@@ -59,6 +59,10 @@
   --color-accent-hover: var(--accent-hover);
   --color-accent-active: var(--accent-active);
 
+  /* 그래프 계열 색: 대시보드 그래프(stroke-chart-1, fill-chart-2 ...)만 쓴다. */
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+
   /* 의미색: 이름 끝의 text·bg·border가 쓰는 곳이다 */
   --color-success-text: var(--success-text);
   --color-success-bg: var(--success-bg);
