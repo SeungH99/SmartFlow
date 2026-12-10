@@ -543,7 +543,7 @@ def test_replay_after_membership_deactivation_is_404_and_after_role_change_is_40
     Membership.objects.filter(org_id=ORG_A_ID, user__username="sales-a").update(role=Role.WAREHOUSE)
     assert_problem(confirm(browser, token, order.id, 1, key), 403, "ROLE_REQUIRED")
     Membership.objects.filter(org_id=ORG_A_ID, user__username="sales-a").update(role=Role.SALES, is_active=False)
-    assert_problem(confirm(browser, token, order.id, 1, key), 404, "NOT_FOUND")
+    assert_problem(confirm(browser, token, order.id, 1, key), 403, "MEMBERSHIP_INACTIVE")
     assert StockMovement.objects.filter(type=MovementType.RESERVE).count() == 1
     assert_books_balance()
 

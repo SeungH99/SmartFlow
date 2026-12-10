@@ -493,7 +493,7 @@ def test_replay_after_membership_deactivation_is_not_found(sales):
     key = new_key()
     assert create(browser, token, [(TWL, 1)], key).status_code == 201
     Membership.objects.filter(org_id=ORG_A_ID, user__username="sales-a").update(is_active=False)
-    assert_problem(create(browser, token, [(TWL, 1)], key), 404, "NOT_FOUND")
+    assert_problem(create(browser, token, [(TWL, 1)], key), 403, "MEMBERSHIP_INACTIVE")
     assert counts() == (1, 1, 1, 0)
 
 
@@ -848,7 +848,7 @@ def test_update_replay_after_membership_deactivation_is_404_and_role_change_is_4
     Membership.objects.filter(org_id=ORG_A_ID, user__username="sales-a").update(role=Role.WAREHOUSE)
     assert_problem(update(browser, token, order["id"], [(TWL, 1)], 1, key), 403, "ROLE_REQUIRED")
     Membership.objects.filter(org_id=ORG_A_ID, user__username="sales-a").update(role=Role.SALES, is_active=False)
-    assert_problem(update(browser, token, order["id"], [(TWL, 1)], 1, key), 404, "NOT_FOUND")
+    assert_problem(update(browser, token, order["id"], [(TWL, 1)], 1, key), 403, "MEMBERSHIP_INACTIVE")
     assert SalesOrder.objects.get().version == 2
 
 

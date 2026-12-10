@@ -116,10 +116,10 @@ def test_malformed_organization_id_is_not_found(browser, seeded, path):
 
 
 @pytest.mark.parametrize("path", LISTS)
-def test_inactive_membership_is_not_found(browser, seeded, path):
+def test_inactive_membership_is_forbidden_with_its_own_code(browser, seeded, path):
     sign_in(browser, "warehouse-a")
     Membership.objects.filter(org_id=ORG_A_ID, user__username="warehouse-a").update(is_active=False)
-    assert_problem(browser.get(BASE_A + path), 404, "NOT_FOUND")
+    assert_problem(browser.get(BASE_A + path), 403, "MEMBERSHIP_INACTIVE")
 
 
 def test_multi_membership_user_sees_only_the_requested_organization(browser, seeded):

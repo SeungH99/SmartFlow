@@ -12,6 +12,14 @@ class CsrfFailed(exceptions.PermissionDenied):
     pass
 
 
+class MembershipInactive(exceptions.PermissionDenied):
+    """이 조직의 소속이 비활성이다(1.0 기능 5, D4). 다른 조직의 접근은 그대로다."""
+
+
+class CannotChangeSelf(exceptions.PermissionDenied):
+    """자기 자신의 역할, 상태, 비밀번호는 바꾸지 못한다(1.0 기능 5, 403 CANNOT_CHANGE_SELF)."""
+
+
 class InvalidInput(exceptions.APIException):
     """쿼리나 본문 검증 실패. errors는 [{field, message}] 목록이다.
 
@@ -42,6 +50,10 @@ def handle_exception(exc, context):
         return problem_response(request, "INVALID_INPUT", errors=exc.errors, extra=exc.extra)
     if isinstance(exc, CsrfFailed):
         return problem_response(request, "CSRF_FAILED")
+    if isinstance(exc, CannotChangeSelf):
+        return problem_response(request, "CANNOT_CHANGE_SELF")
+    if isinstance(exc, MembershipInactive):
+        return problem_response(request, "MEMBERSHIP_INACTIVE")
     if isinstance(exc, (exceptions.NotAuthenticated, exceptions.AuthenticationFailed)):
         return problem_response(request, "AUTH_REQUIRED")
     if isinstance(exc, StorageIntegrityError):

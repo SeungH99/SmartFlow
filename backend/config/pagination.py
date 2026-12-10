@@ -29,6 +29,7 @@ _MAX_STR_LENGTH = 64
 STR = "str"
 UUID = "uuid"
 DATETIME = "datetime"
+INT = "int"
 
 NEXT = "n"
 PREVIOUS = "p"
@@ -60,6 +61,11 @@ def _decode_value(kind, raw):
     """cursor 안의 값 하나를 종류에 맞게 엄격히 해석한다. 맞지 않으면 _BadCursor."""
     if not isinstance(raw, str):
         raise _BadCursor
+    if kind == INT:
+        # 사용자 id(bigint)처럼 음수가 없는 정수. 자릿수를 제한해 int 변환과 PostgreSQL bigint 범위를 지킨다.
+        if not re.fullmatch(r"[0-9]{1,18}", raw):
+            raise _BadCursor
+        return int(raw)
     if kind == UUID:
         parsed = parse_uuid(raw)
         if parsed is None:
