@@ -4,6 +4,8 @@ from uuid import UUID
 from django.contrib.auth.hashers import make_password
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Value
+from django.db.models.functions import Lower
 
 from catalog.models import Product, normalize_sku
 from customers.models import Customer
@@ -110,7 +112,7 @@ class Command(BaseCommand):
         customers_created = customers_reused = 0
         for key, customers in DEMO_CUSTOMERS.items():
             for name, contact_name, contact_memo, is_active in customers:
-                if Customer.objects.filter(org=organizations[key], name__iexact=name).exists():
+                if Customer.objects.alias(lowered=Lower("name")).filter(org=organizations[key], lowered=Lower(Value(name))).exists():
                     customers_reused += 1
                     continue
                 Customer.objects.create(

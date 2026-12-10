@@ -387,3 +387,19 @@ def test_every_customer_has_a_creation_time_and_is_active_by_default(browser, se
     rows = browser.get(BASE_A).json()["results"]
     assert rows and all(ISO_Z.match(row["created_at"]) for row in rows)
     assert {row["name"]: row["is_active"] for row in rows}["우리집 인테리어(가상)"] is False
+
+
+def test_name_pre_check_agrees_with_the_lower_based_unique_constraint(admin):
+    browser, token = admin
+    register(browser, token, name="Straße Handel")
+    # 대소문자만 다른 이름은 사전 확인과 제약이 같은 답(409)을 낸다.
+    for name in ("STRASSE-less", "straße handel", "STRAßE HANDEL"):
+        response = register(browser, token, name=name)
+        expected = 409 if name.lower() == "straße handel" else 201
+        assert response.status_code == expected, name
+    # 사전 확인을 지나서 제약이 거절하는 경우도 같은 409다(서비스를 직접 불러 확인).
+    from customers import services
+
+    with pytest.raises(Exception) as caught:
+        services.ensure_name_free(ORG_A_ID, "STRAßE HANDEL")
+    assert getattr(caught.value, "code", None) == "CUSTOMER_NAME_ALREADY_EXISTS"

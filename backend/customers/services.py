@@ -5,6 +5,8 @@
 """
 
 from django.db import IntegrityError, transaction
+from django.db.models import Value
+from django.db.models.functions import Lower
 from rest_framework.exceptions import NotFound
 
 from config.api_exceptions import InvalidInput
@@ -24,7 +26,8 @@ def customer_row(organization_id, customer_id):
 
 
 def ensure_name_free(organization_id, name, exclude_id=None):
-    taken = Customer.objects.filter(org_id=organization_id, name__iexact=name)
+    # 유일 제약(Lower(name), org)과 같은 식으로 견준다. name__iexact는 UPPER로 견주어 대소문자 접기가 다른 글자에서 어긋날 수 있다.
+    taken = Customer.objects.alias(lowered=Lower("name")).filter(org_id=organization_id, lowered=Lower(Value(name)))
     if exclude_id is not None:
         taken = taken.exclude(id=exclude_id)
     if taken.exists():

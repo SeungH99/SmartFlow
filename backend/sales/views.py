@@ -6,7 +6,7 @@ from rest_framework.views import APIView
 from catalog.models import normalize_sku
 from config.api_exceptions import InvalidInput
 from config.pagination import DATETIME, UUID, Keyset, KeysetPagination
-from config.query_params import is_storable_text, parse_uuid
+from config.query_params import is_storable_text, parse_uuid, read_search_text
 from idempotency.service import read_idempotency_key, run_idempotent
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
 from organizations.models import Role
@@ -244,11 +244,19 @@ def canonical_lines(lines):
     return [{"product_id": str(product_id), "quantity": quantity} for product_id, quantity in lines]
 
 
-def canonical_order(lines, customer_id, **extra):
-    """멱등 해시용 정규 주문 본문. customer_id는 요청에 있을 때만 넣는다(없는 것과 null은 다른 요청이다: 수정에서 없으면 그대로 두고 null이면 지운다)."""
+def canonical_order(lines, customer_id, *, keep_null=False, **extra):
+    """멱등 해시용 정규 주문 본문. customer_id는 거래처가 있을 때만 넣어, 거래처 없는 요청은 거래처 기능 전과 같은 해시다(배포 전에 저장된 키가 재생된다).
+
+    keep_null은 수정이다: 수정에서는 customer_id를 생략한 요청(거래처 그대로)과 null인 요청(거래처 지움)이 다른 요청이므로 null도 넣는다.
+    생성에서는 생략과 null이 같은 요청이라 넣지 않는다.
+    """
     body = {"lines": canonical_lines(lines), **extra}
-    if customer_id is not services.UNCHANGED:
-        body["customer_id"] = None if customer_id is None else str(customer_id)
+    if customer_id is services.UNCHANGED:
+        return body
+    if customer_id is not None:
+        body["customer_id"] = str(customer_id)
+    elif keep_null:
+        body["customer_id"] = None
     return body
 
 
@@ -279,7 +287,7 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
         if status is not None:
             queryset = queryset.filter(status=status)
 
-        q = params.get("q", "").strip()
+        q = read_search_text(params)
         if q:
             # 주문 번호 접두(대소문자 무시), 품목 SKU 접두 또는 거래처 이름 부분 일치(대소문자 무시, 1.0 기능 4).
             # startswith, contains 계열은 LIKE 와일드카드를 이스케이프한다. 품목은 EXISTS로 찾으므로 여러 품목이 맞아도 주문은 한 번만 나온다.
@@ -350,7 +358,7 @@ class OrderDetail(OrganizationScopedMixin, RetrieveAPIView):
             membership=self.membership,
             operation="orders.update",
             target_key=str(order_id),
-            canonical=canonical_order(lines, customer_id, version=version),
+            canonical=canonical_order(lines, customer_id, keep_null=True, version=version),
             work=work,
         )
 

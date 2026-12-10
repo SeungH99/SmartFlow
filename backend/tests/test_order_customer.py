@@ -375,3 +375,47 @@ def test_deactivating_a_customer_and_saving_a_draft_with_it_race_without_a_deadl
     assert created.status_code in (201, 400)
     attached = SalesOrder.objects.filter(customer_id=target.id).count()
     assert attached == (1 if created.status_code == 201 else 0)
+
+
+# ---------- 검토 반영: 멱등 해시 호환, 검색어 검사, 이름 비교 ----------
+
+
+def test_create_without_a_customer_hashes_like_a_body_stored_before_customers_existed(sales):
+    from idempotency.service import canonical_request_hash
+
+    browser, token = sales
+    key = new_key()
+    first = create(browser, token, None, key=key, omit=True)
+    assert first.status_code == 201
+    record = IdempotencyRecord.objects.get(key=key)
+    # 배포 전에 저장된 요청의 정규 본문은 {"lines": [...]}뿐이었다. 같은 해시여야 그 키의 재시도가 재생된다.
+    old_shape = {"lines": [{"product_id": line["product_id"], "quantity": line["quantity"]} for line in lines_of((TWL, 2))]}
+    assert record.request_hash == canonical_request_hash("POST", "orders.create", "collection", old_shape)
+    # 거래처 null을 명시한 요청과 생략한 요청은 같은 요청이다.
+    replay = create(browser, token, None, key=key)
+    assert replay.status_code == 201 and replay.json() == first.json()
+    assert SalesOrder.objects.count() == 1
+
+
+def test_update_keeps_omitted_and_null_customer_apart_in_the_hash(sales):
+    browser, token = sales
+    order = create(browser, token, customer_of(HAEDEN)).json()
+    key = new_key()
+    kept = update(browser, token, order["id"], 1, key=key)
+    cleared = update(browser, token, order["id"], 2, None, key=key)
+    assert kept.status_code == 200 and kept.json()["customer"]["name"] == HAEDEN
+    assert_problem(cleared, 409, "IDEMPOTENCY_KEY_CONFLICT")
+
+
+@pytest.mark.parametrize("q", ["\x00", "가" * 201, "해든\x00"])
+def test_list_search_rejects_nul_and_over_long_text(browser, seeded, q):
+    sign_in(browser, "sales-a")
+    problem = assert_problem(browser.get(URL_A, {"q": q}), 400, "INVALID_INPUT")
+    assert [error["field"] for error in problem["errors"]] == ["/q"]
+
+
+def test_list_search_trims_the_text_and_an_empty_one_means_no_search(browser, seeded):
+    sign_in(browser, "sales-a")
+    order = make_order(ORG_A_ID, [(TWL, 1)], customer=customer_of(HAEDEN))
+    assert [row["id"] for row in browser.get(URL_A, {"q": "  해든  "}).json()["results"]] == [str(order.id)]
+    assert browser.get(URL_A, {"q": "   "}).json()["count"] == 1
