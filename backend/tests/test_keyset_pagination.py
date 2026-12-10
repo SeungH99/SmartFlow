@@ -620,8 +620,9 @@ def test_balances_product_join_in_the_page_query_is_only_for_the_returned_rows(b
     adapter.url, adapter.browser = BASE_A + adapter.path, browser
     cursor = get(adapter, page_size=3).json()["next_cursor"]
     count, keys, opposite, page = page_queries(counted(adapter, page_size=3, cursor=cursor))
-    # 건수에는 상품 조인이 없고, 정렬 키가 상품 SKU라 키 조회에만 조인이 있다. 응답용 상품 열은 쪽의 행 쿼리에만 있다.
-    assert "catalog_product" not in count and "OFFSET" not in keys
+    # 사용 안 함 상품을 빼는 조건(1.0 기능 2) 때문에 건수에도 상품 조인이 있다. 상품 이름 같은 응답용 열은 건수와 키 조회에 없고
+    # 쪽의 행 쿼리에만 있다.
+    assert '"catalog_product"."name"' not in count and "OFFSET" not in keys
     assert '"catalog_product"."name"' not in keys and '"catalog_product"."name"' in page
     assert page.count("::uuid,") == 2
 

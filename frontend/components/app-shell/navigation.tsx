@@ -1,10 +1,10 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { Fragment, useId, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { navigationItems, useActiveNavKey, type NavItem } from "./nav-model";
+import { navigationGroups, useActiveNavKey, type NavGroup, type NavItem } from "./nav-model";
 import { OrganizationSwitch } from "./org-header";
 import { useShell } from "./shell-context";
 import { UserMenu } from "./user-menu";
@@ -38,13 +38,40 @@ export function NavLink({ item, active, rail = false }: { item: NavItem; active:
   );
 }
 
+// 묶음 하나(SB-09-6, Decisions 152). 제목은 caption이고 링크가 아니며 role="group" + aria-labelledby로 항목을 묶는다. 묶음 사이 간격은 12px이다.
+function NavGroupSection({ group, active, rail }: { group: NavGroup; active: string | undefined; rail: boolean }) {
+  const titleId = useId();
+  if (rail) {
+    // 64px 레일: 제목은 없고 묶음 사이의 가로 구분선(role="separator")만 둔다. 항목 이름은 aria-label과 툴팁이 전한다.
+    return (
+      <div role="group" aria-label={group.label} className="flex flex-col items-center gap-1">
+        {group.items.map((item) => (
+          <NavLink key={item.key} item={item} active={active === item.key} rail />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div role="group" aria-labelledby={titleId} className="flex flex-col gap-1">
+      <p id={titleId} className="m-0 px-3 pt-1 text-caption text-subtle">{group.label}</p>
+      {group.items.map((item) => (
+        <NavLink key={item.key} item={item} active={active === item.key} />
+      ))}
+    </div>
+  );
+}
+
 export function NavLinks({ rail = false }: { rail?: boolean }) {
   const { organization } = useShell();
   const active = useActiveNavKey();
+  const groups = navigationGroups(organization);
   return (
-    <div className={cn("flex flex-col gap-1", rail && "items-center")}>
-      {navigationItems(organization).map((item) => (
-        <NavLink key={item.key} item={item} active={active === item.key} rail={rail} />
+    <div className={cn("flex flex-col", rail ? "items-center gap-2" : "gap-3")}>
+      {groups.map((group, index) => (
+        <Fragment key={group.key}>
+          {rail && index > 0 && <span role="separator" className="block w-6 border-t border-hairline" />}
+          <NavGroupSection group={group} active={active} rail={rail} />
+        </Fragment>
       ))}
     </div>
   );

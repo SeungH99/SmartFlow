@@ -159,6 +159,10 @@ def without_request_id(problem):
         ("IDEMPOTENCY_KEY_CONFLICT", 409),
         ("INSUFFICIENT_STOCK", 409),
         ("ORDER_STATE_CONFLICT", 409),
+        ("SKU_ALREADY_EXISTS", 409),
+        ("PRODUCT_HAS_RESERVATION", 409),
+        ("PRODUCT_HAS_HISTORY", 409),
+        ("PRODUCT_INACTIVE", 409),
         ("STORAGE_INTEGRITY_ERROR", 500),
     ],
 )

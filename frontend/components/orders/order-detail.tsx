@@ -32,7 +32,7 @@ import { apiFetch, type Problem } from "@/lib/api";
 import { ordersPath } from "@/lib/auth";
 import { parseOrderDetail, parseStockBalancePage, type OrderDetail as Order } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
-import { readFailureCause, skuSearchPath } from "@/lib/inventory";
+import { readFailureCause, referenceSearchPath } from "@/lib/inventory";
 import {
   clientLineErrors,
   isDraftChanged,
@@ -40,6 +40,8 @@ import {
   lineProblemSentence,
   linesFromOrder,
   excessRowCount,
+  inactiveMessage,
+  inactiveRows,
   serverLineProblems,
   shortageMessage,
   shortageRows,
@@ -70,7 +72,7 @@ import { useArrivalToast } from "./arrival-toast";
 import { useOrderLifecycle } from "./order-lifecycle";
 import { orderWriteLabels, WriteAlerts } from "./order-write-alerts";
 import { ShipDialog } from "./ship-dialog";
-import { ShipShortageAlert, ShortageAlert } from "./shortage-table";
+import { InactiveProductAlert, ShipShortageAlert, ShortageAlert } from "./shortage-table";
 
 // ERP-S07 주문 상세·수정 (화면정의서 ERP-S07, SB-ERP-S07-1440-draft-unsaved / -draft-saved / -confirmed / -shipped / -409 and -390,
 // SB-09-1 number 4 수정 취소 확인, SB-09-2 and SB-09-4 쓰기 결과, SB-09-3 접근). One page for the three states of an order:
@@ -169,6 +171,8 @@ type ConflictState = {
   retry: { problem: Problem | undefined; which: "save" | "confirm" | "ship" };
 };
 type ShortageState = { rows: readonly Shortage[]; requestId?: string; code?: string; status?: number };
+// 409 PRODUCT_INACTIVE: the SKUs of the products that are switched off (1.0 계획 D3, SB-ERP-S07-1440-inactive).
+type InactiveState = { skus: readonly string[]; requestId?: string; code?: string; status?: number };
 
 function useDetailLinks(orgId: string, userId: string, orderNo: string, fallback: string) {
   // The way back keeps the list's filter: the note the list left when this order was opened (ERP-S05).
@@ -213,16 +217,19 @@ function OrderView({
     queries: (editable ? order.lines : []).map((line) => ({
       queryKey: queryKey(scope, "order-line-stock", line.product.id),
       queryFn: async ({ signal }: { signal: AbortSignal }) =>
-        unwrapRead(await apiFetch(skuSearchPath(orgId, line.product.sku), { signal }), parseStockBalancePage),
+        unwrapRead(await apiFetch(referenceSearchPath(orgId, line.product.sku), { signal }), parseStockBalancePage),
       // Read when the page opens (and by [재고 다시 읽기]), not again on a window focus.
       refetchOnMount: "always" as const,
       refetchOnWindowFocus: false,
     })),
   });
   const references: Record<string, number> = {};
+  // Products the reference read says are switched off: the line says so before any confirm (the server refuses it with PRODUCT_INACTIVE).
+  const switchedOff = new Set<string>();
   (editable ? order.lines : []).forEach((line, index) => {
     const found = refQueries[index]?.data?.results.find((balance) => balance.product.id === line.product.id);
     if (found) references[line.product.id] = found.available;
+    if (found && !found.isActive) switchedOff.add(line.product.id);
   });
   const [rereading, setRereading] = useState(false);
 
@@ -237,6 +244,7 @@ function OrderView({
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
   const [server, setServer] = useState<ServerLineProblems | null>(null);
   const [shortage, setShortage] = useState<ShortageState | null>(null);
+  const [inactive, setInactive] = useState<InactiveState | null>(null);
   const [cleared, setCleared] = useState<ReadonlySet<string>>(() => new Set());
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [confirmedNote, setConfirmedNote] = useState(false);
@@ -247,6 +255,7 @@ function OrderView({
     setTouched(new Set());
     setServer(null);
     setShortage(null);
+    setInactive(null);
     setCleared(new Set());
   }
 
@@ -436,6 +445,9 @@ function OrderView({
     if (shortage) shortageAlert.current?.focus();
   }, [shortage]);
   useEffect(() => {
+    if (inactive) shortageAlert.current?.focus();
+  }, [inactive]);
+  useEffect(() => {
     if (conflict) (conflictAlert.current ?? document.getElementById("page-title"))?.focus();
   }, [conflict]);
   // The note shows once the page has read the confirmed order (the alert is not drawn over a draft), so the focus waits for it.
@@ -530,6 +542,17 @@ function OrderView({
       setConflict(null);
       setConfirmedNote(true);
       await takeServerOrder(result.data);
+      return;
+    }
+    if ((kind === "rejected" || kind === "business-conflict") && result.problem?.code === "PRODUCT_INACTIVE") {
+      // The draft stays as it is. The lines of the named SKUs carry the message and the alert leads to them.
+      setCleared(new Set());
+      setInactive({
+        skus: (result.problem.products ?? []).map((product) => product.sku),
+        requestId: result.requestId,
+        code: result.problem.code,
+        status: result.problem.status,
+      });
       return;
     }
     if (kind === "business-conflict") {
@@ -666,6 +689,7 @@ function OrderView({
     setConfirmedNote(false);
     setConflict(null);
     setShortage(null);
+    setInactive(null);
     await afterConfirm(await confirm.submit({ version: order.version }));
   }
 
@@ -733,6 +757,17 @@ function OrderView({
     if (cleared.has(key)) continue;
     shortageErrors[key] = shortageMessage(row);
     tinted.add(key);
+  }
+  const inactiveKeys = inactive ? inactiveRows(lines, inactive.skus).filter((key) => !cleared.has(key)) : [];
+  for (const key of inactiveKeys) {
+    shortageErrors[key] = inactiveMessage;
+    tinted.add(key);
+  }
+  for (const line of activeLines(lines)) {
+    if (switchedOff.has(line.productId) && shortageErrors[line.key] === undefined) {
+      shortageErrors[line.key] = inactiveMessage;
+      tinted.add(line.key);
+    }
   }
   const base = visibleLineErrors(lines, { submitted, touched, server });
   const errors = { list: base.list, rows: { ...base.rows, ...shortageErrors } };
@@ -960,6 +995,18 @@ function OrderView({
             onGoFirst={() => {
               const first = shortage.rows.map((row) => activeLines(lines).find((line) => line.sku === row.sku)).find(Boolean);
               if (first) editor.current?.focusQuantity(first.key);
+            }}
+          />
+        )}
+        {inactive && (
+          <InactiveProductAlert
+            alertRef={shortageAlert}
+            count={inactiveKeys.length}
+            requestId={inactive.requestId}
+            code={inactive.code}
+            status={inactive.status}
+            onGoFirst={() => {
+              if (inactiveKeys[0]) editor.current?.focusQuantity(inactiveKeys[0]);
             }}
           />
         )}

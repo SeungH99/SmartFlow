@@ -152,7 +152,9 @@ def test_products_list_has_exact_fields_and_sorted_order(browser, seeded):
         "TWL-4080-GY",
     ]
     first = data["results"][0]
-    assert set(first) == {"id", "sku", "name"}
+    # 1.0 기능 2(상품 화면): 사용 여부, 이력 여부, 등록 시각이 더해졌다.
+    assert set(first) == {"id", "sku", "name", "is_active", "has_history", "created_at"}
+    assert first["is_active"] is True and first["has_history"] is False
     assert first["id"] == str(product_of(ORG_A_ID, "BSK-RTN-M").id)
     assert first["name"] == "라탄 수납 바구니 중형"
 
@@ -227,7 +229,7 @@ def test_balances_have_exact_fields_available_and_utc_z_time(browser, seeded):
     data = browser.get(BASE_A + "stock-balances/", {"sku": "MUG"}).json()
     assert data["count"] == 1
     row = data["results"][0]
-    assert set(row) == {"product", "on_hand", "reserved", "available", "updated_at"}
+    assert set(row) == {"product", "on_hand", "reserved", "available", "updated_at", "is_active"}
     assert row["product"] == {
         "id": str(product_of(ORG_A_ID, "MUG-350-CR").id),
         "sku": "MUG-350-CR",

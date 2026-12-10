@@ -7,6 +7,8 @@ import { accounts, baseURL, demoPassword, orgAId, type Role } from "./env";
 // 응답 본문은 API 명세서의 snake_case 그대로이고, 테스트가 읽는 필드만 타입으로 적었다.
 
 export type Product = { id: string; sku: string; name: string };
+// 상품 화면(1.0 기능 2)의 행.
+export type ProductRow = Product & { is_active: boolean; has_history: boolean; created_at: string };
 export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number };
 export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED" | "CANCELLED";
 export type Order = {
@@ -125,6 +127,12 @@ export class ApiClient {
     return (await this.read<Page<StockMovement>>(`stock-movements/?order_id=${orderId}&page_size=100`)).results;
   }
 
+  // SKU(정확히 같은 것)로 찾은 상품 행. 없으면 null이다. 사용 안 함 상품도 나온다.
+  async productBySku(sku: string): Promise<ProductRow | null> {
+    const rows = (await this.read<Page<ProductRow>>(`products/?sku=${encodeURIComponent(sku)}&page_size=100`)).results;
+    return rows.find((row) => row.sku === sku.toUpperCase()) ?? null;
+  }
+
   async movementsOfProduct(productId: string): Promise<StockMovement[]> {
     return (await this.read<Page<StockMovement>>(`stock-movements/?product_id=${productId}&page_size=100`)).results;
   }
@@ -161,6 +169,19 @@ export class ApiClient {
   // 1.0 기능 1: 확정 취소(영업/관리자)와 초안 삭제(영업/관리자).
   async cancel(order: Pick<Order, "id" | "version">, note?: string): Promise<Order> {
     return this.write(`orders/${order.id}/cancel/`, note === undefined ? { version: order.version } : { version: order.version, note });
+  }
+
+  // 1.0 기능 2: 상품 등록, 수정(이름, SKU, 사용 여부), 삭제(관리자).
+  async registerProduct(sku: string, name: string): Promise<ProductRow> {
+    return this.write("products/", { sku, name });
+  }
+
+  async updateProduct(productId: string, body: { sku?: string; name?: string; is_active?: boolean }): Promise<ProductRow> {
+    return this.write(`products/${productId}/`, body, "patch");
+  }
+
+  async deleteProduct(productId: string): Promise<{ id: string; sku: string }> {
+    return this.write(`products/${productId}/`, {}, "delete");
   }
 
   async deleteDraft(order: Pick<Order, "id" | "version">): Promise<{ id: string; order_no: string }> {

@@ -11,6 +11,8 @@ class StockBalanceSerializer(serializers.Serializer):
     reserved = serializers.IntegerField(read_only=True)
     available = serializers.SerializerMethodField()
     updated_at = UtcDateTimeField(read_only=True)
+    # 사용 안 함 상품도 담는 읽기(include_inactive)에서 행이 어느 쪽인지 알리는 값이다.
+    is_active = serializers.BooleanField(source="product.is_active", read_only=True)
 
     def get_available(self, balance):
         return balance.on_hand - balance.reserved

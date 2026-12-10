@@ -15,6 +15,10 @@ export const problemCodes = [
   "IDEMPOTENCY_KEY_CONFLICT",
   "INSUFFICIENT_STOCK",
   "ORDER_STATE_CONFLICT",
+  "SKU_ALREADY_EXISTS",
+  "PRODUCT_HAS_RESERVATION",
+  "PRODUCT_HAS_HISTORY",
+  "PRODUCT_INACTIVE",
   "STORAGE_BUSY",
   "STORAGE_INTEGRITY_ERROR",
   "INTERNAL_ERROR",
@@ -36,6 +40,9 @@ export type StateConflict = {
   providedVersion: number;
   currentVersion: number;
 };
+
+// 409 PRODUCT_INACTIVE (1.0 기능 2, D3): the draft holds products that are switched off. `products` lists them (id and SKU).
+export type InactiveProduct = { id: string; sku: string };
 
 // ship-batch reports one StateConflict per order that did not match, in `conflicts`.
 export type BatchConflict = StateConflict & { id: string };
@@ -60,7 +67,15 @@ export type Problem =
       stateConflict?: StateConflict;
       conflicts?: BatchConflict[];
     })
-  | (ProblemText & { code: Exclude<ProblemCode, "INVALID_INPUT" | "INSUFFICIENT_STOCK" | "ORDER_STATE_CONFLICT"> });
+  // 409 PRODUCT_HAS_RESERVATION: confirmed orders still reserve `reservedQuantity` of the product (turning it off is refused).
+  | (ProblemText & { code: "PRODUCT_HAS_RESERVATION"; reservedQuantity?: number })
+  | (ProblemText & { code: "PRODUCT_INACTIVE"; products?: InactiveProduct[] })
+  | (ProblemText & {
+      code: Exclude<
+        ProblemCode,
+        "INVALID_INPUT" | "INSUFFICIENT_STOCK" | "ORDER_STATE_CONFLICT" | "PRODUCT_HAS_RESERVATION" | "PRODUCT_INACTIVE"
+      >;
+    });
 
 export type ApiResult =
   | { kind: "success"; status: number; data: unknown }
@@ -134,6 +149,16 @@ function parseStateConflict(value: unknown): StateConflict | undefined {
   };
 }
 
+function parseInactiveProducts(value: unknown): InactiveProduct[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows: InactiveProduct[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || typeof row.id !== "string" || typeof row.sku !== "string") return undefined;
+    rows.push({ id: row.id, sku: row.sku });
+  }
+  return rows;
+}
+
 function parseBatchConflicts(value: unknown): BatchConflict[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const rows: BatchConflict[] = [];
@@ -171,6 +196,15 @@ export function parseProblem(status: number, body: unknown): Problem | null {
       ...(stateConflict ? { stateConflict } : {}),
       ...(conflicts ? { conflicts } : {}),
     };
+  }
+  if (body.code === "PRODUCT_HAS_RESERVATION") {
+    return isCount(body.reserved_quantity)
+      ? { code: body.code, ...text, reservedQuantity: body.reserved_quantity }
+      : { code: body.code, ...text };
+  }
+  if (body.code === "PRODUCT_INACTIVE") {
+    const products = parseInactiveProducts(body.products);
+    return products ? { code: body.code, ...text, products } : { code: body.code, ...text };
   }
   return { code: body.code, ...text };
 }

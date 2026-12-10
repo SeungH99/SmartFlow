@@ -6,7 +6,7 @@ const info = "border-info-border bg-info-bg text-info-text";
 const success = "border-success-border bg-success-bg text-success-text";
 const warning = "border-warning-border bg-warning-bg text-warning-text";
 
-// DESIGN StatusBadge: 이 여섯 값 외에는 배지를 만들지 않는다. 그래서 범용 Badge를 내보내지 않는다.
+// DESIGN StatusBadge: 이 여덟 값(주문 상태 넷, 판매 가능과 판매 불가, 상품의 사용과 사용 안 함) 외에는 배지를 만들지 않는다. 그래서 범용 Badge를 내보내지 않는다.
 // "판매 불가"는 판매 가능이 0이라는 뜻이다. "재고 없음", "품절"로 바꾸지 않는다.
 const statuses = {
   DRAFT: { label: "초안", glyph: DraftGlyph, tone: neutral },
@@ -16,6 +16,10 @@ const statuses = {
   CANCELLED: { label: "취소됨", glyph: CancelledGlyph, tone: neutral },
   AVAILABLE: { label: "판매 가능", glyph: AvailableGlyph, tone: success },
   OUT_OF_STOCK: { label: "판매 불가", glyph: OutOfStockGlyph, tone: warning },
+  // 상품 화면(1.0 기능 2, SB-ERP-S10): 「사용」은 출고 완료와 같은 채운 원 + 체크의 success, 「사용 안 함」은 판매 불가와 같은
+  // 원 + 가로선이고 중립 색이다(경고가 아니다: 사용자가 끈 것이다). 주문 상태와 한 목록에 나오지 않아 글리프를 나눠 써도 구분된다.
+  ACTIVE: { label: "사용", glyph: ShippedGlyph, tone: success },
+  INACTIVE: { label: "사용 안 함", glyph: OutOfStockGlyph, tone: neutral },
 } as const;
 
 type Status = keyof typeof statuses;

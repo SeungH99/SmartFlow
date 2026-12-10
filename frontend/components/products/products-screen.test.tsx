@@ -1,0 +1,708 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+const api = vi.hoisted(() => ({ apiFetch: vi.fn(), apiWrite: vi.fn() }));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
+
+import { ShellContext } from "@/components/app-shell/shell-context";
+import { ToastProvider } from "@/components/ui/toast";
+import type { ApiResult } from "@/lib/api";
+import type { Page, ProductRow } from "@/lib/erp";
+import { parseListQuery } from "@/lib/list-query";
+import { productListSchema } from "@/lib/products";
+import { AuthRequiredContext, QueryProvider } from "@/lib/query";
+import { browserWriteStore } from "@/lib/write-store";
+import { watchShake } from "../../tests/shake-watch";
+import { ProductsScreen, type ProductsInitialRead } from "./products-screen";
+
+const orgId = "org-1";
+const userId = "user-1";
+
+// ---- fixtures ---------------------------------------------------------------------------------------------------
+const towel: ProductRow = { id: "p-1", sku: "TWL-4080-GY", name: "극세사 수건 40×80 그레이", isActive: true, hasHistory: true, createdAt: "2026-11-18T01:00:00Z" };
+const mug: ProductRow = { id: "p-2", sku: "MUG-350-CR", name: "머그컵 350 크림", isActive: true, hasHistory: false, createdAt: "2026-11-19T01:00:00Z" };
+const blanket: ProductRow = { id: "p-3", sku: "BLK-150-CH", name: "구형 면 담요 150 차콜", isActive: false, hasHistory: true, createdAt: "2026-09-02T01:00:00Z" };
+const rows = [towel, mug, blanket];
+
+const pageOf = (results: ProductRow[], count = results.length): Page<ProductRow> => ({ count, nextCursor: null, previousCursor: null, results });
+const rawRow = (row: ProductRow) => ({ id: row.id, sku: row.sku, name: row.name, is_active: row.isActive, has_history: row.hasHistory, created_at: row.createdAt });
+const rawPage = (page: Page<ProductRow>) => ({ count: page.count, next_cursor: page.nextCursor, previous_cursor: page.previousCursor, results: page.results.map(rawRow) });
+
+const ok = (data: unknown, status = 200): ApiResult => ({ kind: "success", status, data }) as ApiResult;
+function problem(status: number, code: string, extra: Record<string, unknown> = {}): ApiResult {
+  return { kind: "problem", problem: { status, code, requestId: "req-1", ...extra } } as ApiResult;
+}
+const lost: ApiResult = { kind: "unavailable" };
+
+const at = Date.UTC(2026, 11, 10, 0, 30, 0);
+const initialOk = (page = pageOf(rows)): ProductsInitialRead => ({ at, page, failure: null });
+
+// ---- harness ----------------------------------------------------------------------------------------------------
+let listRoute: (path: string) => ApiResult | Promise<ApiResult>;
+
+function listPaths() {
+  return api.apiFetch.mock.calls.map(([path]) => String(path)).filter((path) => path.includes("/products/"));
+}
+function sent() {
+  return api.apiWrite.mock.calls.map(([path, options]) => ({ path: String(path), ...(options as { body: unknown; idempotencyKey: string; method?: string }) }));
+}
+
+function screenFor({ initial = initialOk(), search = "" }: { initial?: ProductsInitialRead; search?: string } = {}) {
+  window.history.replaceState(null, "", `/o/${orgId}/products${search}`);
+  const initialState = parseListQuery(productListSchema, Object.fromEntries(new URLSearchParams(search)));
+  const shell = { organization: { id: orgId, name: "한빛리빙(가상)", role: "ADMIN" as const }, canSwitch: false, userId, displayName: "이하준" };
+  return render(
+    <AuthRequiredContext.Provider value={() => {}}>
+      <ShellContext.Provider value={shell}>
+        <QueryProvider userId={userId} orgId={orgId}>
+          <ToastProvider>
+            <ProductsScreen initialState={initialState} initial={initial} />
+          </ToastProvider>
+        </QueryProvider>
+      </ShellContext.Provider>
+    </AuthRequiredContext.Provider>,
+  );
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  api.apiFetch.mockReset();
+  api.apiWrite.mockReset();
+  listRoute = () => ok(rawPage(pageOf(rows)));
+  api.apiFetch.mockImplementation(async (path: string) => (path.includes("/products/") ? listRoute(path) : problem(404, "NOT_FOUND")));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const rowOf = (sku: string) => document.querySelector<HTMLElement>(`tr[data-product-sku="${sku}"]`)!;
+const dialog = () => screen.getByRole("dialog", { name: /상품 (등록|수정)/ });
+const skuBox = () => screen.getByRole("textbox", { name: /^SKU/ }) as HTMLInputElement;
+const nameBox = () => screen.getByRole("textbox", { name: /^상품명/ }) as HTMLInputElement;
+const submitButton = (name: string) => within(dialog()).getByRole("button", { name });
+const alertOf = (slot: string) => document.querySelector<HTMLElement>(`[data-slot=${slot}]`);
+
+async function openCreate(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "상품 등록" }));
+  await screen.findByRole("dialog", { name: "상품 등록" });
+}
+
+async function openEdit(user: ReturnType<typeof userEvent.setup>, product: ProductRow) {
+  await user.click(within(rowOf(product.sku)).getByRole("link", { name: product.name }));
+  await screen.findByRole("dialog", { name: "상품 수정" });
+}
+
+// ---- list -------------------------------------------------------------------------------------------------------
+describe("list", () => {
+  test("the rows the server sent are drawn and nothing is read on mount", async () => {
+    screenFor();
+    await act(async () => {});
+    expect(listPaths()).toEqual([]);
+    expect(screen.getByRole("heading", { level: 1, name: "상품" })).toBeTruthy();
+    const row = rowOf("TWL-4080-GY");
+    expect(within(row).getByRole("link", { name: "극세사 수건 40×80 그레이" })).toBeTruthy();
+    expect(within(row).getAllByText("TWL-4080-GY").length).toBeGreaterThan(0);
+    expect(within(row).getByText("사용")).toBeTruthy();
+    expect(within(row).getByText("2026-11-18")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "극세사 수건 40×80 그레이 수정" })).toBeTruthy();
+    expect(within(rowOf("BLK-150-CH")).getByText("사용 안 함")).toBeTruthy();
+    // 390px의 둘째 줄(CSS가 폭에 맞춰 하나만 보인다).
+    expect(within(row).getByText(/등록 11-18/)).toBeTruthy();
+    expect(document.querySelector("[data-slot=pagination]")!.textContent).toContain("총 3개");
+    expect(document.querySelector("[role=status][aria-live=polite].ml-auto")!.textContent).toContain("3개 · 12-10 09:30 기준");
+  });
+
+  test("the page head holds the one accent button [상품 등록]", () => {
+    screenFor();
+    const button = screen.getByRole("button", { name: "상품 등록" });
+    expect(button.className).toContain("bg-accent");
+    expect(screen.getAllByRole("button", { name: "상품 등록" })).toHaveLength(1);
+  });
+
+  test("searching sends q after a pause, newest first, 50 rows, and keeps the address in step", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await user.type(screen.getByRole("textbox", { name: "상품 검색" }), "머그");
+    await waitFor(() => expect(listPaths().some((path) => path.includes("q=%EB%A8%B8%EA%B7%B8"))).toBe(true));
+    const path = listPaths().at(-1)!;
+    expect(path).toContain("page_size=50");
+    expect(path).toContain("ordering=newest");
+    expect(window.location.search).toContain("q=");
+  });
+
+  test("the status segment asks only for that state; 전체 sends no status", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await user.click(screen.getByRole("radio", { name: "사용 안 함" }));
+    await waitFor(() => expect(listPaths().some((path) => path.includes("status=INACTIVE"))).toBe(true));
+    await user.click(screen.getByRole("radio", { name: "전체" }));
+    await waitFor(() => expect(listPaths().some((path) => !path.includes("status="))).toBe(true));
+  });
+
+  test("an empty organization says so and points at [상품 등록]; a filter that finds nothing offers 필터 초기화", async () => {
+    const user = userEvent.setup();
+    screenFor({ initial: initialOk(pageOf([])) });
+    expect(screen.getByText("아직 상품이 없습니다")).toBeTruthy();
+    expect(screen.getByText(/\[상품 등록\]으로 만듭니다/)).toBeTruthy();
+
+    listRoute = (path) => (path.includes("status=INACTIVE") ? ok(rawPage(pageOf([]))) : ok(rawPage(pageOf(rows))));
+    await user.click(screen.getByRole("radio", { name: "사용 안 함" }));
+    expect(await screen.findByText("조건에 맞는 상품이 없습니다")).toBeTruthy();
+    expect(screen.getByText(/상태: 사용 안 함/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "필터 초기화" })).toBeTruthy();
+  });
+
+  test("a failed first read starts in the error state with [다시 시도]", async () => {
+    const user = userEvent.setup();
+    screenFor({ initial: { at, page: null, failure: { kind: "unavailable" } } });
+    expect(screen.getByText("상품 목록을 불러오지 못했습니다")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByRole("link", { name: "머그컵 350 크림" })).toBeTruthy();
+  });
+});
+
+// ---- 등록 -------------------------------------------------------------------------------------------------------
+describe("create", () => {
+  test("opens as a 480px dialog with the focus on the SKU field, the subtitle and the help", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openCreate(user);
+    expect(document.activeElement).toBe(skuBox());
+    expect(within(dialog()).getByText("등록하면 실재고 0개로 재고 화면에 나타납니다.")).toBeTruthy();
+    expect(within(dialog()).getByText("저장하면 대문자로 바뀌고, 이 조직 안에서 하나뿐이어야 합니다.")).toBeTruthy();
+    expect(skuBox().getAttribute("placeholder")).toBe("예: TWL-4080-GY");
+    expect(within(dialog()).getAllByText("필수")).toHaveLength(2);
+    expect(within(dialog()).queryByRole("button", { name: "삭제" })).toBeNull();
+  });
+
+  test("empty required fields send nothing, keep the focus on the pressed button, mark both fields and shake them", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openCreate(user);
+    const shakes = [skuBox(), nameBox()].map((box) => watchShake(box.closest("[data-shake]")!));
+    const button = submitButton("등록");
+    button.focus();
+    await user.click(button);
+
+    expect(sent()).toEqual([]);
+    expect(document.activeElement).toBe(button);
+    expect(skuBox().getAttribute("aria-invalid")).toBe("true");
+    expect(nameBox().getAttribute("aria-invalid")).toBe("true");
+    expect(within(dialog()).getByText("SKU를 입력하세요")).toBeTruthy();
+    expect(within(dialog()).getByText("상품명을 입력하세요")).toBeTruthy();
+    expect(document.querySelector("[data-slot=validation-live]")!.textContent).toContain("SKU: SKU를 입력하세요");
+    // Both empty required fields shake once, from the start (the class is put on and taken off).
+    expect(shakes.map((watch) => watch.count())).toEqual([1, 1]);
+    for (const watch of shakes) watch.stop();
+  });
+
+  test("a saved product closes the dialog, says 「상품을 등록했습니다」, resets the list to the newest and reads it again", async () => {
+    const user = userEvent.setup();
+    screenFor({ search: "?status=INACTIVE" });
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...mug, id: "p-9", sku: "NEW-1", name: "새 상품", hasHistory: false }), 201));
+    await openCreate(user);
+    await user.type(skuBox(), "new-1");
+    await user.type(nameBox(), "새 상품");
+    await user.click(submitButton("등록"));
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "상품 등록" })).toBeNull());
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatchObject({ path: `/api/v1/organizations/${orgId}/products/`, method: "POST", body: { sku: "new-1", name: "새 상품" } });
+    expect(sent()[0].idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await screen.findByText("상품을 등록했습니다")).toBeTruthy();
+    // The filter went back to 전체 and the list was read again (newest first).
+    await waitFor(() => expect(listPaths().some((path) => !path.includes("status=") && path.includes("ordering=newest"))).toBe(true));
+    expect(window.location.search).not.toContain("status=");
+    // The focus is back on the opener.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "상품 등록" }));
+  });
+
+  test("409 SKU_ALREADY_EXISTS: a danger alert and a field error, the input stays and the dialog stays open", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(problem(409, "SKU_ALREADY_EXISTS", { detail: "이 조직에 같은 SKU가 있습니다." }));
+    await openCreate(user);
+    await user.type(skuBox(), "TWL-4080-GY");
+    await user.type(nameBox(), "중복");
+    await user.click(submitButton("등록"));
+
+    const alert = await waitFor(() => {
+      const node = alertOf("sku-exists-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("이미 사용 중인 SKU입니다");
+    expect(alert.textContent).toContain("SKU를 바꿔 다시 등록하세요.");
+    expect(within(dialog()).getByText("이미 있는 SKU입니다")).toBeTruthy();
+    expect(skuBox().value).toBe("TWL-4080-GY");
+    expect(nameBox().value).toBe("중복");
+    expect(screen.queryByText("상품을 등록했습니다")).toBeNull();
+    // Editing the SKU clears the field error.
+    await user.type(skuBox(), "2");
+    expect(within(dialog()).queryByText("이미 있는 SKU입니다")).toBeNull();
+  });
+
+  test("a 400 from the server goes to its field and moves the focus there", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(problem(400, "INVALID_INPUT", { errors: [{ field: "/sku", message: "SKU는 64자 이하로 입력하세요." }] }));
+    await openCreate(user);
+    await user.type(skuBox(), "A");
+    await user.type(nameBox(), "상품");
+    await user.click(submitButton("등록"));
+
+    expect(await within(dialog()).findByText("SKU는 64자 이하로 입력하세요.")).toBeTruthy();
+    expect(document.activeElement).toBe(skuBox());
+  });
+
+  test("while sending the inputs and [취소] are locked and [등록] says 「등록 중」", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    let release: (value: ApiResult) => void = () => {};
+    api.apiWrite.mockReturnValue(new Promise<ApiResult>((resolve) => (release = resolve)));
+    await openCreate(user);
+    await user.type(skuBox(), "A-1");
+    await user.type(nameBox(), "상품");
+    await user.click(submitButton("등록"));
+
+    await waitFor(() => expect(skuBox().readOnly).toBe(true));
+    expect(nameBox().readOnly).toBe(true);
+    expect(within(dialog()).getByRole("button", { name: "취소" }).getAttribute("aria-disabled")).toBe("true");
+    expect(within(dialog()).getByRole("button", { name: /등록 중/ }).getAttribute("aria-busy")).toBe("true");
+    // Esc does not close it while the request is in the air.
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "상품 등록" })).toBeTruthy();
+    await act(async () => release(ok(rawRow({ ...mug, id: "p-9", sku: "A-1", name: "상품" }), 201)));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "상품 등록" })).toBeNull());
+  });
+
+  test("a request with no answer locks the form and offers the one [결과 확인] with the same key and body", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValueOnce(lost);
+    await openCreate(user);
+    await user.type(skuBox(), "A-1");
+    await user.type(nameBox(), "상품");
+    await user.click(submitButton("등록"));
+
+    const pending = await waitFor(() => {
+      const node = alertOf("pending-product-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(pending.textContent).toContain("상품 등록 결과를 아직 확인하지 못했습니다");
+    expect(skuBox().readOnly).toBe(true);
+    expect(within(dialog()).getByRole("button", { name: "등록" }).hasAttribute("disabled")).toBe(true);
+
+    api.apiWrite.mockResolvedValueOnce(ok(rawRow({ ...mug, id: "p-9", sku: "A-1", name: "상품" }), 201));
+    await user.click(within(pending).getByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "상품 등록" })).toBeNull());
+    const [first, second] = sent();
+    expect(second.idempotencyKey).toBe(first.idempotencyKey);
+    expect(second.body).toEqual(first.body);
+    expect(await screen.findByText("상품을 등록했습니다")).toBeTruthy();
+  });
+
+  test("closing with input asks before discarding; [계속 편집] keeps it and 입력 버리고 닫기 closes", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openCreate(user);
+    await user.type(skuBox(), "A-1");
+    await user.click(within(dialog()).getByRole("button", { name: "취소" }));
+
+    const ask = await screen.findByRole("alertdialog", { name: "저장하지 않은 입력을 버릴까요?" });
+    expect(ask.textContent).toContain("이 창을 닫으면 입력 중인 상품(A-1)이 사라집니다.");
+    await user.click(within(ask).getByRole("button", { name: "계속 편집" }));
+    expect(skuBox().value).toBe("A-1");
+
+    await user.keyboard("{Escape}");
+    const again = await screen.findByRole("alertdialog");
+    await user.click(within(again).getByRole("button", { name: "입력 버리고 닫기" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "상품 등록" })).toBeNull());
+    expect(sent()).toEqual([]);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "상품 등록" }));
+  });
+
+  test("an untouched dialog closes at once with Esc", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openCreate(user);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+});
+
+// ---- 수정 -------------------------------------------------------------------------------------------------------
+describe("edit", () => {
+  test("a product with history opens with a read-only SKU (dashed, focusable), the reason, and the focus on the name", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, towel);
+    expect(document.activeElement).toBe(nameBox());
+    expect(skuBox().readOnly).toBe(true);
+    expect(skuBox().disabled).toBe(false);
+    expect(skuBox().value).toBe("TWL-4080-GY");
+    expect(within(dialog()).getByText("입고·주문 이력이 있어 SKU를 바꿀 수 없습니다.")).toBeTruthy();
+    expect(within(dialog()).queryByText("저장하면 대문자로 바뀌고, 이 조직 안에서 하나뿐이어야 합니다.")).toBeNull();
+    expect(nameBox().value).toBe("극세사 수건 40×80 그레이");
+    // The subtitle shows the SKU too (SB-ERP-S10-1440-edit).
+    expect(within(dialog()).getAllByText("TWL-4080-GY").length).toBeGreaterThan(0);
+    // No delete for a product with history.
+    expect(within(dialog()).queryByRole("button", { name: "삭제" })).toBeNull();
+    skuBox().focus();
+    expect(document.activeElement).toBe(skuBox());
+  });
+
+  test("a product without history has an editable SKU, a [삭제] and the 상태 row", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, mug);
+    expect(document.activeElement).toBe(skuBox());
+    expect(skuBox().readOnly).toBe(false);
+    expect(within(dialog()).getByRole("button", { name: "삭제" }).className).toContain("danger");
+    const row = document.querySelector<HTMLElement>("[data-slot=product-status-row]")!;
+    expect(within(row).getByText("사용")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "사용 안 함으로 바꾸기" })).toBeTruthy();
+  });
+
+  test("the [수정] button opens the same dialog and the focus returns to it when it closes", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    const button = within(rowOf("TWL-4080-GY")).getByRole("button", { name: "극세사 수건 40×80 그레이 수정" });
+    await user.click(button);
+    await screen.findByRole("dialog", { name: "상품 수정" });
+    await user.click(within(dialog()).getByRole("button", { name: "취소" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(button);
+  });
+
+  test("saving sends only the changed fields with PATCH, closes, and says 「상품을 수정했습니다」", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...towel, name: "새 이름" })));
+    await openEdit(user, towel);
+    await user.clear(nameBox());
+    await user.type(nameBox(), "새 이름");
+    await user.click(submitButton("저장"));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatchObject({ path: `/api/v1/organizations/${orgId}/products/p-1/`, method: "PATCH", body: { name: "새 이름" } });
+    expect(await screen.findByText("상품을 수정했습니다")).toBeTruthy();
+    await waitFor(() => expect(listPaths().length).toBeGreaterThan(0));
+  });
+
+  test("a changed SKU of a product without history is sent too", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...mug, sku: "MUG-350-CR2" })));
+    await openEdit(user, mug);
+    await user.clear(skuBox());
+    await user.type(skuBox(), "mug-350-cr2");
+    await user.click(submitButton("저장"));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({ sku: "mug-350-cr2" });
+  });
+
+  test("with nothing changed [저장] is not disabled and only closes", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, towel);
+    const save = submitButton("저장");
+    expect(save.hasAttribute("disabled")).toBe(false);
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent()).toEqual([]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  test("an empty name is stopped before sending", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, towel);
+    await user.clear(nameBox());
+    await user.click(submitButton("저장"));
+    expect(sent()).toEqual([]);
+    expect(within(dialog()).getByText("상품명을 입력하세요")).toBeTruthy();
+  });
+
+  test("[사용 안 함으로 바꾸기] sends is_active false, flips the badge and the button, and keeps the dialog open", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...mug, isActive: false })));
+    await openEdit(user, mug);
+    await user.click(within(dialog()).getByRole("button", { name: "사용 안 함으로 바꾸기" }));
+
+    await waitFor(() => expect(within(dialog()).getByRole("button", { name: "사용으로 바꾸기" })).toBeTruthy());
+    expect(sent()[0]).toMatchObject({ method: "PATCH", body: { is_active: false } });
+    const row = document.querySelector<HTMLElement>("[data-slot=product-status-row]")!;
+    expect(within(row).getByText("사용 안 함")).toBeTruthy();
+    expect(await screen.findByText("상품을 사용 안 함으로 바꿨습니다")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "상품 수정" })).toBeTruthy();
+  });
+
+  test("409 PRODUCT_HAS_RESERVATION: a warning in the dialog with the reserved quantity; the state stays", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(problem(409, "PRODUCT_HAS_RESERVATION", { reservedQuantity: 3 }));
+    await openEdit(user, towel);
+    await user.click(within(dialog()).getByRole("button", { name: "사용 안 함으로 바꾸기" }));
+
+    const alert = await waitFor(() => {
+      const node = alertOf("has-reservation-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.getAttribute("data-tone")).toBe("warning");
+    expect(alert.textContent).toContain("사용 안 함으로 바꿀 수 없습니다");
+    expect(alert.textContent).toContain("확정 주문이 이 상품을 3개 예약하고 있습니다. 먼저 해당 주문을 출고하거나 확정을 취소하세요.");
+    expect(within(dialog()).getByRole("button", { name: "사용 안 함으로 바꾸기" })).toBeTruthy();
+  });
+
+  test("[삭제] asks first, then sends DELETE, closes and says 「상품을 삭제했습니다」", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok({ id: "p-2", sku: "MUG-350-CR" }));
+    await openEdit(user, mug);
+    await user.click(within(dialog()).getByRole("button", { name: "삭제" }));
+    const ask = await screen.findByRole("alertdialog");
+    expect(ask.textContent).toContain("「머그컵 350 크림」을 삭제할까요?");
+    expect(sent()).toEqual([]);
+    await user.click(within(ask).getByRole("button", { name: "삭제" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent()[0]).toMatchObject({ path: `/api/v1/organizations/${orgId}/products/p-2/`, method: "DELETE" });
+    expect(await screen.findByText("상품을 삭제했습니다")).toBeTruthy();
+    // The row it was opened from is gone after the next read; the focus does not fall on the body.
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  });
+
+  test("409 PRODUCT_HAS_HISTORY on delete: a warning, the SKU becomes read-only and [삭제] goes away", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(problem(409, "PRODUCT_HAS_HISTORY"));
+    await openEdit(user, mug);
+    await user.click(within(dialog()).getByRole("button", { name: "삭제" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "삭제" }));
+
+    await waitFor(() => expect(alertOf("has-history-alert")).not.toBeNull());
+    expect(skuBox().readOnly).toBe(true);
+    expect(within(dialog()).queryByRole("button", { name: "삭제" })).toBeNull();
+  });
+
+  test("changed text asks before closing; nothing changed does not", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, towel);
+    await user.type(nameBox(), "!");
+    await user.keyboard("{Escape}");
+    const ask = await screen.findByRole("alertdialog");
+    expect(ask.textContent).toContain("고친 내용(");
+    await user.click(within(ask).getByRole("button", { name: "입력 버리고 닫기" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+// ---- 390px ------------------------------------------------------------------------------------------------------
+describe("390px", () => {
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+  });
+
+  test("[상품 등록] is a full-width button under the head and the create form is a full-screen sheet", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    const button = screen.getByRole("button", { name: "상품 등록" });
+    expect(button.className).toContain("w-full");
+    await user.click(button);
+    const sheet = await screen.findByRole("dialog", { name: "상품 등록" });
+    expect(sheet.getAttribute("data-side")).toBe("bottom");
+    expect(document.activeElement).toBe(skuBox());
+    expect(within(sheet).getByRole("button", { name: "닫기" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "취소" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "등록" })).toBeTruthy();
+  });
+
+  test("a row opens the edit sheet and the delete button sits inside the sheet", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await user.click(within(rowOf("MUG-350-CR")).getByRole("link", { name: "머그컵 350 크림" }));
+    const sheet = await screen.findByRole("dialog", { name: "상품 수정" });
+    expect(document.activeElement).toBe(skuBox());
+    expect(within(sheet).getByRole("button", { name: "삭제" })).toBeTruthy();
+  });
+});
+
+// ---- 결과를 모르는 쓰기, 다시 제출, 사라진 상품 ---------------------------------------------------------------------------
+function storePending(action: string, target: string, body: unknown, method: "POST" | "PATCH" | "DELETE") {
+  browserWriteStore().save(
+    { userId, orgId, action, target },
+    {
+      key: "11111111-1111-4111-8111-111111111111",
+      method,
+      path: `/api/v1/organizations/${orgId}/products/${target === "collection" ? "" : `${target}/`}`,
+      body,
+      sentAt: Date.now() - 60_000,
+      recheckUsed: false,
+      leaveMarker: false,
+    },
+  );
+}
+
+describe("unconfirmed writes", () => {
+  test("a stored unconfirmed create (no target) shows its alert in an edit dialog and the dialog still closes", async () => {
+    const user = userEvent.setup();
+    storePending("product-create", "collection", { sku: "A-1", name: "상품" }, "POST");
+    screenFor();
+    await openEdit(user, towel);
+    const pending = await waitFor(() => {
+      const node = alertOf("pending-product-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(pending.textContent).toContain("상품 등록 결과를 아직 확인하지 못했습니다");
+    // Locked, but nothing is in the air: [취소] and Esc close it.
+    expect(nameBox().readOnly).toBe(true);
+    await user.click(within(dialog()).getByRole("button", { name: "취소" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  test("a stored unconfirmed delete of this product shows its alert and Esc closes without asking to discard", async () => {
+    const user = userEvent.setup();
+    storePending("product-delete", mug.id, {}, "DELETE");
+    screenFor();
+    await openEdit(user, mug);
+    const pending = await waitFor(() => {
+      const node = alertOf("pending-product-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(pending.textContent).toContain("상품 삭제 결과를 아직 확인하지 못했습니다");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  test("[결과 확인] of a stored status change resends it and reports the status change, not a rename", async () => {
+    const user = userEvent.setup();
+    storePending("product-update", mug.id, { is_active: false }, "PATCH");
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...mug, isActive: false })));
+    await openEdit(user, mug);
+    const pending = await waitFor(() => {
+      const node = alertOf("pending-product-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    await user.click(within(pending).getByRole("button", { name: "결과 확인" }));
+    expect(await screen.findByText("상품을 사용 안 함으로 바꿨습니다")).toBeTruthy();
+    expect(screen.queryByText("상품을 수정했습니다")).toBeNull();
+    expect(sent()[0]).toMatchObject({ method: "PATCH", body: { is_active: false }, idempotencyKey: "11111111-1111-4111-8111-111111111111" });
+    expect(within(dialog()).getByRole("button", { name: "사용으로 바꾸기" })).toBeTruthy();
+  });
+});
+
+describe("다시 제출", () => {
+  test("a failed security token on a status change is resent as the status change, not as a save", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, mug);
+    await user.type(nameBox(), "!");
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED")).mockResolvedValueOnce(ok(rawRow({ ...mug, isActive: false })));
+    await user.click(within(dialog()).getByRole("button", { name: "사용 안 함으로 바꾸기" }));
+    await user.click(await screen.findByRole("button", { name: /다시 제출/ }));
+
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent().map((call) => call.body)).toEqual([{ is_active: false }, { is_active: false }]);
+    expect(await screen.findByText("상품을 사용 안 함으로 바꿨습니다")).toBeTruthy();
+  });
+
+  test("a failed security token on a delete is resent as the delete", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, mug);
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED")).mockResolvedValueOnce(ok({ id: mug.id, sku: mug.sku }));
+    await user.click(within(dialog()).getByRole("button", { name: "삭제" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "삭제" }));
+    await user.click(await screen.findByRole("button", { name: /다시 제출/ }));
+
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent().map((call) => call.method)).toEqual(["DELETE", "DELETE"]);
+    expect(await screen.findByText("상품을 삭제했습니다")).toBeTruthy();
+  });
+
+  test("a failed security token on a save is resent as the save", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, towel);
+    await user.type(nameBox(), "!");
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED")).mockResolvedValueOnce(ok(rawRow({ ...towel, name: `${towel.name}!` })));
+    await user.click(submitButton("저장"));
+    await user.click(await screen.findByRole("button", { name: /다시 제출/ }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent().map((call) => call.body)).toEqual([{ name: `${towel.name}!` }, { name: `${towel.name}!` }]);
+  });
+});
+
+describe("a product that is gone", () => {
+  test("404 on a write says it was already deleted (not the admin-only sentence), reads the list again and locks the actions", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(problem(404, "NOT_FOUND"));
+    await openEdit(user, mug);
+    await user.type(nameBox(), "!");
+    await user.click(submitButton("저장"));
+
+    const alert = await waitFor(() => {
+      const node = alertOf("product-gone-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("이 상품은 이미 삭제되었습니다.");
+    expect(within(dialog()).queryByText(/관리자만 할 수 있습니다/)).toBeNull();
+    await waitFor(() => expect(listPaths().length).toBeGreaterThan(0));
+    expect(within(dialog()).getByRole("button", { name: "저장" }).hasAttribute("disabled")).toBe(true);
+    expect(within(dialog()).getByRole("button", { name: "사용 안 함으로 바꾸기" }).hasAttribute("disabled")).toBe(true);
+    // The dialog still closes (the unsaved edit is not asked about: the product is gone).
+    await user.click(within(dialog()).getByRole("button", { name: "취소" }));
+    const ask = await screen.findByRole("alertdialog");
+    await user.click(within(ask).getByRole("button", { name: "입력 버리고 닫기" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+describe("an answer the screen cannot read", () => {
+  test("a status change whose body is not a product still flips the badge and the toast to the value that was asked", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok({}));
+    await openEdit(user, mug);
+    await user.click(within(dialog()).getByRole("button", { name: "사용 안 함으로 바꾸기" }));
+
+    expect(await within(dialog()).findByRole("button", { name: "사용으로 바꾸기" })).toBeTruthy();
+    const row = document.querySelector<HTMLElement>("[data-slot=product-status-row]")!;
+    expect(within(row).getByText("사용 안 함")).toBeTruthy();
+    expect(await screen.findByText("상품을 사용 안 함으로 바꿨습니다")).toBeTruthy();
+  });
+
+  test("turning it back on with an unreadable body says it is on", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok({}));
+    await openEdit(user, blanket);
+    await user.click(within(dialog()).getByRole("button", { name: "사용으로 바꾸기" }));
+    expect(await screen.findByText("상품을 사용으로 바꿨습니다")).toBeTruthy();
+    expect(await within(dialog()).findByRole("button", { name: "사용 안 함으로 바꾸기" })).toBeTruthy();
+  });
+});

@@ -162,6 +162,12 @@ export function skuSearchPath(orgId: string, prefix: string): string {
   return `${base(orgId)}stock-balances/?${query.toString()}`;
 }
 
+// ERP-S07's reference read of a draft line (판매 가능 (참고)): the same read as skuSearchPath, but it also returns products that are
+// switched off (include_inactive=1) so a line keeps its number and the page can say the product is off before the confirm.
+export function referenceSearchPath(orgId: string, prefix: string): string {
+  return `${skuSearchPath(orgId, prefix)}&include_inactive=1`;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The SKU picker modal (Decisions 147, 148, 150): one list read, GET stock-balances/, 8 rows a page.
 

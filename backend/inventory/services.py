@@ -55,18 +55,18 @@ def receive(organization_id, membership, product_id, quantity):
     """입고 한 건: Receipt 1행, RECEIPT 원장 1행, 잔고 on_hand 증가를 한 트랜잭션에 쓴다.
 
     - 현재 조직에 없는 상품은 404(다른 조직의 상품도 같다).
-    - Organization 행을 FOR NO KEY UPDATE로 잠그고 입고 번호(RC-{YYYY}-{6자리})를 만든다. 잠금 순서는 조직 행, 잔고 행이다.
+    - Organization 행을 FOR NO KEY UPDATE로 잠그고 입고 번호(RC-{YYYY}-{6자리})를 만든다. 잠금 순서는 조직 행, 상품 행, 잔고 행이다.
     - 잔고 행을 FOR UPDATE로 잠근다. 행이 없으면 거래 계약 위반이므로 500 STORAGE_INTEGRITY_ERROR다.
     - 결과 on_hand가 저장 상한을 넘으면 400 INVALID_INPUT(/quantity)이고 아무것도 바꾸지 않는다.
     """
     if membership.org_id != organization_id:
         raise ValueError("멤버십이 요청한 조직과 다릅니다.")
 
-    product = Product.objects.filter(org_id=organization_id, id=product_id).first()
+    # 잠금 순서: 조직 행 -> 상품 행 -> 잔고 행. 상품 행을 잠가 두면 같은 상품의 삭제와 겹쳐도 삭제가 먼저 끝난 뒤에는 404로 읽힌다.
+    Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+    product = Product.objects.select_for_update(no_key=True).filter(org_id=organization_id, id=product_id).first()
     if product is None:
         raise NotFound()
-
-    Organization.objects.select_for_update(no_key=True).get(id=organization_id)
     balance_rows = StockBalance.objects.filter(org_id=organization_id, product_id=product.id)
     balance = balance_rows.select_for_update().first()
     if balance is None:

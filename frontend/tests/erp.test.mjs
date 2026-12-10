@@ -19,6 +19,9 @@ import {
 
 const product = { id: "11111111-1111-4111-8111-111111111111", sku: "A-01", name: "가상 상품" };
 
+// A row of the product screen's list (ERP-S10).
+const productRow = { ...product, is_active: true, has_history: false, created_at: "2026-11-18T01:00:00Z" };
+
 const balancePage = {
   count: 1, next_cursor: null, previous_cursor: null,
   results: [{ product, on_hand: 1, reserved: 0, available: 1, updated_at: "2026-12-02T09:00:00Z" }],
@@ -123,19 +126,28 @@ function everyBreakIsRejected(parse, valid, label, optional = []) {
 // Value: protects=a number the server did not send is never drawn; fails_when=a parser skips a
 // field or accepts another type; no_claim=the real backend (the shapes are copied from it).
 test("a response with every field of the documented shape parses, and any missing or mistyped field makes it unknown", () => {
+  // is_active only comes with the order page's read that includes inactive products: a body without it is an active product.
   everyBreakIsRejected(parseStockBalancePage, balancePage, "stock balances");
+  everyBreakIsRejected(parseStockBalancePage, { ...balancePage, results: [{ ...balancePage.results[0], is_active: false }] }, "inactive stock balances", ["results.0.is_active"]);
   everyBreakIsRejected(parseStockMovementPage, movementPage, "stock movements");
   everyBreakIsRejected(parseReceipt, receipt, "receipt", ["receipt_no"]);
   everyBreakIsRejected(parseOrderPage, orderPage, "order list");
   everyBreakIsRejected(parseOrderDetail, orderDetail, "order detail");
-  everyBreakIsRejected(parseProductPage, { count: 1, next_cursor: null, previous_cursor: null, results: [product] }, "products");
+  everyBreakIsRejected(parseProductPage, { count: 1, next_cursor: null, previous_cursor: null, results: [productRow] }, "products");
   everyBreakIsRejected(parseShipBatch, { orders: [{ id: "o-1", version: 4 }] }, "ship batch");
+});
+
+test("a product row of the product screen is a camel-cased copy and keeps the inactive state", () => {
+  assert.deepEqual(parseProductPage({ count: 1, next_cursor: null, previous_cursor: "Ab-_9Zz0", results: [{ ...productRow, is_active: false, has_history: true }] }), {
+    count: 1, nextCursor: null, previousCursor: "Ab-_9Zz0",
+    results: [{ ...product, isActive: false, hasHistory: true, createdAt: "2026-11-18T01:00:00Z" }],
+  });
 });
 
 test("parsed values are camel-cased copies of the documented fields", () => {
   assert.deepEqual(parseStockBalancePage(balancePage), {
     count: 1, nextCursor: null, previousCursor: null,
-    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z" }],
+    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z", isActive: true }],
   });
   const movements = parseStockMovementPage(movementPage);
   assert.equal(movements.nextCursor, "Ab-_9Zz0");
@@ -377,6 +389,9 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     cancel: ["확정 취소", "POST", "orders/o-1/cancel/", "read-order", false, "order-detail"],
     "draft-delete": ["초안 삭제", "DELETE", "orders/o-1/", "resend", false, "orders"],
     rewrite: ["다시 작성", "POST", "orders/", "resend", false, "order-detail"],
+    "product-create": ["상품 등록", "POST", "products/", "resend", false, "products"],
+    "product-update": ["상품 수정", "PATCH", "products/o-1/", "resend", false, "products"],
+    "product-delete": ["상품 삭제", "DELETE", "products/o-1/", "resend", false, "products"],
   });
   // D18: confirm is done at CONFIRMED or beyond, ship only at SHIPPED. An edit is never read.
   // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect.
