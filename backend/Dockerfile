@@ -25,6 +25,7 @@ COPY manage.py ./
 COPY config ./config
 COPY organizations ./organizations
 COPY catalog ./catalog
+COPY customers ./customers
 COPY inventory ./inventory
 COPY sales ./sales
 COPY idempotency ./idempotency
