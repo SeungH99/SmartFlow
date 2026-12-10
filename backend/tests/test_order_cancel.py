@@ -494,6 +494,21 @@ def test_invalid_body_is_400_with_pointers_and_changes_nothing(seller, body, fie
     assert snapshot() == before
 
 
+@pytest.mark.parametrize("escape", ["\\u0000", "a\\u0000b", "\\ud800", "x\\udfffy"], ids=["nul", "nul-inside", "lone-high-surrogate", "lone-low-surrogate"])
+def test_a_note_with_nul_or_a_lone_surrogate_is_400_not_500(seller, escape):
+    # PostgreSQL cannot store NUL, and a lone surrogate cannot be encoded as UTF-8: both would be a 500 at the UPDATE.
+    browser, token = seller
+    order = confirmed((TWL, 1))
+    before = snapshot()
+    body = Raw('{"version": 2, "note": "' + escape + '"}')
+
+    problem = assert_problem(send(browser, token, "post", cancel_url(order.id), body, new_key()), 400, "INVALID_INPUT")
+
+    assert [error["field"] for error in problem["errors"]] == ["/note"]
+    assert snapshot() == before
+    assert_cancel_books()
+
+
 def test_a_note_at_the_limit_is_accepted_and_counts_characters(seller):
     browser, token = seller
     order = confirmed((TWL, 1))

@@ -177,11 +177,22 @@ def read_version_body(data):
     return version
 
 
+def is_storable_text(text):
+    """NUL이 없고 UTF-8로 쓸 수 있는 문자열이면 True(config.query_params의 검색어 검사와 같은 규칙)."""
+    if "\x00" in text:
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def read_cancel_body(data):
     """확정 취소의 본문 {"version": n, "note": "..."}의 형식을 검증한다(R15). note는 선택이다.
 
     note는 문자열만 받고(null은 없는 것과 같다) 앞뒤 공백을 뺀 글자 수가 MAX_CANCEL_NOTE 이하여야 한다.
-    돌려주는 값은 (version, note)이고 note가 없거나 공백뿐이면 None이다.
+    NUL이나 짝 없는 서로게이트가 있으면 400(/note)이다. 돌려주는 값은 (version, note)이고 note가 없거나 공백뿐이면 None이다.
     """
     if not isinstance(data, dict):
         raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
@@ -196,7 +207,10 @@ def read_cancel_body(data):
             note = None
         else:
             note = note.strip()
-            if len(note) > MAX_CANCEL_NOTE:
+            if not is_storable_text(note):
+                # NUL은 PostgreSQL이 문자열로 받지 못하고, 짝 없는 서로게이트(U+D800)는 UTF-8로 쓸 수 없다. 둘 다 UPDATE에서 500이 된다.
+                errors.append({"field": "/note", "message": "사용할 수 없는 문자가 있습니다."})
+            elif len(note) > MAX_CANCEL_NOTE:
                 errors.append(
                     {"field": "/note", "message": f"사유 메모는 {MAX_CANCEL_NOTE}자 이하로 입력하세요."}
                 )

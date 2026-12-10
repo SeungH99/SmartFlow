@@ -349,11 +349,12 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
   // 1.0 기능 1. 초안 삭제는 지운 뒤의 재시도가 저장된 200을 재생하므로(서버가 키로 먼저 찾는다) 결과 확인은 같은 키로 다시 보낸다.
   "draft-delete": {
     label: "초안 삭제", method: "DELETE", path: (target) => `orders/${encodeURIComponent(target)}/`, recheck: "resend",
-    leaveMarker: false, conflictDestination: "order-detail",
+    leaveMarker: false, conflictDestination: "orders",
   },
   confirm: {
     label: "주문 확정", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/confirm/`,
-    recheck: "read-order", doneStatuses: ["CONFIRMED", "SHIPPED"], leaveMarker: false, conflictDestination: "order-detail",
+    // A cancelled order was confirmed first (only a CONFIRMED order is cancelled), so the confirm took effect.
+    recheck: "read-order", doneStatuses: ["CONFIRMED", "SHIPPED", "CANCELLED"], leaveMarker: false, conflictDestination: "order-detail",
   },
   cancel: {
     label: "확정 취소", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/cancel/`,

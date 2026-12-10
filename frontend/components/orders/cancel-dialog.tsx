@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 // ERP-S07 확정 취소 확인(SB-ERP-S07-1440-cancel, -390-cancel, Decisions 154, 159)과 초안 삭제 확인(SB-ERP-S07-1440-delete).
 //
 // 확정 취소: ERP-S08 출고 확인과 같은 틀이다. 768px 이상은 대화상자(최대 480px), 그보다 좁으면 전체 화면 시트다(Decisions 159).
-// 본문은 안내 한 문장, 「SKU · 풀릴 예약 n개」 표, 사유 메모(선택, 이력에 남는다)이고 바닥은 [돌아가기] · [확정 취소](danger)다.
+// 본문은 안내 한 문장, 「SKU · 풀릴 예약 n개」 표, 사유 메모(선택, 주문 상세에 남는다)이고 바닥은 [돌아가기] · [확정 취소](danger)다.
 // 열면 포커스는 [돌아가기]에 있다. Esc와 [돌아가기]는 닫고 포커스를 [확정 취소] 버튼으로 돌려준다(페이지가 정한다: onCloseAutoFocus).
 // 요청이 날아가는 동안(sending)은 입력과 [돌아가기]가 잠기고 [확정 취소]는 aria-busy, 라벨 「취소 중」이다. Esc도 닫지 않는다.
 // 상태가 바뀌어 거절된 요청(409)은 이 대화상자 안에 warning 알림으로 보이고 바닥에는 [닫기] 하나만 남는다(SB-09-2 142와 같다).
@@ -209,7 +209,7 @@ export function CancelDialog({ open, onOpenChange, orderNo, organizationName, li
           }}
         />
         <p id={noteHelpId} className="m-0 text-caption text-muted">
-          이력에 남습니다.
+          주문 상세에 남습니다.
         </p>
       </div>
     </>

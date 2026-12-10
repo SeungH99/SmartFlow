@@ -321,6 +321,9 @@ function OrderView({
     takeServerOrder,
     focusTitle,
     keyConflictHref: orderDetailHref(orgId, orderId),
+    // 이 주문의 저장, 확정, 출고가 날아가는 중이거나 결과를 모른다(locked가 둘 다 뜻한다).
+    otherWriteHeld: update.locked || confirm.locked || ship.locked,
+    shownLineCount: editable ? shownCount : order.lines.length,
     onStart: () => {
       setFlash(null);
       setConfirmedNote(false);
@@ -436,7 +439,8 @@ function OrderView({
     if (conflict) (conflictAlert.current ?? document.getElementById("page-title"))?.focus();
   }, [conflict]);
   // The note shows once the page has read the confirmed order (the alert is not drawn over a draft), so the focus waits for it.
-  const confirmedShown = confirmedNote && order.status !== "DRAFT";
+  // 확정 직후의 알림은 확정된(또는 그 뒤 출고된) 주문에만 보인다. 그 사이 다른 사람이 취소했으면 취소됨 상태만 보인다.
+  const confirmedShown = confirmedNote && (order.status === "CONFIRMED" || order.status === "SHIPPED");
   const shippedShown = shippedNote && order.status === "SHIPPED";
   useEffect(() => {
     if (confirmedShown) successAlert.current?.focus();

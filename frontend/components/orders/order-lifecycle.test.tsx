@@ -223,7 +223,7 @@ describe("확정 취소 대화상자", () => {
     ]);
     const note = within(dialog).getByRole("textbox", { name: /사유 메모/ }) as HTMLInputElement;
     expect(note.getAttribute("aria-describedby")).toBeTruthy();
-    expect(document.getElementById(note.getAttribute("aria-describedby")!)!.textContent).toBe("이력에 남습니다.");
+    expect(document.getElementById(note.getAttribute("aria-describedby")!)!.textContent).toBe("주문 상세에 남습니다.");
     expect(dialog.textContent).toContain("(선택)");
     expect(note.required).toBe(false);
     // 「돌아가기」 · 「확정 취소」 danger, with the focus on the first (not the destructive one).
@@ -457,6 +457,98 @@ describe("확정 취소 대화상자", () => {
   });
 });
 
+describe("another write on the same order holds [확정 취소] and [초안 삭제], and the other way round", () => {
+  test("a ship whose result is not known disables [확정 취소]", async () => {
+    const user = userEvent.setup();
+    render(tree("ADMIN"));
+    await loaded();
+    api.apiWrite.mockResolvedValue(lost);
+    await user.click(screen.getByRole("button", { name: "전체 출고" }));
+    const dialog = await screen.findByRole("dialog", { name: "주문 전체 출고" });
+    await user.click(await within(dialog).findByRole("button", { name: "전체 출고 기록" }));
+    await waitFor(() => expect(slot("pending-order-alert")).not.toBeNull());
+    expect((screen.getByRole("button", { name: "확정 취소" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("a ship in the air disables [확정 취소]", async () => {
+    const user = userEvent.setup();
+    render(tree("ADMIN"));
+    await loaded();
+    let release: (result: ApiResult) => void = () => {};
+    api.apiWrite.mockImplementation(() => new Promise<ApiResult>((resolve) => (release = resolve)));
+    await user.click(screen.getByRole("button", { name: "전체 출고" }));
+    const dialog = await screen.findByRole("dialog", { name: "주문 전체 출고" });
+    await user.click(await within(dialog).findByRole("button", { name: "전체 출고 기록" }));
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalled());
+    expect(pageButton("확정 취소").disabled).toBe(true);
+    release(lost);
+  });
+
+  test("a confirm in the air disables [초안 삭제] (and an unconfirmed one keeps it disabled)", async () => {
+    current = draftBody();
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    let release: (result: ApiResult) => void = () => {};
+    api.apiWrite.mockImplementation(() => new Promise<ApiResult>((resolve) => (release = resolve)));
+    await user.click(screen.getByRole("button", { name: "주문 확정" }));
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalled());
+    expect((screen.getByRole("button", { name: "초안 삭제" }) as HTMLButtonElement).disabled).toBe(true);
+    release(lost);
+    await waitFor(() => expect(slot("pending-order-alert")).not.toBeNull());
+    expect((screen.getByRole("button", { name: "초안 삭제" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("a draft save in the air disables [초안 삭제]", async () => {
+    current = draftBody();
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    let release: (result: ApiResult) => void = () => {};
+    api.apiWrite.mockImplementation(() => new Promise<ApiResult>((resolve) => (release = resolve)));
+    const quantity = await screen.findByRole("textbox", { name: "1행 TWL-4001 수량" });
+    await user.clear(quantity);
+    await user.type(quantity, "7");
+    await user.click(screen.getByRole("button", { name: "초안 저장" }));
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalled());
+    expect((screen.getByRole("button", { name: "초안 삭제" }) as HTMLButtonElement).disabled).toBe(true);
+    release(lost);
+  });
+
+  test("a cancel in the air holds [전체 출고] (and its unknown result keeps it held)", async () => {
+    const user = userEvent.setup();
+    render(tree("ADMIN"));
+    await loaded();
+    let release: (result: ApiResult) => void = () => {};
+    api.apiWrite.mockImplementation(() => new Promise<ApiResult>((resolve) => (release = resolve)));
+    const dialog = await openCancel(user);
+    await user.click(within(dialog).getByRole("button", { name: "확정 취소" }));
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalled());
+    expect(pageButton("전체 출고").disabled).toBe(true);
+    release(lost);
+    await waitFor(() => expect(slot("pending-order-alert")).not.toBeNull());
+    expect((screen.getByRole("button", { name: "전체 출고" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("a delete in the air holds [주문 확정] and the editor", async () => {
+    current = draftBody();
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    let release: (result: ApiResult) => void = () => {};
+    api.apiWrite.mockImplementation(() => new Promise<ApiResult>((resolve) => (release = resolve)));
+    await user.click(screen.getByRole("button", { name: "초안 삭제" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "초안 삭제" }));
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalled());
+    expect(pageButton("주문 확정").disabled).toBe(true);
+    release(lost);
+    await waitFor(() => expect(slot("pending-order-alert")).not.toBeNull());
+    expect((screen.getByRole("button", { name: "주문 확정" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("textbox", { name: "1행 TWL-4001 수량" }) as HTMLInputElement).readOnly).toBe(true);
+  });
+});
+
 describe("초안 삭제", () => {
   test("it opens an alert dialog with the numbers of the draft and the focus on [돌아가기]; [돌아가기] and Esc send nothing and return the focus to [초안 삭제]", async () => {
     current = draftBody();
@@ -473,6 +565,35 @@ describe("초안 삭제", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "초안 삭제" }));
     expect(api.apiWrite).not.toHaveBeenCalled();
+  });
+
+  test("the count in the dialog is the one on the screen: a line the person removed from the editor is not counted", async () => {
+    current = draftBody();
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.click(await screen.findByRole("button", { name: "3행 TWL-4004 삭제" }));
+    await user.click(screen.getByRole("button", { name: "초안 삭제" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("입력한 품목 2개가 모두 사라집니다.");
+  });
+
+  test("409 IDEMPOTENCY_KEY_CONFLICT on a delete leads to the order list (the deleted order has no detail)", async () => {
+    current = draftBody();
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    api.apiWrite.mockImplementation(async () => problem(409, "IDEMPOTENCY_KEY_CONFLICT"));
+    await user.click(screen.getByRole("button", { name: "초안 삭제" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "초안 삭제" }));
+    const alert = await waitFor(() => {
+      const node = slot("key-conflict-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("먼저 보낸 초안 삭제 요청과 내용이 다릅니다");
+    expect(within(alert).getByRole("link", { name: "원래 요청 결과 보기" }).getAttribute("href")).toBe(`/o/${orgId}/orders`);
   });
 
   test("the send: DELETE with the version of the page and a UUID key; on success the toast is left for the list and the page goes to the list", async () => {

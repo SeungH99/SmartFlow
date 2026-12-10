@@ -786,6 +786,28 @@ describe("a result that is not known", () => {
     expect(slot("pending-order-alert")).toBeNull();
   });
 
+  test("confirm: a lost confirm and then someone cancelled the order: the check reads CANCELLED, sends nothing again and does not say 「주문을 확정했습니다」", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    api.apiWrite.mockResolvedValue(lost);
+    await user.click(confirmButton());
+    const pending = await shown("pending-order-alert");
+
+    current = orderBody({
+      status: "CANCELLED",
+      version: 5,
+      confirmed_at: "2026-12-03T06:00:00Z",
+      cancelled_at: "2026-12-03T06:10:00Z",
+      cancelled_by: { user_id: "user-2", display_name: "이하준" },
+    });
+    await user.click(within(pending).getByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("주문 SO-2026-001286 취소됨"));
+    expect(api.apiWrite).toHaveBeenCalledTimes(1);
+    expect(slot("pending-order-alert")).toBeNull();
+    expect(slot("confirm-success-alert")).toBeNull();
+  });
+
   test("confirm: when the order still shows a DRAFT the check sends the confirm once more with the same key", async () => {
     const user = userEvent.setup();
     render(tree("SALES"));

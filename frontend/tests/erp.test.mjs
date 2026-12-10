@@ -375,11 +375,12 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     ship: ["출고", "POST", "orders/o-1/ship/", "read-order", false, "order-detail"],
     "ship-batch": ["출고", "POST", "orders/ship-batch/", "resend", false, "orders"],
     cancel: ["확정 취소", "POST", "orders/o-1/cancel/", "read-order", false, "order-detail"],
-    "draft-delete": ["초안 삭제", "DELETE", "orders/o-1/", "resend", false, "order-detail"],
+    "draft-delete": ["초안 삭제", "DELETE", "orders/o-1/", "resend", false, "orders"],
     rewrite: ["다시 작성", "POST", "orders/", "resend", false, "order-detail"],
   });
   // D18: confirm is done at CONFIRMED or beyond, ship only at SHIPPED. An edit is never read.
-  assert.deepEqual(writeActions.confirm.doneStatuses, ["CONFIRMED", "SHIPPED"]);
+  // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect.
+  assert.deepEqual(writeActions.confirm.doneStatuses, ["CONFIRMED", "SHIPPED", "CANCELLED"]);
   assert.deepEqual(writeActions.ship.doneStatuses, ["SHIPPED"]);
   assert.deepEqual(writeActions.cancel.doneStatuses, ["CANCELLED"]);
   assert.equal(writeActions["draft-update"].doneStatuses, undefined);

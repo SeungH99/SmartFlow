@@ -49,8 +49,12 @@ type Handlers = {
   // 서버가 돌려준 주문을 캐시에 넣고 주문과 이력을 다시 읽는다.
   takeServerOrder: (data: unknown) => Promise<void>;
   focusTitle: () => void;
-  // [원래 요청 결과 보기]가 가는 곳.
+  // [원래 요청 결과 보기]가 가는 곳(확정 취소는 이 주문의 상세, 초안 삭제는 지운 주문의 상세가 없으니 목록).
   keyConflictHref: string;
+  // 이 주문의 다른 쓰기(저장, 확정, 출고)가 날아가는 중이거나 결과를 모른다: [확정 취소]와 [초안 삭제]를 막는다.
+  otherWriteHeld: boolean;
+  // 화면에 보이는 품목 수. 저장하지 않은 수정이 있으면 저장된 수와 다르다(삭제 대화상자가 이 수를 쓴다).
+  shownLineCount: number;
   // 이 훅의 쓰기가 시작되면 페이지의 다른 결과 알림을 지운다.
   onStart: () => void;
 };
@@ -85,7 +89,7 @@ function conflictViewOf(
 }
 
 export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
-  const { order, orgId, userId, orderId, role, organizationName, backHref, keyConflictHref } = handlers;
+  const { order, orgId, userId, orderId, role, organizationName, backHref, keyConflictHref, otherWriteHeld, shownLineCount } = handlers;
   const latest = useRef(handlers);
   latest.current = handlers;
 
@@ -355,7 +359,7 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
         ref={cancelButton}
         aria-haspopup="dialog"
         onClick={openCancel}
-        disabled={cancelHeld || deleteState.write.locked || cancelState.sending}
+        disabled={cancelHeld || deleteState.write.locked || cancelState.sending || otherWriteHeld}
         className="text-danger-text hover:text-danger-text max-md:min-w-0 max-md:flex-1"
       >
         확정 취소
@@ -366,7 +370,7 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
         ref={deleteButton}
         aria-haspopup="dialog"
         onClick={openDelete}
-        disabled={deleteHeld || cancelState.write.locked}
+        disabled={deleteHeld || cancelState.write.locked || otherWriteHeld}
         className="text-danger-text hover:text-danger-text"
       >
         <Icon icon={Trash2} />
@@ -416,7 +420,7 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
         unconfirmed={deleteState.unconfirmed}
         checking={deleteState.checking}
         alertRef={deleteAlert}
-        keyHref={keyConflictHref}
+        keyHref={ordersListHref(orgId)}
         problem={deleteOutcome?.problem}
         requestId={deleteOutcome?.requestId}
         onResubmit={() => void sendDelete()}
@@ -454,7 +458,7 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
         organizationName={organizationName}
         lines={order.lines}
         sending={cancelState.sending}
-        blocked={cancelHeld}
+        blocked={cancelHeld || otherWriteHeld}
         conflict={cancelConflict}
         onConfirm={(note) => void sendCancel(note)}
         onCloseAutoFocus={afterCancelClose}
@@ -469,9 +473,9 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
           }
         }}
         orderNo={order.orderNo}
-        lineCount={order.lines.length}
+        lineCount={shownLineCount}
         sending={deleteState.sending}
-        blocked={deleteHeld || leaveHref !== null}
+        blocked={deleteHeld || otherWriteHeld || leaveHref !== null}
         conflict={deleteConflict}
         onConfirm={() => void sendDelete()}
         onCloseAutoFocus={afterDeleteClose}
