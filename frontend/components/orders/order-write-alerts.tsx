@@ -75,8 +75,9 @@ export function WriteAlerts({
       )}
       {status === "settled" && kind === "not-sent" && <NotSentAlert alertRef={alertRef} label={name} order={order} />}
       {status === "settled" &&
-        // PRODUCT_INACTIVE has its own alert on the order page (the lines carry the message).
+        // PRODUCT_INACTIVE and UNIT_PRICE_REQUIRED have their own alerts on the order page (the lines carry the message).
         problem?.code !== "PRODUCT_INACTIVE" &&
+        problem?.code !== "UNIT_PRICE_REQUIRED" &&
         (kind === "rejected" ||
           (kind === "business-conflict" && problem?.code !== "INSUFFICIENT_STOCK" && problem?.code !== "ORDER_STATE_CONFLICT")) && (
           <RejectedAlert alertRef={alertRef} detail={problem?.detail} requestId={requestId} code={problem?.code} status={problem?.status} />

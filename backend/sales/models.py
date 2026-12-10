@@ -111,9 +111,15 @@ class OrderLine(models.Model):
     # 요청 lines 배열의 1부터 센 위치이고 표시 순서다(사용자 결정 2026-12-08). 수정 중 순서를 바꾸면
     # 중간 상태에서 충돌하므로 유일 제약은 두지 않는다.
     position = models.PositiveSmallIntegerField()
+    # 1.0 기능 7: 판매 단가(정수 원). 초안은 비어도 저장되고(NULL) 확정은 모든 품목에 단가가 있어야 한다. 확정 뒤에는 품목이 바뀌지 않는다.
+    unit_price = models.BigIntegerField(null=True)
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=models.Q(unit_price__isnull=True) | models.Q(unit_price__gte=0),
+                name="order_line_unit_price_nonnegative",
+            ),
             models.CheckConstraint(
                 condition=models.Q(quantity__gte=1) & models.Q(quantity__lte=MAX_LINE_QUANTITY),
                 name="order_line_quantity_range",

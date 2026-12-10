@@ -195,9 +195,10 @@ finish
 
 begin "7. 거래(입고, 초안, 확정)"
 login sales-a
-out=$(call warehouse-a POST "$(org)/receipts/" "{\"product_id\":\"$product_id\",\"quantity\":5}" "$(uuid4)")
+# 1.0 기능 7: 새 입고는 매입 단가(unit_cost)가, 확정할 주문은 모든 품목의 판매 단가(unit_price)가 있어야 한다.
+out=$(call warehouse-a POST "$(org)/receipts/" "{\"product_id\":\"$product_id\",\"quantity\":5,\"unit_cost\":5600}" "$(uuid4)")
 expect "$out" 201 "입고 5"
-out=$(call sales-a POST "$(org)/orders/" "{\"lines\":[{\"product_id\":\"$product_id\",\"quantity\":2}]}" "$(uuid4)")
+out=$(call sales-a POST "$(org)/orders/" "{\"lines\":[{\"product_id\":\"$product_id\",\"quantity\":2,\"unit_price\":8900}]}" "$(uuid4)")
 expect "$out" 201 "주문 초안"
 order_id=$(jstr "$(body_of "$out")" id)
 [ -n "$order_id" ] || fail "주문 ID를 읽지 못했습니다."

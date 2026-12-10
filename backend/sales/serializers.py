@@ -3,6 +3,7 @@ from django.db.models.functions import Coalesce
 from rest_framework import serializers
 
 from catalog.serializers import ProductSerializer
+from config.money import line_amount
 from config.serializer_fields import UtcDateTimeField
 from customers.serializers import CustomerRefSerializer
 from inventory.serializers import ActorSerializer
@@ -63,6 +64,12 @@ class OrderLineSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True)
     product = ProductSerializer(read_only=True)
     quantity = serializers.IntegerField(read_only=True)
+    # 1.0 기능 7: 판매 단가(정수 원, 없으면 null)와 서버가 계산한 품목 금액(수량 x 단가, 단가가 없으면 null).
+    unit_price = serializers.IntegerField(read_only=True, allow_null=True)
+    line_amount = serializers.SerializerMethodField()
+
+    def get_line_amount(self, line):
+        return line_amount(line.quantity, line.unit_price)
 
 
 class OrderDetailSerializer(serializers.Serializer):
@@ -77,6 +84,8 @@ class OrderDetailSerializer(serializers.Serializer):
     version = serializers.IntegerField(read_only=True)
     customer = CustomerRefSerializer(read_only=True, allow_null=True)
     lines = OrderLineSerializer(many=True, read_only=True)
+    # 1.0 기능 7: 단가가 있는 품목의 금액 합계. 단가가 있는 품목이 하나도 없으면 null이다(확정된 주문은 모든 품목에 단가가 있다).
+    order_total = serializers.SerializerMethodField()
     created_at = UtcDateTimeField(read_only=True)
     updated_at = UtcDateTimeField(read_only=True)
     confirmed_at = UtcDateTimeField(read_only=True)
@@ -86,6 +95,11 @@ class OrderDetailSerializer(serializers.Serializer):
     cancelled_by = ActorSerializer(source="cancelled_by_user", read_only=True, allow_null=True)
     cancel_note = serializers.CharField(read_only=True, allow_null=True)
     movements_url = serializers.SerializerMethodField()
+
+    def get_order_total(self, order):
+        amounts = [line_amount(line.quantity, line.unit_price) for line in order.lines.all()]
+        priced = [amount for amount in amounts if amount is not None]
+        return sum(priced) if priced else None
 
     def get_movements_url(self, order):
         # 호스트 없는 경로 문자열이다.

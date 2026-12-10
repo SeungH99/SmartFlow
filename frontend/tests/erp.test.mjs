@@ -142,14 +142,14 @@ test("a response with every field of the documented shape parses, and any missin
 test("a product row of the product screen is a camel-cased copy and keeps the inactive state", () => {
   assert.deepEqual(parseProductPage({ count: 1, next_cursor: null, previous_cursor: "Ab-_9Zz0", results: [{ ...productRow, is_active: false, has_history: true }] }), {
     count: 1, nextCursor: null, previousCursor: "Ab-_9Zz0",
-    results: [{ ...product, isActive: false, hasHistory: true, createdAt: "2026-11-18T01:00:00Z" }],
+    results: [{ ...product, isActive: false, hasHistory: true, createdAt: "2026-11-18T01:00:00Z", defaultPrice: null }],
   });
 });
 
 test("parsed values are camel-cased copies of the documented fields", () => {
   assert.deepEqual(parseStockBalancePage(balancePage), {
     count: 1, nextCursor: null, previousCursor: null,
-    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z", isActive: true }],
+    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z", isActive: true, defaultPrice: null }],
   });
   const movements = parseStockMovementPage(movementPage);
   assert.equal(movements.nextCursor, "Ab-_9Zz0");
@@ -164,7 +164,7 @@ test("parsed values are camel-cased copies of the documented fields", () => {
     type: "SALES_ORDER", orderId: orderMovementRow.source.order_id, orderLineId: orderMovementRow.source.order_line_id, orderNo: "SO-2026-000001",
   });
   assert.deepEqual(parseReceipt(receipt), {
-    id: receipt.id, receiptNo: "RC-2026-000001", product, quantity: 120,
+    id: receipt.id, receiptNo: "RC-2026-000001", product, quantity: 120, unitCost: null, amount: null,
     balance: { onHand: 120, reserved: 0, available: 120 }, movementId: receipt.movement_id, createdAt: "2026-12-02T09:00:00Z",
   });
   assert.deepEqual(parseOrderPage(orderPage).results[0], {
@@ -175,7 +175,7 @@ test("parsed values are camel-cased copies of the documented fields", () => {
   assert.equal(detail.version, 2);
   assert.equal(detail.shippedAt, null);
   assert.equal(detail.confirmedAt, "2026-12-02T10:00:00Z");
-  assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3 }]);
+  assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3, unitPrice: null, lineAmount: null }]);
   assert.deepEqual(parseShipBatch({ orders: [{ id: "o-1", version: 4 }] }), [{ id: "o-1", version: 4 }]);
 });
 
@@ -505,4 +505,44 @@ test("the SKU picker page is the stock balance page plus as_of; without a time i
     assert.equal(parseSkuPickerPage({ ...body, as_of: asOf }), null, String(asOf));
   }
   assert.equal(parseSkuPickerPage(balancePage), null);
+});
+
+// ---- 1.0 기능 7: 단가와 금액 -------------------------------------------------------------------------------------------
+
+test("a product row and a stock balance carry the default selling price, or null when there is none", () => {
+  assert.equal(parseProductPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...productRow, default_price: 8900 }] }).results[0].defaultPrice, 8900);
+  assert.equal(parseProductPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...productRow, default_price: null }] }).results[0].defaultPrice, null);
+  const balance = (price) => ({ ...balancePage, results: [{ ...balancePage.results[0], default_price: price }] });
+  assert.equal(parseStockBalancePage(balance(32000)).results[0].defaultPrice, 32000);
+  assert.equal(parseStockBalancePage(balance(null)).results[0].defaultPrice, null);
+  // A price that is not a whole non-negative number makes the whole page unknown.
+  for (const bad of [-1, 1.5, "8900", true]) {
+    assert.equal(parseProductPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...productRow, default_price: bad }] }), null, String(bad));
+    assert.equal(parseStockBalancePage(balance(bad)), null, String(bad));
+  }
+});
+
+test("a receipt carries the unit cost and the amount the server worked out; one stored before them reads as null", () => {
+  assert.deepEqual(parseReceipt({ ...receipt, unit_cost: 1500, amount: 180000 }).unitCost, 1500);
+  assert.deepEqual(parseReceipt({ ...receipt, unit_cost: 1500, amount: 180000 }).amount, 180000);
+  assert.equal(parseReceipt(receipt).unitCost, null);
+  assert.equal(parseReceipt({ ...receipt, unit_cost: null, amount: null }).amount, null);
+  for (const bad of [-1, 1.5, "1500"]) assert.equal(parseReceipt({ ...receipt, unit_cost: bad }), null, String(bad));
+});
+
+test("an order line carries its unit price and amount and the order its total; absent or null is none, a bad value is unknown", () => {
+  const priced = {
+    ...orderDetail,
+    lines: [{ ...orderDetail.lines[0], unit_price: 8900, line_amount: 26700 }],
+    order_total: 26700,
+  };
+  const detail = parseOrderDetail(priced);
+  assert.deepEqual([detail.lines[0].unitPrice, detail.lines[0].lineAmount, detail.orderTotal], [8900, 26700, 26700]);
+  const bare = parseOrderDetail(orderDetail);
+  assert.deepEqual([bare.lines[0].unitPrice, bare.lines[0].lineAmount, bare.orderTotal], [null, null, null]);
+  for (const bad of [-1, 1.5, "8900", true]) {
+    assert.equal(parseOrderDetail({ ...priced, order_total: bad }), null, `total ${bad}`);
+    assert.equal(parseOrderDetail({ ...priced, lines: [{ ...priced.lines[0], unit_price: bad }] }), null, `price ${bad}`);
+    assert.equal(parseOrderDetail({ ...priced, lines: [{ ...priced.lines[0], line_amount: bad }] }), null, `amount ${bad}`);
+  }
 });

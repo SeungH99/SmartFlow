@@ -18,6 +18,8 @@ class ProductRowSerializer(serializers.Serializer):
     sku = serializers.CharField(read_only=True)
     name = serializers.CharField(read_only=True)
     is_active = serializers.BooleanField(read_only=True)
+    # 1.0 기능 7: 기본 판매가(정수 원, 없으면 null).
+    default_price = serializers.IntegerField(read_only=True, allow_null=True)
     # 입고, 주문 품목, 재고 이동 중 하나라도 있으면 true: SKU가 잠기고 삭제할 수 없다.
     has_history = serializers.BooleanField(read_only=True)
     created_at = UtcDateTimeField(read_only=True)

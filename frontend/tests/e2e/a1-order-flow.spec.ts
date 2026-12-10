@@ -31,6 +31,10 @@ test("A1: 입고 1 -> 초안 -> 확정 -> 출고, 재고 1/0/1 -> 1/1/0 -> 0/0/0
   // 고르면 서버에 다시 물어 현재 실재고와 그 시각을 보인다(새 상품은 0개).
   await expect(warehouse.getByText(/현재 실재고 0개 · \d\d-\d\d \d\d:\d\d 기준/)).toBeVisible();
   await warehouse.getByRole("textbox", { name: /^수량/ }).fill("1");
+  // 1.0 기능 7: 새 입고는 매입 단가가 필수이고, 쓰는 동안 「예상 금액」이 보인다(저장 전 값이라 text-muted).
+  await warehouse.getByRole("textbox", { name: /^매입 단가/ }).fill("5,600");
+  await expect(warehouse.getByText("예상 금액")).toBeVisible();
+  await expect(warehouse.locator("[data-slot=receipt-estimate]")).toContainText("5,600원");
   await warehouse.getByRole("button", { name: "입고 저장" }).click();
 
   // 저장하면 이 상품으로 좁힌 재고 화면으로 돌아와 결과 알림과 이력 패널을 보여 준다.
@@ -59,6 +63,9 @@ test("A1: 입고 1 -> 초안 -> 확정 -> 출고, 재고 1/0/1 -> 1/1/0 -> 0/0/0
   await expect(orderTrigger).toContainText(sku);
   await sales.getByRole("button", { name: "품목 추가" }).click();
   await sales.getByRole("textbox", { name: `1행 ${sku} 수량` }).fill("1");
+  // 1.0 기능 7: 고른 상품의 기본 판매가가 단가 칸을 채우고(없으면 확정이 막힌다), 금액은 아직 저장 전이라 「예상」이다.
+  await expect(sales.getByRole("textbox", { name: `1행 ${sku} 단가(원)` })).not.toHaveValue("");
+  await expect(sales.locator("[data-slot=order-total]")).toContainText("예상 합계");
   await sales.getByRole("button", { name: "초안 저장" }).click();
 
   const draftHeading = sales.getByRole("heading", { level: 1, name: /^주문 SO-\d{4}-\d+ 초안$/ });

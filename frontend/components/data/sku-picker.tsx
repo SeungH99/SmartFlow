@@ -54,7 +54,8 @@ import { cn } from "@/lib/utils";
 export type SkuPickerContext = "receipt" | "order";
 
 // What a pick hands to the form: the product and the numbers of the page it was read in, with the server's time (as_of).
-export type SkuPickerChoice = { product: Product; onHand: number; available: number; asOf: string };
+// `defaultPrice` (1.0 기능 7): the product's default selling price, which the order editor puts in a new line's unit price (null: none).
+export type SkuPickerChoice = { product: Product; onHand: number; available: number; asOf: string; defaultPrice: number | null };
 
 export const skuPickerWords = {
   placeholder: "SKU를 검색해 선택하세요",
@@ -327,7 +328,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
       announce(skuPickerWords.alreadyAddedNote);
       return;
     }
-    onChoose({ product: row.product, onHand: row.onHand, available: row.available, asOf: page!.asOf });
+    onChoose({ product: row.product, onHand: row.onHand, available: row.available, asOf: page!.asOf, defaultPrice: row.defaultPrice });
   }
 
   // ---- the keys of the search ----

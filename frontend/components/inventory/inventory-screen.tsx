@@ -258,7 +258,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
 
   // ---- the receipt hand-off and the unconfirmed receipt --------------------------------------------------------
   const [flash, setFlash] = useState<ReceiptFlash | null>(null);
-  const [saved, setSaved] = useState<Pick<ReceiptFlash, "sku" | "quantity" | "available"> | null>(null);
+  const [saved, setSaved] = useState<Pick<ReceiptFlash, "sku" | "quantity" | "available" | "amount"> | null>(null);
   const [checkFailed, setCheckFailed] = useState<{ kind: "key-conflict" | "rejected"; requestId?: string; code?: string; status?: number } | null>(null);
   const arrived = useRef(false);
   const alertRef = useRef<HTMLDivElement>(null);
@@ -396,7 +396,8 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     marks.mark([receipt.product.id]);
     setNotice("수량을 다시 읽었습니다");
     setFlash(null);
-    setSaved({ sku: receipt.product.sku, quantity: receipt.quantity, available });
+    // The amount is the server's (the receipt answer of the check); a replay from before prices has none.
+    setSaved({ sku: receipt.product.sku, quantity: receipt.quantity, available, ...(receipt.amount !== null ? { amount: receipt.amount } : {}) });
   }
 
   // The alert the person was sent to takes the focus (the hand-off) and so does the result of [결과 확인].
@@ -443,6 +444,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
             sku={showFlash.sku}
             quantity={showFlash.quantity}
             available={showFlash.available}
+            amount={showFlash.amount}
             orgId={orgId}
           />
         )}

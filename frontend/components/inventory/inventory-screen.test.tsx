@@ -30,6 +30,7 @@ function balance(n: number, onHand: number, reserved: number): StockBalance {
     available: onHand - reserved,
     updatedAt: "2026-12-08T05:00:00Z",
     isActive: true,
+    defaultPrice: null,
   };
 }
 
@@ -724,6 +725,36 @@ describe("unconfirmed receipt", () => {
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
   });
 
+  test("[결과 확인] of a receipt that has an amount tells the server's 「매입 금액」; a stored body from before prices (no unit_cost) is sent as it was and no amount is made up", async () => {
+    plant();
+    api.apiWrite.mockResolvedValue({ kind: "success", status: 200, data: { ...receiptBody, unit_cost: 1500, amount: 180000 } });
+    routes.balances = () => ok(rawPage(pageOf([balance(1, 1360, 40), rows[1], rows[2]])));
+    screenFor();
+    await userEvent.click(await screen.findByRole("button", { name: "결과 확인" }));
+    const alert = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>("[data-slot='receipt-saved-alert']");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("입고 120개를 저장했습니다. 판매 가능 1,320개 · 매입 금액 180,000원");
+    // The planted request is the old shape ({product_id, quantity}): the check resends it as it is (the server replays it).
+    expect(api.apiWrite.mock.calls[0][1]).toMatchObject({ body: { product_id: "p-1", quantity: 120 } });
+  });
+
+  test("[결과 확인] of a receipt replayed from before prices has no 「매입 금액」 in the alert", async () => {
+    plant();
+    api.apiWrite.mockResolvedValue({ kind: "success", status: 200, data: receiptBody });
+    routes.balances = () => ok(rawPage(pageOf([balance(1, 1360, 40), rows[1], rows[2]])));
+    screenFor();
+    await userEvent.click(await screen.findByRole("button", { name: "결과 확인" }));
+    const alert = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>("[data-slot='receipt-saved-alert']");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).not.toContain("매입 금액");
+  });
+
   test("still unconfirmed after the one check: the pending values stay and the button is gone", async () => {
     plant();
     api.apiWrite.mockResolvedValue(lost);
@@ -775,6 +806,18 @@ describe("hand-off from the receipt screen (G11)", () => {
     }
   });
 
+  test("the success alert tells the amount the server worked out for the receipt (매입 금액), only when the note carries it", async () => {
+    saveReceiptFlash(sessionStorage, { ...flash, amount: 720000 });
+    window.history.replaceState(null, "", `/o/${orgId}/inventory?sku=TWL-4001&product=p-1`);
+    screenFor({ search: "?sku=TWL-4001&product=p-1", product: "p-1", initial: initialOk(pageOf([rows[0]])) });
+    const alert = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>("[data-slot='receipt-saved-alert']");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("입고 120개를 저장했습니다. 판매 가능 1,320개 · 매입 금액 720,000원");
+  });
+
   test("?product= selects the row, opens its panel, marks the row; the success alert gets the focus and the note is used once", async () => {
     saveReceiptFlash(sessionStorage, flash);
     window.history.replaceState(null, "", `/o/${orgId}/inventory?sku=TWL-4001&product=p-1`);
@@ -787,6 +830,8 @@ describe("hand-off from the receipt screen (G11)", () => {
     expect(alert.textContent).toContain("TWL-4001");
     expect(alert.textContent).toContain("입고 120개를 저장했습니다. 판매 가능 1,320개");
     expect(within(alert).getByRole("link", { name: "입고 더 등록" }).getAttribute("href")).toBe("/o/org-1/receipts/new");
+    // 1.0 기능 7: a note without an amount says none (the server sent none); the amount is only ever the server's.
+    expect(alert.textContent).not.toContain("매입 금액");
     await waitFor(() => expect(document.activeElement).toBe(alert));
     expect(rowOf("TWL-4001").getAttribute("aria-selected")).toBe("true");
     expect(rowOf("TWL-4001").className).toContain("row-mark");

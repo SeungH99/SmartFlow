@@ -20,13 +20,13 @@ const orgId = "org-1";
 const userId = "user-1";
 
 // ---- fixtures ---------------------------------------------------------------------------------------------------
-const towel: ProductRow = { id: "p-1", sku: "TWL-4080-GY", name: "극세사 수건 40×80 그레이", isActive: true, hasHistory: true, createdAt: "2026-11-18T01:00:00Z" };
-const mug: ProductRow = { id: "p-2", sku: "MUG-350-CR", name: "머그컵 350 크림", isActive: true, hasHistory: false, createdAt: "2026-11-19T01:00:00Z" };
-const blanket: ProductRow = { id: "p-3", sku: "BLK-150-CH", name: "구형 면 담요 150 차콜", isActive: false, hasHistory: true, createdAt: "2026-09-02T01:00:00Z" };
+const towel: ProductRow = { id: "p-1", sku: "TWL-4080-GY", name: "극세사 수건 40×80 그레이", isActive: true, hasHistory: true, createdAt: "2026-11-18T01:00:00Z", defaultPrice: 8900 };
+const mug: ProductRow = { id: "p-2", sku: "MUG-350-CR", name: "머그컵 350 크림", isActive: true, hasHistory: false, createdAt: "2026-11-19T01:00:00Z", defaultPrice: null };
+const blanket: ProductRow = { id: "p-3", sku: "BLK-150-CH", name: "구형 면 담요 150 차콜", isActive: false, hasHistory: true, createdAt: "2026-09-02T01:00:00Z", defaultPrice: null };
 const rows = [towel, mug, blanket];
 
 const pageOf = (results: ProductRow[], count = results.length): Page<ProductRow> => ({ count, nextCursor: null, previousCursor: null, results });
-const rawRow = (row: ProductRow) => ({ id: row.id, sku: row.sku, name: row.name, is_active: row.isActive, has_history: row.hasHistory, created_at: row.createdAt });
+const rawRow = (row: ProductRow) => ({ id: row.id, sku: row.sku, name: row.name, is_active: row.isActive, has_history: row.hasHistory, created_at: row.createdAt, default_price: row.defaultPrice });
 const rawPage = (page: Page<ProductRow>) => ({ count: page.count, next_cursor: page.nextCursor, previous_cursor: page.previousCursor, results: page.results.map(rawRow) });
 
 const ok = (data: unknown, status = 200): ApiResult => ({ kind: "success", status, data }) as ApiResult;
@@ -482,6 +482,39 @@ describe("edit", () => {
     await waitFor(() => expect(document.activeElement).not.toBe(document.body));
   });
 
+  // 이슈: a12-products e2e가 CI에서 한 번 실패했다. 상품을 지운 뒤 토스트는 보이는데 목록 행이 10초 동안 남았다. 원인: 검색어를 막 쳐서
+  // 새 키의 읽기가 날아가는 중(그 키에는 데이터가 아직 없다)에 상품을 지우면, 쓰기 뒤의 invalidateQueries가 새 읽기를 보내지 않고 이미 날아가는
+  // 읽기(쓰기보다 먼저 보낸 것)를 그대로 돌려받는다. 그 늦은 답에는 지운 상품이 아직 있고, 그것이 마지막 답이라 행이 남는다.
+  test("a read that was already in the air when a product was deleted cannot bring its row back", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok({ id: "p-2", sku: "MUG-350-CR" }));
+    // The first read after the page opened is the search the person typed. It answers late, with the list as it was before the delete.
+    let answerLate!: (result: ApiResult) => void;
+    const lateRead = new Promise<ApiResult>((resolve) => {
+      answerLate = resolve;
+    });
+    let reads = 0;
+    listRoute = () => {
+      reads += 1;
+      return reads === 1 ? lateRead : ok(rawPage(pageOf([towel, blanket])));
+    };
+    await user.type(screen.getByRole("textbox", { name: "상품 검색" }), "MUG");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    // The rows of the list before the search stay on screen (keepPreviousData), so the person can still open and delete one.
+    await openEdit(user, mug);
+    await user.click(within(dialog()).getByRole("button", { name: "삭제" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "삭제" }));
+    expect(await screen.findByText("상품을 삭제했습니다")).toBeTruthy();
+
+    // The late answer still holds the deleted product. The refresh after the delete is a new read, sent after the write, so it wins.
+    answerLate(ok(rawPage(pageOf(rows))));
+
+    await waitFor(() => expect(listPaths().length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(document.querySelector('tr[data-product-sku="MUG-350-CR"]')).toBeNull());
+    expect(rowOf("TWL-4080-GY")).toBeTruthy();
+  });
+
   test("409 PRODUCT_HAS_HISTORY on delete: a warning, the SKU becomes read-only and [삭제] goes away", async () => {
     const user = userEvent.setup();
     screenFor();
@@ -704,5 +737,122 @@ describe("an answer the screen cannot read", () => {
     await user.click(within(dialog()).getByRole("button", { name: "사용으로 바꾸기" }));
     expect(await screen.findByText("상품을 사용으로 바꿨습니다")).toBeTruthy();
     expect(await within(dialog()).findByRole("button", { name: "사용 안 함으로 바꾸기" })).toBeTruthy();
+  });
+});
+
+// ---- 1.0 기능 7: 기본 판매가 (SB-ERP-S10-1440-price) --------------------------------------------------------------------
+const priceBox = () => screen.getByRole("textbox", { name: /^기본 판매가/ }) as HTMLInputElement;
+
+describe("default selling price", () => {
+  test("the create dialog has an optional 「기본 판매가 (선택) · 원」 field under the name, with the help sentence and no 「필수」", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openCreate(user);
+    expect(within(dialog()).getByText("(선택) · 원")).toBeTruthy();
+    expect(within(dialog()).getByText("주문 초안에서 이 상품을 고르면 단가에 채워집니다. 비워 두면 주문마다 입력합니다.")).toBeTruthy();
+    expect(priceBox().getAttribute("inputmode")).toBe("numeric");
+    expect(priceBox().value).toBe("");
+    expect(within(dialog()).getAllByText("필수")).toHaveLength(2);
+    // The field is the last one: name comes before it.
+    const fields = within(dialog()).getAllByRole("textbox");
+    expect(fields.map((box) => box.id)).toEqual([skuBox().id, nameBox().id, priceBox().id]);
+  });
+
+  test("a price goes out as a number with its commas taken out; an empty field sends no default_price", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...mug, id: "p-9", sku: "NEW-1", name: "새 상품", hasHistory: false, defaultPrice: 12300 }), 201));
+    await openCreate(user);
+    await user.type(skuBox(), "new-1");
+    await user.type(nameBox(), "새 상품");
+    await user.type(priceBox(), "12300");
+    await user.tab();
+    expect(priceBox().value).toBe("12,300");
+    await user.click(submitButton("등록"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "상품 등록" })).toBeNull());
+    expect(sent()[0].body).toEqual({ sku: "new-1", name: "새 상품", default_price: 12300 });
+
+    api.apiWrite.mockClear();
+    await openCreate(user);
+    await user.type(skuBox(), "new-2");
+    await user.type(nameBox(), "가격 없는 상품");
+    await user.click(submitButton("등록"));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({ sku: "new-2", name: "가격 없는 상품" });
+  });
+
+  test("a wrong price (a decimal, a negative, letters, over the limit) is told under the field, the focus goes there and nothing is sent", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...mug, id: "p-9", sku: "NEW-1", name: "새 상품", hasHistory: false, defaultPrice: 0 }), 201));
+    await openCreate(user);
+    await user.type(skuBox(), "new-1");
+    await user.type(nameBox(), "새 상품");
+    for (const [typed, message] of [
+      ["12.5", "원 단위 정수로 0 이상 입력하세요."],
+      ["-3", "원 단위 정수로 0 이상 입력하세요."],
+      ["100000001", "100,000,000원 이하로 입력하세요."],
+    ] as const) {
+      await user.clear(priceBox());
+      await user.type(priceBox(), typed);
+      await user.click(submitButton("등록"));
+      expect(await within(dialog()).findByText(message)).toBeTruthy();
+      expect(priceBox().getAttribute("aria-invalid")).toBe("true");
+      await waitFor(() => expect(document.activeElement).toBe(priceBox()));
+      expect(sent()).toEqual([]);
+    }
+    await user.clear(priceBox());
+    await user.type(priceBox(), "0");
+    await user.click(submitButton("등록"));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({ sku: "new-1", name: "새 상품", default_price: 0 });
+  });
+
+  test("the edit dialog starts with the saved price; only a changed price is sent, and an emptied one clears it (null)", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...towel, defaultPrice: 9100 })));
+    await openEdit(user, towel);
+    expect(priceBox().value).toBe("8,900");
+    await user.clear(priceBox());
+    await user.type(priceBox(), "9100");
+    await user.click(submitButton("저장"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent()[0]).toMatchObject({ method: "PATCH", body: { default_price: 9100 } });
+    expect(Object.keys(sent()[0].body as object)).toEqual(["default_price"]);
+
+    api.apiWrite.mockClear();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...towel, defaultPrice: null })));
+    await openEdit(user, towel);
+    await user.clear(priceBox());
+    await user.click(submitButton("저장"));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({ default_price: null });
+  });
+
+  test("a product with history can still have its price changed (the SKU is read-only, the price is not), and nothing changed only closes", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, towel);
+    expect(skuBox().readOnly).toBe(true);
+    expect(priceBox().readOnly).toBe(false);
+    await user.click(submitButton("저장"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent()).toEqual([]);
+  });
+
+  test("a server 400 on /default_price goes under the field and the focus to it", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(
+      problem(400, "INVALID_INPUT", { errors: [{ field: "/default_price", message: "기본 판매가는 0 이상 100,000,000 이하로 입력하세요." }] }),
+    );
+    await openEdit(user, mug);
+    await user.type(priceBox(), "5");
+    await user.click(submitButton("저장"));
+    expect(await within(dialog()).findByText("기본 판매가는 0 이상 100,000,000 이하로 입력하세요.")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(priceBox()));
+    await user.type(priceBox(), "0");
+    expect(priceBox().hasAttribute("aria-invalid")).toBe(false);
   });
 });

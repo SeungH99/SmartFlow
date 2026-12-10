@@ -80,6 +80,7 @@ export function DraftForm() {
   }
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
+  const [touchedPrices, setTouchedPrices] = useState<ReadonlySet<string>>(() => new Set());
   const [server, setServer] = useState<ServerLineProblems | null>(null);
 
   function changeLines(next: DraftLine[]) {
@@ -90,14 +91,16 @@ export function DraftForm() {
 
   function editedLine(key: string) {
     setServer((previous) => {
-      if (!previous || previous.rows[key] === undefined) return previous;
+      if (!previous || (previous.rows[key] === undefined && previous.prices[key] === undefined)) return previous;
       const rows = { ...previous.rows };
       delete rows[key];
-      return { ...previous, rows };
+      const prices = { ...previous.prices };
+      delete prices[key];
+      return { ...previous, rows, prices };
     });
   }
 
-  const errors = visibleLineErrors(lines, { submitted, touched, server });
+  const errors = visibleLineErrors(lines, { submitted, touched, touchedPrices, server });
 
   // ---- the write ---------------------------------------------------------------------------------------------------
   const write = useWrite({ action: "draft-create" });
@@ -163,17 +166,20 @@ export function DraftForm() {
     if (target === null) return;
     if (target === "list") editor.current?.focusSearch();
     else if (target === customerLink) document.getElementById(customerTriggerId)?.focus();
+    else if (target.startsWith("price:")) editor.current?.focusPrice(target.slice("price:".length));
     else editor.current?.focusQuantity(target);
   }
 
-  // The first problem in the order of the screen: the list (the search input), then the lines as entered.
-  function focusFirst(found: { list: string | null; rows: Record<string, string> }) {
+  // The first problem in the order of the screen: the list (the search input), then the lines as entered (a line's quantity, then its unit price).
+  function focusFirst(found: { list: string | null; rows: Record<string, string>; prices?: Record<string, string> }) {
     if (found.list) {
       editor.current?.focusSearch();
       return;
     }
-    const first = lines.find((line) => found.rows[line.key] !== undefined);
-    if (first) editor.current?.focusQuantity(first.key);
+    const first = lines.find((line) => found.rows[line.key] !== undefined || found.prices?.[line.key] !== undefined);
+    if (!first) return;
+    if (found.rows[first.key] !== undefined) editor.current?.focusQuantity(first.key);
+    else editor.current?.focusPrice(first.key);
   }
 
   // The server confirmed the draft (the first send or the one check): the note for the next screen and the move.
@@ -220,7 +226,7 @@ export function DraftForm() {
     setSubmitted(true);
     setServer(null);
     const found = clientLineErrors(lines);
-    if (found.list || Object.keys(found.rows).length > 0) {
+    if (found.list || Object.keys(found.rows).length > 0 || Object.keys(found.prices ?? {}).length > 0) {
       // The screen's own check stops the send: no focus moves (it stays on the pressed button), the assertive line reads the
       // messages once and the blocked fields shake (DESIGN Decisions 145, 146).
       validation.fail(lineProblemSentence(lines, found), [], lineProblemList(lines, found).length);
@@ -261,7 +267,7 @@ export function DraftForm() {
   // The summary: the server's problems after a 400; the screen's own checks once two or more are in view.
   const serverSummary: InputProblem[] =
     server && kind === "invalid-input"
-      ? lineProblemList(lines, { list: server.list, rows: server.rows }, server.other, server.kinds).map((problem) => ({
+      ? lineProblemList(lines, { list: server.list, rows: server.rows, prices: server.prices }, server.other, server.kinds).map((problem) => ({
           label: problem.label,
           message: problem.message,
           fieldId: problem.target ?? undefined,
@@ -379,6 +385,7 @@ export function DraftForm() {
             locked={locked}
             onEdit={editedLine}
             onLeave={(key) => setTouched((previous) => new Set(previous).add(key))}
+            onLeavePrice={(key) => setTouchedPrices((previous) => new Set(previous).add(key))}
             validation={validation}
           />
           <p role="status" aria-live="polite" className="sr-only">

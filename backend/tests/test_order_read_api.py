@@ -269,7 +269,7 @@ def test_detail_exact_body_for_draft(browser, seeded):
     sign_in(browser, "warehouse-a")
     body = browser.get(f"{BASE_A}orders/{order.id}/").json()
     assert list(body) == [
-        "id", "order_no", "status", "version", "customer", "lines", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
+        "id", "order_no", "status", "version", "customer", "lines", "order_total", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
     ]
     assert body["id"] == str(order.id) and body["order_no"] == "SO-2026-000007"
     assert body["status"] == "DRAFT" and body["version"] == 4
@@ -279,7 +279,10 @@ def test_detail_exact_body_for_draft(browser, seeded):
     # 입력한 순서(position)이고 SKU 순이 아니다. position은 응답에 없다.
     assert [(l["product"]["sku"], l["quantity"]) for l in body["lines"]] == [(TWL, 4), (BSK, 6), (MUG, 2)]
     first = body["lines"][0]
-    assert set(first) == {"id", "product", "quantity"} and set(first["product"]) == {"id", "sku", "name"}
+    assert set(first) == {"id", "product", "quantity", "unit_price", "line_amount"} and set(first["product"]) == {"id", "sku", "name"}
+    # 1.0 기능 7: make_order의 기본 단가 1,000원. 금액과 합계는 서버가 계산한다(4 + 6 + 2 = 12개).
+    assert (first["unit_price"], first["line_amount"]) == (1000, 4000)
+    assert body["order_total"] == 12000
     assert first["product"]["name"] == "극세사 수건 40×80 그레이" and type(first["quantity"]) is int
     assert type(body["version"]) is int
 

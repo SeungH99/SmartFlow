@@ -40,7 +40,8 @@ export type Product = { id: string; sku: string; name: string };
 
 // One row of the product screen's list (ERP-S10, 1.0 기능 2). `hasHistory`: a receipt, an order line or a stock movement exists,
 // so the SKU is locked and the product cannot be deleted. `createdAt` is the registration time (shown as a date).
-export type ProductRow = Product & { isActive: boolean; hasHistory: boolean; createdAt: string };
+// `defaultPrice` (1.0 기능 7): the product's default selling price in won, null when it has none.
+export type ProductRow = Product & { isActive: boolean; hasHistory: boolean; createdAt: string; defaultPrice: number | null };
 
 // 1.0 기능 4: a customer as an order carries it (id, name and whether it is still in use: an order keeps a customer that was switched off later).
 export type CustomerRef = { id: string; name: string; isActive: boolean };
@@ -83,6 +84,8 @@ export type StockBalance = {
   // false: the product is switched off. Only a read that asks for include_inactive can return such a row (the order page's
   // reference read). A body without the field is an active product.
   isActive: boolean;
+  // 1.0 기능 7: the default selling price in won (null: none). The SKU picker of an order fills a new line's unit price with it.
+  defaultPrice: number | null;
 };
 
 export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST";
@@ -113,6 +116,10 @@ export type Receipt = {
   receiptNo: string | null;
   product: Product;
   quantity: number;
+  // 1.0 기능 7: the purchase price per unit and the amount the server worked out (quantity x unit cost), in won. null for a body
+  // stored before they existed (an idempotent replay).
+  unitCost: number | null;
+  amount: number | null;
   balance: { onHand: number; reserved: number; available: number };
   movementId: string;
   createdAt: string;
@@ -132,7 +139,9 @@ export type OrderSummary = {
   totalQuantity: number;
 };
 
-export type OrderLine = { id: string; product: Product; quantity: number };
+// 1.0 기능 7: `unitPrice` is the saved selling price per unit in won (null: not entered yet) and `lineAmount` is the amount the server worked out
+// (quantity x unit price; null without a price). The screen never works out a saved amount itself.
+export type OrderLine = { id: string; product: Product; quantity: number; unitPrice: number | null; lineAmount: number | null };
 
 export type OrderDetail = {
   id: string;
@@ -141,6 +150,8 @@ export type OrderDetail = {
   version: number;
   customer: CustomerRef | null;
   lines: OrderLine[];
+  // 1.0 기능 7: the server's sum of the amounts of the lines that have a price (null when no line has one).
+  orderTotal: number | null;
   createdAt: string;
   updatedAt: string;
   confirmedAt: string | null;
@@ -178,13 +189,22 @@ export function parseProduct(data: unknown): Product | null {
   return { id: data.id, sku: data.sku, name: data.name };
 }
 
+// An amount in won: a whole number, never negative. Absent or null is "none" (a body from before the field existed); anything else
+// that is not an amount makes the whole body unreadable: undefined.
+function nullableMoney(value: unknown): number | null | undefined {
+  if (value === null || value === undefined) return null;
+  return isCount(value) ? value : undefined;
+}
+
 export function parseProductRow(data: unknown): ProductRow | null {
   const product = parseProduct(data);
   if (!product || !isRecord(data) || typeof data.is_active !== "boolean" || typeof data.has_history !== "boolean" ||
       !isTimestamp(data.created_at)) {
     return null;
   }
-  return { ...product, isActive: data.is_active, hasHistory: data.has_history, createdAt: data.created_at };
+  const defaultPrice = nullableMoney(data.default_price);
+  if (defaultPrice === undefined) return null;
+  return { ...product, isActive: data.is_active, hasHistory: data.has_history, createdAt: data.created_at, defaultPrice };
 }
 
 export function parseCustomerRef(data: unknown): CustomerRef | null {
@@ -265,7 +285,17 @@ export function parseStockBalance(data: unknown): StockBalance | null {
   }
   const isActive = data.is_active ?? true;
   if (typeof isActive !== "boolean") return null;
-  return { product, onHand: data.on_hand, reserved: data.reserved, available: data.available, updatedAt: data.updated_at, isActive };
+  const defaultPrice = nullableMoney(data.default_price);
+  if (defaultPrice === undefined) return null;
+  return {
+    product,
+    onHand: data.on_hand,
+    reserved: data.reserved,
+    available: data.available,
+    updatedAt: data.updated_at,
+    isActive,
+    defaultPrice,
+  };
 }
 
 function parseMovementSource(data: unknown): MovementSource | null {
@@ -348,8 +378,11 @@ export function parseReceipt(data: unknown): Receipt | null {
   if (receiptNo !== null && !isText(receiptNo)) return null;
   const product = parseProduct(data.product);
   const balance = data.balance;
+  const unitCost = nullableMoney(data.unit_cost);
+  const amount = nullableMoney(data.amount);
   if (!product || !isCount(data.quantity) || !isTimestamp(data.created_at) || !isRecord(balance) ||
-      !isCount(balance.on_hand) || !isCount(balance.reserved) || !isCount(balance.available)) {
+      !isCount(balance.on_hand) || !isCount(balance.reserved) || !isCount(balance.available) ||
+      unitCost === undefined || amount === undefined) {
     return null;
   }
   return {
@@ -357,6 +390,8 @@ export function parseReceipt(data: unknown): Receipt | null {
     receiptNo,
     product,
     quantity: data.quantity,
+    unitCost,
+    amount,
     balance: { onHand: balance.on_hand, reserved: balance.reserved, available: balance.available },
     movementId: data.movement_id,
     createdAt: data.created_at,
@@ -386,7 +421,10 @@ export function parseOrderSummary(data: unknown): OrderSummary | null {
 function parseOrderLine(data: unknown): OrderLine | null {
   if (!isRecord(data) || !isText(data.id) || !isCount(data.quantity)) return null;
   const product = parseProduct(data.product);
-  return product ? { id: data.id, product, quantity: data.quantity } : null;
+  const unitPrice = nullableMoney(data.unit_price);
+  const lineAmount = nullableMoney(data.line_amount);
+  if (!product || unitPrice === undefined || lineAmount === undefined) return null;
+  return { id: data.id, product, quantity: data.quantity, unitPrice, lineAmount };
 }
 
 function nullableTimestamp(value: unknown): string | null | undefined {
@@ -414,7 +452,8 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
   const cancelledBy = parseCancelledBy(data.cancelled_by);
   const cancelNote = data.cancel_note ?? null;
   const customer = parseOrderCustomer(data.customer);
-  if (customer === undefined) return null;
+  const orderTotal = nullableMoney(data.order_total);
+  if (customer === undefined || orderTotal === undefined) return null;
   if (cancelledAt === undefined || cancelledBy === undefined || (cancelNote !== null && typeof cancelNote !== "string")) return null;
   const lines: OrderLine[] = [];
   for (const row of data.lines) {
@@ -429,6 +468,7 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
     version: data.version,
     customer,
     lines,
+    orderTotal,
     createdAt: data.created_at,
     updatedAt: data.updated_at,
     confirmedAt,

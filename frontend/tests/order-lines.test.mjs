@@ -20,7 +20,7 @@ import {
   visibleLineErrors,
 } from "../lib/order-lines.ts";
 
-const line = (n, quantityText = "", available) => ({ key: `k${n}`, productId: `p-${n}`, sku: `SKU-${n}`, name: `상품 ${n}`, quantityText, available });
+const line = (n, quantityText = "", available, unitPriceText = "") => ({ key: `k${n}`, productId: `p-${n}`, sku: `SKU-${n}`, name: `상품 ${n}`, quantityText, unitPriceText, available });
 
 test("the limit is 20 and the sentences are the sheet's", () => {
   assert.equal(maxOrderLines, 20);
@@ -37,7 +37,7 @@ test("more than 20 active lines is a problem of the list with the limit sentence
 });
 
 test("no line is a problem of the list; each bad quantity is a problem of its row", () => {
-  assert.deepEqual(clientLineErrors([]), { list: lineMessages.empty, rows: {} });
+  assert.deepEqual(clientLineErrors([]), { list: lineMessages.empty, rows: {}, prices: {} });
   const found = clientLineErrors([line(1, ""), line(2, "0"), line(3, "1.5"), line(4, "1000001"), line(5, "1,000,000"), line(6, "7")]);
   assert.equal(found.list, null);
   assert.deepEqual(Object.keys(found.rows), ["k1", "k2", "k3", "k4"]);
@@ -92,7 +92,7 @@ test("server 400 messages go by the index in the request; /lines to the list; th
 test("the client's messages show after a try to save or after the field was left; the server's replace them", () => {
   const lines = [line(1, ""), line(2, "0"), line(3, "5")];
   const none = { submitted: false, touched: new Set(), server: null };
-  assert.deepEqual(visibleLineErrors(lines, none), { list: null, rows: {} });
+  assert.deepEqual(visibleLineErrors(lines, none), { list: null, rows: {}, prices: {} });
   assert.deepEqual(Object.keys(visibleLineErrors(lines, { ...none, touched: new Set(["k2"]) }).rows), ["k2"]);
   assert.deepEqual(Object.keys(visibleLineErrors(lines, { ...none, submitted: true }).rows), ["k1", "k2"]);
   assert.equal(visibleLineErrors([], { ...none, submitted: true }).list, lineMessages.empty);
@@ -150,8 +150,11 @@ test("the update request carries the version that was read and the lines still o
   const added = line(9, "5");
   assert.deepEqual(updateRequestBody([one, { ...two, removed: true }, added], 3), {
     version: 3,
-    lines: [{ product_id: "p-1", quantity: 360 }, { product_id: "p-9", quantity: 5 }],
+    // 1.0 기능 7: a save sends an empty price as an explicit null (a missing key keeps the saved price on the server).
+    lines: [{ product_id: "p-1", quantity: 360, unit_price: null }, { product_id: "p-9", quantity: 5, unit_price: null }],
   });
+  // A new draft leaves an empty price out.
+  assert.deepEqual(draftRequestBody([one, added]), { lines: [{ product_id: "p-1", quantity: 360 }, { product_id: "p-9", quantity: 5 }] });
   assert.deepEqual(activeLines([one, { ...two, removed: true }]).map((item) => item.key), [one.key]);
   // No line left, or a quantity that is not valid: no request.
   assert.equal(updateRequestBody([{ ...one, removed: true }], 3), null);
@@ -161,7 +164,7 @@ test("the update request carries the version that was read and the lines still o
 test("a deleted line is not checked and does not count; the shortage rows are the server's numbers by SKU", () => {
   const [one, two] = linesFromOrder(savedOrder);
   const gone = { ...two, quantityText: "", removed: true };
-  assert.deepEqual(clientLineErrors([one, gone]), { list: null, rows: {} });
+  assert.deepEqual(clientLineErrors([one, gone]), { list: null, rows: {}, prices: {} });
   assert.equal(excessRowCount([{ ...one, available: 100, quantityText: "360" }, { ...gone, available: 0 }]), 1);
   const rows = shortageRows([one, two], [{ sku: "SKU-2", requestedQuantity: 12, available: 0 }, { sku: "SKU-404", requestedQuantity: 1, available: 0 }]);
   assert.deepEqual(Object.keys(rows), [two.key]);

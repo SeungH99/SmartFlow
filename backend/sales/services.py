@@ -81,7 +81,8 @@ def next_order_no(organization_id, now):
 
 
 def create_order(organization_id, lines, customer_id=None):
-    """DRAFT 주문 한 건과 품목을 만든다. lines는 요청 순서의 (product_id, quantity) 목록이고 customer_id는 선택 항목이다(1.0 기능 4).
+    """DRAFT 주문 한 건과 품목을 만든다. lines는 요청 순서의 (product_id, quantity, unit_price) 목록이고 customer_id는 선택 항목이다(1.0 기능 4).
+    unit_price는 정수 원이거나 None(초안은 단가 없이 저장된다, 1.0 기능 7)이다.
 
     - Organization 행을 FOR NO KEY UPDATE로 잠근 뒤 거래처(있으면)와 연결 상품을 잠가 확인한다. 현재 조직에 없으면 404(다른 조직의
       거래처와 상품도 같다). 사용 안 함 거래처는 400(/customer_id)이다.
@@ -91,7 +92,7 @@ def create_order(organization_id, lines, customer_id=None):
     """
     Organization.objects.select_for_update(no_key=True).get(id=organization_id)
     customer_services.resolve_order_customer(organization_id, customer_id)
-    ensure_products_in_organization(organization_id, [product_id for product_id, _ in lines])
+    ensure_products_in_organization(organization_id, [product_id for product_id, _, _ in lines])
     now = timezone.now()
     order = SalesOrder.objects.create(
         org_id=organization_id,
@@ -102,9 +103,14 @@ def create_order(organization_id, lines, customer_id=None):
         created_at=now,
         updated_at=now,
     )
-    for position, (product_id, quantity) in enumerate(lines, start=1):
+    for position, (product_id, quantity, unit_price) in enumerate(lines, start=1):
         OrderLine.objects.create(
-            org_id=organization_id, order=order, product_id=product_id, quantity=quantity, position=position
+            org_id=organization_id,
+            order=order,
+            product_id=product_id,
+            quantity=quantity,
+            unit_price=unit_price,
+            position=position,
         )
     return order
 
@@ -115,8 +121,8 @@ def update_order(organization_id, order_id, version, lines, customer_id=UNCHANGE
     거래처는 상태와 버전 확인(409) 뒤, 연결 상품 확인(404) 앞에서 확인한다. 이미 붙어 있는 거래처는 사용 안 함이어도 그대로 둘 수 있고,
     다른 거래처로 바꿀 때는 사용 중이어야 한다.
 
-    같은 상품의 품목은 id를 유지하고 수량과 position만 바꾸고, 빠진 상품의 품목은 지우고 새 상품은 새 품목으로
-    만든다. 성공하면 내용이 같아도 version을 1 올린다. 재고와 잔고는 건드리지 않는다.
+    같은 상품의 품목은 id를 유지하고 수량, 단가, position만 바꾸고(단가는 요청 값 그대로, null이면 지운다. 요청이 단가 키를 보내지 않았으면(UNCHANGED)
+    저장된 단가를 그대로 둔다, 1.0 기능 7), 빠진 상품의 품목은 지우고 새 상품은 새 품목으로 만든다(UNCHANGED는 단가 없음). 성공하면 내용이 같아도 version을 1 올린다. 재고와 잔고는 건드리지 않는다.
     """
     order = lock_order(organization_id, order_id)
     # R27: 상태와 버전(409, 저장됨)을 연결 상품 확인(404, 저장 안 됨)보다 먼저 판정한다.
@@ -124,24 +130,31 @@ def update_order(organization_id, order_id, version, lines, customer_id=UNCHANGE
 
     if customer_id is not UNCHANGED:
         customer_services.resolve_order_customer(organization_id, customer_id, order.customer_id)
-    ensure_products_in_organization(organization_id, [product_id for product_id, _ in lines])
+    ensure_products_in_organization(organization_id, [product_id for product_id, _, _ in lines])
     now = timezone.now()
 
     existing = {line.product_id: line for line in OrderLine.objects.filter(org_id=organization_id, order=order)}
-    kept = {product_id for product_id, _ in lines}
+    kept = {product_id for product_id, _, _ in lines}
     OrderLine.objects.filter(
         org_id=organization_id, id__in=[line.id for pid, line in existing.items() if pid not in kept]
     ).delete()
-    for position, (product_id, quantity) in enumerate(lines, start=1):
+    for position, (product_id, quantity, unit_price) in enumerate(lines, start=1):
         line = existing.get(product_id)
         if line is None:
             OrderLine.objects.create(
-                org_id=organization_id, order=order, product_id=product_id, quantity=quantity, position=position
+                org_id=organization_id,
+                order=order,
+                product_id=product_id,
+                quantity=quantity,
+                unit_price=None if unit_price is UNCHANGED else unit_price,
+                position=position,
             )
         else:
             line.quantity = quantity
+            if unit_price is not UNCHANGED:
+                line.unit_price = unit_price
             line.position = position
-            line.save(update_fields=["quantity", "position"])
+            line.save(update_fields=["quantity", "unit_price", "position"])
 
     update_fields = ["version", "updated_at"]
     if customer_id is not UNCHANGED and customer_id != order.customer_id:
@@ -170,17 +183,36 @@ def ensure_order_state(order, expected_status, version):
         raise order_state_conflict(order, expected_status, version)
 
 
+def ensure_unit_prices(lines):
+    """모든 품목에 단가가 있는지 확인한다(1.0 기능 7, Eng Review 2 D10). 없는 품목이 하나라도 있으면 저장되는 409 UNIT_PRICE_REQUIRED다.
+
+    missing_prices에 품목 id, SKU, 순번(position)을 순번 순서로 담는다. 예약보다 먼저 부르므로 아무것도 바뀌지 않는다.
+    lines는 product를 미리 읽은 품목 목록이다.
+    """
+    missing = [
+        {"line_id": str(line.id), "sku": line.product.sku, "position": line.position}
+        for line in lines
+        if line.unit_price is None
+    ]
+    if missing:
+        raise DeterministicConflict("UNIT_PRICE_REQUIRED", extra={"missing_prices": missing})
+
+
 def confirm_locked_order(organization_id, membership, order, version):
     """이미 잠근 DRAFT 주문을 확정한다: 모든 품목을 예약하고 CONFIRMED로 바꾼다. 부족하면 아무것도 바뀌지 않는 409다.
 
     상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(R17), 재고가 모자라면 INSUFFICIENT_STOCK(R18)이고 둘 다
-    저장되어 재생된다. 사용 안 함 상품이 있으면 PRODUCT_INACTIVE(409, 저장됨)이고 재고 검사보다 먼저 본다. 전이 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각과 같다(R21).
+    저장되어 재생된다. 사용 안 함 상품이 있으면 PRODUCT_INACTIVE(409, 저장됨)이고 재고 검사보다 먼저 본다. 단가가 없는 품목이 있으면
+    UNIT_PRICE_REQUIRED(409, 저장됨, 1.0 기능 7)이고 예약 전에 본다(하나라도 없으면 아무것도 바뀌지 않는다). 전이 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각과 같다(R21).
     """
     ensure_order_state(order, OrderStatus.DRAFT, version)
 
-    lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
+    lines = list(
+        OrderLine.objects.filter(org_id=organization_id, order=order).select_related("product").order_by("position", "id")
+    )
     # 사용 안 함 상품이 든 초안은 저장되지만 확정은 막는다(D3). 상품 행을 잠그고 보므로 사용 안 함 전환과 동시에 와도 한쪽만 성공한다.
     catalog_services.ensure_products_active(organization_id, [line.product_id for line in lines])
+    ensure_unit_prices(lines)
     reserved = inventory_services.reserve_order_lines(organization_id, membership, lines)
 
     order.status = OrderStatus.CONFIRMED

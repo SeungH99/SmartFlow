@@ -27,6 +27,7 @@ export const problemCodes = [
   "PRODUCT_HAS_RESERVATION",
   "PRODUCT_HAS_HISTORY",
   "PRODUCT_INACTIVE",
+  "UNIT_PRICE_REQUIRED",
   "STOCK_CHANGED",
   "STORAGE_BUSY",
   "STORAGE_INTEGRITY_ERROR",
@@ -53,6 +54,10 @@ export type StateConflict = {
 
 // 409 PRODUCT_INACTIVE (1.0 기능 2, D3): the draft holds products that are switched off. `products` lists them (id and SKU).
 export type InactiveProduct = { id: string; sku: string };
+
+// 409 UNIT_PRICE_REQUIRED (1.0 기능 7, Eng Review 2 D10): the draft has lines without a unit price. `missingPrices` names them: the line
+// id, the SKU and the 1-based position in the order.
+export type MissingPrice = { lineId: string; sku: string; position: number };
 
 // 409 STOCK_CHANGED (1.0 기능 3, D6): the on-hand the screen saw (`expectedOnHand`) is not the server's now. The numbers are the
 // server's current ones and `asOf` is the time it read them (UTC ISO 8601).
@@ -85,6 +90,7 @@ export type Problem =
   // 409 PRODUCT_HAS_RESERVATION: confirmed orders still reserve `reservedQuantity` of the product (turning it off is refused).
   | (ProblemText & { code: "PRODUCT_HAS_RESERVATION"; reservedQuantity?: number })
   | (ProblemText & { code: "PRODUCT_INACTIVE"; products?: InactiveProduct[] })
+  | (ProblemText & { code: "UNIT_PRICE_REQUIRED"; missingPrices?: MissingPrice[] })
   | (ProblemText & { code: "STOCK_CHANGED"; stockChange?: StockChange })
   | (ProblemText & {
       code: Exclude<
@@ -94,6 +100,7 @@ export type Problem =
         | "ORDER_STATE_CONFLICT"
         | "PRODUCT_HAS_RESERVATION"
         | "PRODUCT_INACTIVE"
+        | "UNIT_PRICE_REQUIRED"
         | "STOCK_CHANGED"
       >;
     });
@@ -180,6 +187,18 @@ function parseInactiveProducts(value: unknown): InactiveProduct[] | undefined {
   return rows;
 }
 
+function parseMissingPrices(value: unknown): MissingPrice[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows: MissingPrice[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || typeof row.line_id !== "string" || typeof row.sku !== "string" || typeof row.position !== "number") {
+      return undefined;
+    }
+    rows.push({ lineId: row.line_id, sku: row.sku, position: row.position });
+  }
+  return rows;
+}
+
 function parseBatchConflicts(value: unknown): BatchConflict[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const rows: BatchConflict[] = [];
@@ -240,6 +259,10 @@ export function parseProblem(status: number, body: unknown): Problem | null {
   if (body.code === "PRODUCT_INACTIVE") {
     const products = parseInactiveProducts(body.products);
     return products ? { code: body.code, ...text, products } : { code: body.code, ...text };
+  }
+  if (body.code === "UNIT_PRICE_REQUIRED") {
+    const missingPrices = parseMissingPrices(body.missing_prices);
+    return missingPrices ? { code: body.code, ...text, missingPrices } : { code: body.code, ...text };
   }
   if (body.code === "STOCK_CHANGED") {
     const stockChange = parseStockChange(body);

@@ -27,6 +27,7 @@ import {
 import { apiFetch } from "@/lib/api";
 import { parseReceipt, parseSkuPickerPage, type Product } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
+import { blankAmount, cleanPriceInput, estimateAmount, formatPriceInput, formatWon, parseRequiredPrice, priceMessages, vatCaption } from "@/lib/money";
 import {
   receiptDoneHref,
   receiptLeaveSummary,
@@ -61,7 +62,7 @@ const label = "입고";
 
 // onHand and asOf are what the modal's page said; the screen reads the product again right after the pick (`useStockCheck`).
 type Picked = { product: Product; onHand: number; asOf: string; seq: number };
-type ServerErrors = { sku?: string; quantity?: string; other: string[] };
+type ServerErrors = { sku?: string; quantity?: string; unitCost?: string; other: string[] };
 
 function pendingRequest(userId: string, orgId: string): { productId: string; quantity: number } | null {
   const body = browserWriteStore().load({ userId, orgId, action: "receipt", target: "collection" })?.body;
@@ -77,11 +78,12 @@ function readServerErrors(outcome: WriteOutcome): ServerErrors | null {
   const errors: ServerErrors = { other: [] };
   for (const error of problem.errors) {
     if (error.field === "/quantity" && errors.quantity === undefined) errors.quantity = error.message;
+    else if (error.field === "/unit_cost" && errors.unitCost === undefined) errors.unitCost = error.message;
     else if (error.field === "/product_id" && errors.sku === undefined) errors.sku = error.message;
     else if (error.message) errors.other.push(error.message);
   }
   // The server's own sentence stands in only when it sent one; with nothing usable no empty item is made.
-  if (errors.quantity === undefined && errors.sku === undefined && errors.other.length === 0) {
+  if (errors.quantity === undefined && errors.sku === undefined && errors.unitCost === undefined && errors.other.length === 0) {
     const fallback = problem.detail || problem.title;
     if (fallback) errors.other.push(fallback);
   }
@@ -102,22 +104,40 @@ function FieldError({ id, children }: { id: string; children: string }) {
 export function ReceiptForm() {
   const { organization, userId } = useShell();
   const orgId = organization.id;
-  const ids = { sku: useId(), skuLabel: useId(), skuHelp: useId(), skuError: useId(), qty: useId(), qtyError: useId() };
+  const ids = {
+    sku: useId(),
+    skuLabel: useId(),
+    skuHelp: useId(),
+    skuError: useId(),
+    qty: useId(),
+    qtyError: useId(),
+    cost: useId(),
+    costError: useId(),
+    costEstimate: useId(),
+  };
 
   // ---- the input ---------------------------------------------------------------------------------------------------
   const [picked, setPicked] = useState<Picked | null>(null);
   const [qtyText, setQtyText] = useState("");
   const [qtyBlurred, setQtyBlurred] = useState(false);
+  // 1.0 기능 7: the purchase price per unit (required, whole won).
+  const [costText, setCostText] = useState("");
+  const [costBlurred, setCostBlurred] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [serverErrors, setServerErrors] = useState<ServerErrors | null>(null);
   const stock = useStockCheck(picked);
 
   const quantity = parseQuantity(qtyText);
+  const cost = parseRequiredPrice(costText, priceMessages.costEmpty);
+  // The estimate is worked out here from what is typed, so it is not the server's number: 「예상 금액」 in text-muted.
+  const estimate = estimateAmount(quantity.ok ? quantity.value : null, cost.ok ? cost.value : null);
   const skuMessage = "SKU를 선택하세요.";
   const skuClientError = submitted && !picked ? skuMessage : null;
   const qtyClientError = (submitted || (qtyBlurred && qtyText !== "")) && !quantity.ok ? quantity.message : null;
   const skuError = serverErrors?.sku ?? skuClientError;
   const qtyError = serverErrors?.quantity ?? qtyClientError;
+  const costClientError = (submitted || (costBlurred && costText !== "")) && !cost.ok ? cost.message : null;
+  const costError = serverErrors?.unitCost ?? costClientError;
 
   // ---- the write ---------------------------------------------------------------------------------------------------
   const write = useWrite({ action: "receipt" });
@@ -130,7 +150,10 @@ export function ReceiptForm() {
   // What the checks of this screen say now, once a send was tried. The line follows the NUMBER of problems while the person fixes the
   // input: it reads what is left when that number changes (nothing for the press itself, nor for a new wording of the same
   // count) and goes empty, silently, when nothing is left.
-  const clientProblems = submitted && !serverErrors ? [skuClientError && `SKU: ${skuClientError}`, qtyClientError && `수량: ${qtyClientError}`].filter(Boolean) : [];
+  const clientProblems =
+    submitted && !serverErrors
+      ? [skuClientError && `SKU: ${skuClientError}`, qtyClientError && `수량: ${qtyClientError}`, costClientError && `매입 단가: ${costClientError}`].filter(Boolean)
+      : [];
   const clientSentence = clientProblems.join(" ");
   const clientCount = clientProblems.length;
   useEffect(() => validation.sync(clientSentence, clientCount), [validation.sync, clientSentence, clientCount]);
@@ -208,6 +231,8 @@ export function ReceiptForm() {
         sku: receipt.product.sku,
         quantity: receipt.quantity,
         available: receipt.balance.available,
+        // The amount the server worked out (not the estimate of this form).
+        ...(receipt.amount !== null ? { amount: receipt.amount } : {}),
         savedAt: Date.now(),
       });
     } catch {
@@ -228,6 +253,7 @@ export function ReceiptForm() {
       setServerErrors(errors);
       if (errors?.sku !== undefined) focusFirst(ids.sku);
       else if (errors?.quantity !== undefined) focusFirst(ids.qty);
+      else if (errors?.unitCost !== undefined) focusFirst(ids.cost);
     }
   }
 
@@ -237,16 +263,16 @@ export function ReceiptForm() {
     if (locked) return;
     setSubmitted(true);
     setServerErrors(null);
-    if (!picked || !quantity.ok) {
+    if (!picked || !quantity.ok || !cost.ok) {
       // Only an empty required field shakes (Decisions 146). A quantity of 0 has its border, its sentence and the announcement,
       // and stays still. The SKU trigger is empty until something is picked.
-      const empty = [!picked && ids.sku, qtyText.trim() === "" && ids.qty].filter((id): id is string => Boolean(id));
-      const messages = [!picked && `SKU: ${skuMessage}`, !quantity.ok && `수량: ${quantity.message}`].filter(Boolean);
+      const empty = [!picked && ids.sku, qtyText.trim() === "" && ids.qty, costText.trim() === "" && ids.cost].filter((id): id is string => Boolean(id));
+      const messages = [!picked && `SKU: ${skuMessage}`, !quantity.ok && `수량: ${quantity.message}`, !cost.ok && `매입 단가: ${cost.message}`].filter(Boolean);
       validation.fail(messages.join(" "), empty, messages.length);
       return;
     }
     validation.clear();
-    handle(await write.submit({ product_id: picked.product.id, quantity: quantity.value }));
+    handle(await write.submit({ product_id: picked.product.id, quantity: quantity.value, unit_cost: cost.value }));
   }
 
   function submit(event: FormEvent) {
@@ -268,6 +294,11 @@ export function ReceiptForm() {
     setServerErrors((previous) => (previous ? { ...previous, quantity: undefined } : previous));
   }
 
+  function changeCost(raw: string) {
+    setCostText(cleanPriceInput(raw));
+    setServerErrors((previous) => (previous ? { ...previous, unitCost: undefined } : previous));
+  }
+
   // ---- drawing -----------------------------------------------------------------------------------------------------
   if (denied === 403 || denied === 404) {
     return (
@@ -280,7 +311,7 @@ export function ReceiptForm() {
     );
   }
 
-  const hasInput = picked !== null || qtyText.trim() !== "";
+  const hasInput = picked !== null || qtyText.trim() !== "" || costText.trim() !== "";
   // A stored request waits for its check: leaving loses nothing the person typed that the request does not hold.
   const dirty = hasInput && !unconfirmed;
   const problems = serverProblems(serverErrors, ids);
@@ -421,6 +452,42 @@ export function ReceiptForm() {
             {qtyError && <FieldError id={ids.qtyError}>{qtyError}</FieldError>}
           </div>
 
+          <div className="flex flex-col gap-2">
+            <label htmlFor={ids.cost} className="text-label text-muted">
+              매입 단가 <span className="ml-1 font-normal text-subtle">필수 · 원</span>
+            </label>
+            <div data-shake className="relative flex max-w-50 items-center">
+              <Input
+                id={ids.cost}
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                readOnly={locked}
+                aria-invalid={costError ? true : undefined}
+                aria-describedby={[costError ? ids.costError : null, ids.costEstimate].filter(Boolean).join(" ")}
+                value={costText}
+                onChange={(event) => changeCost(event.target.value)}
+                onBlur={() => {
+                  setCostBlurred(true);
+                  setCostText((current) => formatPriceInput(current));
+                }}
+                className="num pr-8"
+              />
+              <span aria-hidden="true" className="pointer-events-none absolute right-3 text-caption text-subtle">
+                원
+              </span>
+            </div>
+            {costError && <FieldError id={ids.costError}>{costError}</FieldError>}
+            {/* The estimate of what is typed (not saved, so not the server's number): 「예상」 and text-muted, read politely as it changes. */}
+            <p id={ids.costEstimate} data-slot="receipt-estimate" role="status" aria-live="polite" className="m-0 flex flex-col gap-1">
+              <span className="flex items-baseline gap-3 text-body-strong">
+                <span className="text-muted">예상 금액</span>
+                <span className="num font-normal text-muted">{estimate === null ? blankAmount : formatWon(estimate)}</span>
+              </span>
+              <span className="text-caption text-muted">{`수량 × 매입 단가 · ${vatCaption}. 저장하면 서버가 계산한 금액이 이력에 남습니다.`}</span>
+            </p>
+          </div>
+
           <div data-bottom-bar className="bottom-bar flex gap-2 max-md:flex-row-reverse">
             <Button
               type="submit"
@@ -446,11 +513,12 @@ export function ReceiptForm() {
   );
 }
 
-function serverProblems(errors: ServerErrors | null, ids: { sku: string; qty: string }): InputProblem[] {
+function serverProblems(errors: ServerErrors | null, ids: { sku: string; qty: string; cost: string }): InputProblem[] {
   if (!errors) return [];
   const list: InputProblem[] = [];
   if (errors.sku !== undefined) list.push({ label: "SKU", message: errors.sku, fieldId: ids.sku });
   if (errors.quantity !== undefined) list.push({ label: "수량", message: errors.quantity, fieldId: ids.qty });
+  if (errors.unitCost !== undefined) list.push({ label: "매입 단가", message: errors.unitCost, fieldId: ids.cost });
   for (const message of errors.other) list.push({ label: "입력", message });
   return list;
 }

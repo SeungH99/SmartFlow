@@ -49,6 +49,18 @@ DEMO_PRODUCTS = {
         ("MAT-6090-GR", "규조토 발매트 60×90 그레이"),
     ),
 }
+# 가상 상품의 (기본 판매가, 매입 단가), 원 단위 정수(1.0 기능 7). 두 조직이 같은 SKU를 같은 값으로 쓴다.
+# seed_demo는 기본 판매가만 채운다. 매입 단가는 reset_demo의 입고 시나리오가 쓴다.
+DEMO_PRICES = {
+    "TWL-4080-GY": (8900, 5600),
+    "MUG-350-CR": (7500, 4700),
+    "PLW-5070-BG": (32000, 20500),
+    "BSK-RTN-M": (24000, 15200),
+    "PLT-26-WH": (6500, 4100),
+    "RUG-120-NV": (58000, 37000),
+    "CUP-200-WH": (4800, 3000),
+    "MAT-6090-GR": (19000, 12000),
+}
 # 가상 거래처(이름, 담당자, 연락처 메모, 사용 여부). 화면설계서의 거래처 장과 같은 이름을 쓴다. 이름은 조직 안에서 유일하다.
 DEMO_CUSTOMERS = {
     "a": (
@@ -98,8 +110,15 @@ class Command(BaseCommand):
             for sku, name in products:
                 # 이미 있는 상품과 잔고는 읽기만 한다. 이름, 수량, 시각을 바꾸지 않는다.
                 product, created = Product.objects.get_or_create(
-                    org=organizations[key], sku=normalize_sku(sku), defaults={"name": name}
+                    org=organizations[key],
+                    sku=normalize_sku(sku),
+                    defaults={"name": name, "default_price": DEMO_PRICES[sku][0]},
                 )
+                if product.default_price is None:
+                    # 단가 기능(1.0 기능 7) 전에 만든 상품에는 기본 판매가만 채운다. 이미 값이 있으면(고쳤으면) 그대로 둔다.
+                    Product.objects.filter(pk=product.pk, default_price__isnull=True).update(
+                        default_price=DEMO_PRICES[sku][0]
+                    )
                 products_created += created
                 products_reused += not created
                 _, created = StockBalance.objects.get_or_create(

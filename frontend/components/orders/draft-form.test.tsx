@@ -27,6 +27,8 @@ function balance(n: number, onHand: number, reserved: number) {
     reserved,
     available: onHand - reserved,
     updated_at: "2026-12-08T05:00:00Z",
+    // 1.0 기능 7: p-1 has a default selling price of 8,900, the others none.
+    default_price: n === 1 ? 8900 : null,
   };
 }
 const all = [balance(1, 1600, 360), balance(2, 300, 300), balance(3, 80, 10)];
@@ -118,6 +120,7 @@ const skuBox = () => screen.getByRole("button", { name: /^SKU 검색/ }) as HTML
 const skuLocked = () => skuBox().getAttribute("aria-disabled") === "true";
 const addButton = () => screen.getByRole("button", { name: /품목 추가/ }) as HTMLButtonElement;
 const qtyOf = (n: number, row: number) => screen.getByRole("textbox", { name: `${row}행 TWL-${4000 + n} 수량` }) as HTMLInputElement;
+const priceOf = (n: number, row: number) => screen.getByRole("textbox", { name: `${row}행 TWL-${4000 + n} 단가(원)` }) as HTMLInputElement;
 const saveButton = () => screen.getByRole("button", { name: /초안 저장|저장 중/ }) as HTMLButtonElement;
 const alertOf = (slot: string) => document.querySelector<HTMLElement>(`[data-slot=${slot}]`);
 
@@ -357,7 +360,7 @@ describe("saving", () => {
     const [request] = sent();
     expect(request.path).toBe(ordersPath);
     // p-3 was entered first and is first: the order is the person's, not the product list's.
-    expect(request.body).toEqual({ lines: [{ product_id: "p-3", quantity: 5 }, { product_id: "p-1", quantity: 120 }] });
+    expect(request.body).toEqual({ lines: [{ product_id: "p-3", quantity: 5 }, { product_id: "p-1", quantity: 120, unit_price: 8900 }] });
     expect(request.idempotencyKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     // The person goes to the new order's detail, which takes the note.
     expect(assign).toHaveBeenCalledWith("/o/org-1/orders/o-1");
@@ -369,6 +372,79 @@ describe("saving", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
+  // ---- 1.0 기능 7: 단가와 금액 (SB-ERP-S06-1440-price) ----
+  test("the product's default selling price starts the unit price and goes out as a number; a line left without a price sends none, and a draft is saved with it empty", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await addLine(user, 3);
+    await user.type(qtyOf(3, 1), "5");
+    await addLine(user, 1);
+    await user.type(qtyOf(1, 2), "120");
+    // TWL-4001 has a default price, TWL-4003 has none (an empty field, an amount of 「-」).
+    expect(priceOf(3, 1).value).toBe("");
+    expect(priceOf(1, 2).value).toBe("8,900");
+    expect(screen.getByText("예상 1,068,000원").className).toContain("text-muted");
+    expect(document.querySelector("[data-slot=order-total]")!.textContent).toContain("예상 합계");
+    expect(document.querySelector("[data-slot=order-total]")!.textContent).toContain("단가가 없는 1행은 합계에 넣지 않았습니다 · 부가세 별도 계산 안 함");
+    await submit(user);
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(sent()[0].body).toEqual({
+      lines: [
+        { product_id: "p-3", quantity: 5 },
+        { product_id: "p-1", quantity: 120, unit_price: 8900 },
+      ],
+    });
+  });
+
+  test("a changed price goes out as typed with its commas taken out", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await addLine(user, 1);
+    await user.type(qtyOf(1, 1), "2");
+    await user.clear(priceOf(1, 1));
+    await user.type(priceOf(1, 1), "1234000");
+    await user.tab();
+    expect(priceOf(1, 1).value).toBe("1,234,000");
+    await submit(user);
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(sent()[0].body).toEqual({ lines: [{ product_id: "p-1", quantity: 2, unit_price: 1_234_000 }] });
+  });
+
+  test("a price that is not a whole number stops the send like a bad quantity: on its line, in the assertive line, nothing sent", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await addLine(user, 1);
+    await user.type(qtyOf(1, 1), "2");
+    await user.clear(priceOf(1, 1));
+    await user.type(priceOf(1, 1), "12.5");
+    await submit(user);
+    expect(await screen.findByText("원 단위 정수로 0 이상 입력하세요.")).toBeTruthy();
+    expect(priceOf(1, 1).getAttribute("aria-invalid")).toBe("true");
+    expect(document.querySelector("[aria-live=assertive]")!.textContent).toBe("1행 단가: 원 단위 정수로 0 이상 입력하세요.");
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    await user.clear(priceOf(1, 1));
+    await user.type(priceOf(1, 1), "9000");
+    await user.click(saveButton());
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(sent()[0].body).toEqual({ lines: [{ product_id: "p-1", quantity: 2, unit_price: 9000 }] });
+  });
+
+  test("a 400 on /lines/N/unit_price goes under that unit price and the focus moves to it", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(
+      problem(400, "INVALID_INPUT", { errors: [{ field: "/lines/1/unit_price", message: "단가는 0 이상 100,000,000 이하로 입력하세요." }] }),
+    );
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    const summary = await shown("invalid-input-alert");
+    expect(summary.textContent).toContain("2행 단가: 단가는 0 이상 100,000,000 이하로 입력하세요.");
+    expect(priceOf(1, 2).getAttribute("aria-invalid")).toBe("true");
+    await waitFor(() => expect(document.activeElement).toBe(priceOf(1, 2)));
+    await user.type(priceOf(1, 2), "0");
+    expect(priceOf(1, 2).hasAttribute("aria-invalid")).toBe(false);
+  });
+
   test("quantities with thousands commas go out as numbers", async () => {
     const user = userEvent.setup();
     render(formTree());
@@ -378,7 +454,7 @@ describe("saving", () => {
     expect(qtyOf(1, 1).value).toBe("1,200");
     await submit(user);
     await waitFor(() => expect(assign).toHaveBeenCalled());
-    expect(sent()[0].body).toEqual({ lines: [{ product_id: "p-1", quantity: 1200 }] });
+    expect(sent()[0].body).toEqual({ lines: [{ product_id: "p-1", quantity: 1200, unit_price: 8900 }] });
   });
 
   test("while it is in the air the button is busy, the editor is locked, a second press sends nothing, and the status says so", async () => {
@@ -517,7 +593,7 @@ describe("results keep what the person entered", () => {
     api.apiWrite.mockResolvedValue(ok(orderBody(), 201));
     await user.click(within(alert).getByRole("button", { name: /다시 제출/ }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
-    expect(sent().at(-1)!.body).toEqual({ lines: [{ product_id: "p-3", quantity: 5 }, { product_id: "p-1", quantity: 7 }] });
+    expect(sent().at(-1)!.body).toEqual({ lines: [{ product_id: "p-3", quantity: 5 }, { product_id: "p-1", quantity: 7, unit_price: 8900 }] });
   });
 
   test("403 AUTH_REQUIRED hands over to the session-expired screen", async () => {
@@ -632,7 +708,7 @@ describe("a lost answer", () => {
     expect(document.body.textContent).not.toContain("미확정");
     await user.click(saveButton());
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
-    expect(browserWriteStore().load(scope)?.body).toEqual({ lines: [{ product_id: "p-3", quantity: 5 }, { product_id: "p-1", quantity: 120 }] });
+    expect(browserWriteStore().load(scope)?.body).toEqual({ lines: [{ product_id: "p-3", quantity: 5 }, { product_id: "p-1", quantity: 120, unit_price: 8900 }] });
   });
 
   test("[결과 확인] sends the same key and body once; a confirmed result moves on like a save", async () => {
@@ -673,7 +749,7 @@ describe("a lost answer", () => {
       key: "11111111-1111-4111-8111-111111111111",
       method: "POST",
       path: ordersPath,
-      body: { lines: [{ product_id: "p-3", quantity: 5 }, { product_id: "p-1", quantity: 120 }, { product_id: "p-2", quantity: 1 }] },
+      body: { lines: [{ product_id: "p-3", quantity: 5 }, { product_id: "p-1", quantity: 120, unit_price: 8900 }, { product_id: "p-2", quantity: 1 }] },
       sentAt: Date.now() - 60_000,
       recheckUsed: false,
       requestId: "req-lost-1",
@@ -700,7 +776,7 @@ describe("the warning for an earlier request that was dropped without a result",
       key: "22222222-2222-4222-8222-222222222222",
       method: "POST",
       path: ordersPath,
-      body: { lines: [{ product_id: "p-1", quantity: 5 }] },
+      body: { lines: [{ product_id: "p-1", quantity: 5, unit_price: 8900 }] },
       sentAt: Date.parse("2026-12-02T07:40:00Z"),
       recheckUsed: false,
       requestId: "req_19d2f4c8",

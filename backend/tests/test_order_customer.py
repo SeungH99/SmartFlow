@@ -24,7 +24,7 @@ from test_auth import (  # noqa: F401
     seeded,
 )
 from test_order_confirm import confirm, receive_direct
-from test_order_write import MUG, TWL, URL_A, URL_B, lines_of, patch_url, send
+from test_order_write import LINE_PRICE, MUG, TWL, URL_A, URL_B, lines_of, patch_url, send
 from test_receipts import new_key, run_in_threads, sign_in, thread_client
 
 pytestmark = pytest.mark.django_db
@@ -39,8 +39,8 @@ def customer_of(name, org_id=ORG_A_ID):
     return Customer.objects.get(org_id=org_id, name=name)
 
 
-def create(client, token, customer=None, key=None, org_id=ORG_A_ID, omit=False, pairs=((TWL, 2),)):
-    body = {"lines": lines_of(*pairs, org_id=org_id)}
+def create(client, token, customer=None, key=None, org_id=ORG_A_ID, omit=False, pairs=((TWL, 2),), price=LINE_PRICE):
+    body = {"lines": lines_of(*pairs, org_id=org_id, price=price)}
     if not omit:
         body["customer_id"] = None if customer is None else str(customer.id) if isinstance(customer, Customer) else customer
     return send(client, token, "post", URL_A if org_id == ORG_A_ID else URL_B, body, key or new_key())
@@ -385,14 +385,14 @@ def test_create_without_a_customer_hashes_like_a_body_stored_before_customers_ex
 
     browser, token = sales
     key = new_key()
-    first = create(browser, token, None, key=key, omit=True)
+    first = create(browser, token, None, key=key, omit=True, price=None)
     assert first.status_code == 201
     record = IdempotencyRecord.objects.get(key=key)
     # 배포 전에 저장된 요청의 정규 본문은 {"lines": [...]}뿐이었다. 같은 해시여야 그 키의 재시도가 재생된다.
     old_shape = {"lines": [{"product_id": line["product_id"], "quantity": line["quantity"]} for line in lines_of((TWL, 2))]}
     assert record.request_hash == canonical_request_hash("POST", "orders.create", "collection", old_shape)
     # 거래처 null을 명시한 요청과 생략한 요청은 같은 요청이다.
-    replay = create(browser, token, None, key=key)
+    replay = create(browser, token, None, key=key, price=None)
     assert replay.status_code == 201 and replay.json() == first.json()
     assert SalesOrder.objects.count() == 1
 

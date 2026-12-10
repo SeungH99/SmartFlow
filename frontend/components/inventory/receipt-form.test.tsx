@@ -46,6 +46,8 @@ const receiptBody = (over: Record<string, unknown> = {}) => ({
   receipt_no: "RC-2026-000012",
   product: { id: "p-1", sku: "TWL-4001", name: "수건 1호" },
   quantity: 120,
+  unit_cost: 1500,
+  amount: 180000,
   balance: { on_hand: 1720, reserved: 360, available: 1360 },
   movement_id: "m-1",
   created_at: "2026-12-08T05:30:00Z",
@@ -112,6 +114,7 @@ const skuBox = () => screen.getByRole("button", { name: /^SKU/ }) as HTMLButtonE
 const skuLocked = () => skuBox().getAttribute("aria-disabled") === "true";
 const picker = () => screen.getByRole("dialog");
 const qtyBox = () => screen.getByRole("textbox", { name: /수량/ }) as HTMLInputElement;
+const costBox = () => screen.getByRole("textbox", { name: /매입 단가/ }) as HTMLInputElement;
 const saveButton = () => screen.getByRole("button", { name: /입고 저장|저장 중/ });
 const alertOf = (slot: string) => document.querySelector<HTMLElement>(`[data-slot=${slot}]`);
 
@@ -132,9 +135,11 @@ async function pickProduct(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 }
 
-async function fill(user: ReturnType<typeof userEvent.setup>, quantity = "120") {
+// 1.0 기능 7: a new receipt carries its purchase price per unit (필수, whole won), 1,500 here.
+async function fill(user: ReturnType<typeof userEvent.setup>, quantity = "120", cost = "1500") {
   await pickProduct(user);
   await user.type(qtyBox(), quantity);
+  if (cost) await user.type(costBox(), cost);
 }
 
 async function submit(user: ReturnType<typeof userEvent.setup>) {
@@ -328,18 +333,21 @@ describe("the quantity", () => {
     expect(region().textContent).toBe("");
     expect(region().getAttribute("role")).toBeNull();
     await submit(user);
-    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요. 매입 단가: 매입 단가를 입력하세요.");
     expect(document.querySelectorAll("[aria-live=assertive]")).toHaveLength(1);
     // The same words again are a new node, so a screen reader reads them again.
     const first = region().firstElementChild;
     await submit(user);
     expect(region().firstElementChild).not.toBe(first);
-    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요. 매입 단가: 매입 단가를 입력하세요.");
     // Only the blocked field is named; a valid input clears the line.
     await pickProduct(user);
     await submit(user);
-    expect(region().textContent).toBe("수량: 수량을 입력하세요.");
+    expect(region().textContent).toBe("수량: 수량을 입력하세요. 매입 단가: 매입 단가를 입력하세요.");
     await user.type(qtyBox(), "5");
+    await submit(user);
+    expect(region().textContent).toBe("매입 단가: 매입 단가를 입력하세요.");
+    await user.type(costBox(), "1500");
     await submit(user);
     expect(region().textContent).toBe("");
   });
@@ -374,7 +382,7 @@ describe("the quantity", () => {
     await submit(user);
     expect([sku.count(), qty.count()]).toEqual([1, 0]);
     expect(qtyBox().getAttribute("aria-invalid")).toBe("true");
-    expect(document.querySelector("[aria-live=assertive]")!.textContent).toBe("SKU: SKU를 선택하세요. 수량: 1개 이상으로 입력하세요.");
+    expect(document.querySelector("[aria-live=assertive]")!.textContent).toBe("SKU: SKU를 선택하세요. 수량: 1개 이상으로 입력하세요. 매입 단가: 매입 단가를 입력하세요.");
     // With the SKU picked and the quantity emptied, only the quantity shakes.
     await pickProduct(user);
     await user.clear(qtyBox());
@@ -387,18 +395,20 @@ describe("the quantity", () => {
     render(formTree());
     const region = () => document.querySelector<HTMLElement>("[aria-live=assertive]")!;
     await submit(user);
-    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요. 매입 단가: 매입 단가를 입력하세요.");
     const first = region().firstElementChild;
-    // Empty -> "0": still two problems, so the line neither changes nor is read again.
+    // Empty -> "0": still three problems, so the line neither changes nor is read again.
     await user.type(qtyBox(), "0");
     expect(qtyBox().getAttribute("aria-describedby")).not.toBeNull();
-    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 수량: 수량을 입력하세요. 매입 단가: 매입 단가를 입력하세요.");
     expect(region().firstElementChild).toBe(first);
     await user.clear(qtyBox());
     expect(region().firstElementChild).toBe(first);
     await user.type(qtyBox(), "5");
-    expect(region().textContent).toBe("SKU: SKU를 선택하세요.");
+    expect(region().textContent).toBe("SKU: SKU를 선택하세요. 매입 단가: 매입 단가를 입력하세요.");
     await pickProduct(user);
+    expect(region().textContent).toBe("매입 단가: 매입 단가를 입력하세요.");
+    await user.type(costBox(), "1500");
     expect(region().textContent).toBe("");
     expect(api.apiWrite).not.toHaveBeenCalled();
   });
@@ -421,8 +431,11 @@ describe("the quantity", () => {
     await user.type(qtyBox(), "1200");
     await user.tab();
     expect(qtyBox().value).toBe("1,200");
+    await user.type(costBox(), "1500000");
+    await user.tab();
+    expect(costBox().value).toBe("1,500,000");
     await submit(user);
-    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 1200 });
+    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 1200, unit_cost: 1_500_000 });
   });
 
   test("letters are not kept, a decimal is told when the field is left, and a field nobody typed in shows nothing", async () => {
@@ -449,7 +462,7 @@ describe("saving", () => {
 
     const [request] = sent();
     expect(request.path).toBe(receiptPath);
-    expect(request.body).toEqual({ product_id: "p-1", quantity: 120 });
+    expect(request.body).toEqual({ product_id: "p-1", quantity: 120, unit_cost: 1500 });
     expect(request.idempotencyKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(assign).toHaveBeenCalledWith("/o/org-1/inventory?sku=TWL-4001&product=p-1");
 
@@ -508,9 +521,12 @@ describe("saving", () => {
   test("Enter in the quantity saves too", async () => {
     const user = userEvent.setup();
     render(formTree());
-    await fill(user, "5{Enter}");
+    await fill(user, "5{Enter}", "");
+    // Enter in the quantity with the price still empty sends nothing: the price is required.
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    await user.type(costBox(), "1500{Enter}");
     await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(1));
-    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 5 });
+    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 5, unit_cost: 1500 });
   });
 
   test("a 2xx the screen cannot read still moves on, to the product, and makes up no note", async () => {
@@ -628,7 +644,7 @@ describe("results keep what the person typed", () => {
     await user.type(qtyBox(), "77");
     await user.click(within(alert).getByRole("button", { name: "다시 제출" }));
     await waitFor(() => expect(sent()).toHaveLength(2));
-    expect(sent()[1].body).toEqual({ product_id: "p-1", quantity: 77 });
+    expect(sent()[1].body).toEqual({ product_id: "p-1", quantity: 77, unit_cost: 1500 });
   });
 
   test("[다시 제출] with an input that is no longer valid validates like the first press and sends nothing", async () => {
@@ -800,7 +816,7 @@ describe("a lost answer", () => {
     await user.click(saveButton());
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
     // The request is kept for the check.
-    expect(browserWriteStore().load(scope)?.body).toEqual({ product_id: "p-1", quantity: 120 });
+    expect(browserWriteStore().load(scope)?.body).toEqual({ product_id: "p-1", quantity: 120, unit_cost: 1500 });
   });
 
   test("a 400 with no usable message makes no empty item", async () => {
@@ -903,7 +919,7 @@ describe("a lost answer", () => {
       key: "11111111-1111-4111-8111-111111111111",
       method: "POST",
       path: receiptPath,
-      body: { product_id: "p-1", quantity: 120 },
+      body: { product_id: "p-1", quantity: 120, unit_cost: 1500 },
       sentAt: Date.now() - 60_000,
       recheckUsed: false,
       requestId: "req-lost-1",
@@ -1067,5 +1083,100 @@ describe("leaving with input", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(links.reached).toEqual(["/o/org-1/inventory"]);
     links.stop();
+  });
+});
+
+// ---- 1.0 기능 7: 매입 단가와 예상 금액 (SB-ERP-S04-1440-price, -390-price) ---------------------------------------------------------
+describe("purchase price and the estimated amount", () => {
+  const estimate = () => document.querySelector<HTMLElement>("[data-slot=receipt-estimate]")!;
+
+  test("the field is 「매입 단가 필수 · 원」 under the quantity, numeric, with the estimate and the VAT caption below it", () => {
+    render(formTree());
+    expect(screen.getByText("필수 · 원")).toBeTruthy();
+    expect(costBox().getAttribute("inputmode")).toBe("numeric");
+    const order = [...document.querySelectorAll("input[type=text]")].map((node) => node.id);
+    expect(order.indexOf(qtyBox().id)).toBeLessThan(order.indexOf(costBox().id));
+    expect(estimate().textContent).toContain("예상 금액-");
+    expect(estimate().textContent).toContain("수량 × 매입 단가 · 부가세 별도 계산 안 함. 저장하면 서버가 계산한 금액이 이력에 남습니다.");
+    // Read politely as it changes.
+    expect(estimate().getAttribute("aria-live")).toBe("polite");
+    expect(costBox().getAttribute("aria-describedby")).toContain(estimate().id);
+  });
+
+  test("the estimate follows quantity x price as it is typed, is 「예상」 in text-muted, and is 「-」 while either is missing or wrong", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await user.type(qtyBox(), "120");
+    expect(estimate().textContent).toContain("예상 금액-");
+    await user.type(costBox(), "12000");
+    const amount = within(estimate()).getByText("1,440,000원");
+    expect(amount.className).toContain("text-muted");
+    expect(amount.className).not.toContain("text-strong");
+    await user.clear(costBox());
+    await user.type(costBox(), "1.5");
+    expect(estimate().textContent).toContain("예상 금액-");
+    await user.clear(costBox());
+    await user.type(costBox(), "0");
+    expect(within(estimate()).getByText("0원")).toBeTruthy();
+    await user.clear(qtyBox());
+    expect(estimate().textContent).toContain("예상 금액-");
+  });
+
+  test("an empty price stops the send (focus stays on the button, the field says so and shakes); a decimal says the whole-number sentence after the field is left", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await fill(user, "10", "");
+    const shake = watchShake(costBox().closest("[data-shake]")!);
+    await submit(user);
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(saveButton());
+    expect(screen.getByText("매입 단가를 입력하세요.")).toBeTruthy();
+    expect(costBox().getAttribute("aria-invalid")).toBe("true");
+    expect(shake.count()).toBe(1);
+    shake.stop();
+    await user.type(costBox(), "12.5");
+    await user.tab();
+    expect(screen.getByText("원 단위 정수로 0 이상 입력하세요.")).toBeTruthy();
+    await submit(user);
+    expect(api.apiWrite).not.toHaveBeenCalled();
+  });
+
+  test("a server 400 on /unit_cost goes under the price and the focus to it", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(
+      problem(400, "INVALID_INPUT", { errors: [{ field: "/unit_cost", message: "매입 단가는 0 이상 100,000,000 이하로 입력하세요." }] }),
+    );
+    render(formTree());
+    await fill(user, "10", "5");
+    await submit(user);
+    expect(await screen.findAllByText("매입 단가는 0 이상 100,000,000 이하로 입력하세요.")).not.toHaveLength(0);
+    await waitFor(() => expect(document.activeElement).toBe(costBox()));
+    expect(costBox().getAttribute("aria-invalid")).toBe("true");
+    await user.type(costBox(), "0");
+    expect(costBox().hasAttribute("aria-invalid")).toBe(false);
+  });
+
+  test("the note for ERP-S03 carries the amount the SERVER worked out, not this form's estimate", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(ok(receiptBody({ unit_cost: 1500, amount: 180001 }), 201));
+    render(formTree());
+    await fill(user, "120", "1500");
+    expect(within(estimate()).getByText("180,000원")).toBeTruthy();
+    await submit(user);
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    const note = takeReceiptFlash(sessionStorage, { userId, orgId, productId: "p-1", now: Date.now() });
+    expect(note).toMatchObject({ quantity: 120, amount: 180001 });
+  });
+
+  test("a receipt answer without an amount (replayed from before prices) leaves the amount out of the note", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(ok(receiptBody({ unit_cost: null, amount: null }), 201));
+    render(formTree());
+    await fill(user);
+    await submit(user);
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    const note = takeReceiptFlash(sessionStorage, { userId, orgId, productId: "p-1", now: Date.now() });
+    expect(note).not.toBeNull();
+    expect(note).not.toHaveProperty("amount");
   });
 });
