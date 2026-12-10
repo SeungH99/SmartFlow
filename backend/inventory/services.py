@@ -52,8 +52,8 @@ def next_receipt_no(organization_id, now):
     return f"{prefix}{sequence:0{RECEIPT_NO_DIGITS}d}"
 
 
-def receive(organization_id, membership, product_id, quantity):
-    """입고 한 건: Receipt 1행, RECEIPT 원장 1행, 잔고 on_hand 증가를 한 트랜잭션에 쓴다.
+def receive(organization_id, membership, product_id, quantity, unit_cost):
+    """입고 한 건: Receipt 1행(매입 단가 unit_cost는 정수 원이고 새 입고는 필수다, 1.0 기능 7), RECEIPT 원장 1행, 잔고 on_hand 증가를 한 트랜잭션에 쓴다.
 
     - 현재 조직에 없는 상품은 404(다른 조직의 상품도 같다).
     - Organization 행을 FOR NO KEY UPDATE로 잠그고 입고 번호(RC-{YYYY}-{6자리})를 만든다. 잠금 순서는 조직 행, 상품 행, 잔고 행이다.
@@ -86,6 +86,7 @@ def receive(organization_id, membership, product_id, quantity):
         receipt_no=next_receipt_no(organization_id, now),
         product=product,
         quantity=quantity,
+        unit_cost=unit_cost,
         received_by_user_id=membership.user_id,
         received_at=now,
     )

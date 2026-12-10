@@ -5,6 +5,7 @@ from rest_framework.views import APIView
 
 from catalog.models import Product, normalize_sku
 from config.api_exceptions import InvalidInput
+from config.money import check_unit_amount
 from config.pagination import DATETIME, STR, UUID, Keyset, KeysetPagination
 from config.query_params import is_storable_text, parse_uuid, read_search_text, read_sku_prefix, read_uuid_filters
 from idempotency.service import read_idempotency_key, run_idempotent
@@ -116,9 +117,9 @@ RECEIPT_QUANTITY_MAX = 1_000_000
 
 
 def read_receipt_body(data):
-    """입고 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). (product_id: UUID, quantity: int)를 돌려준다.
+    """입고 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). (product_id: UUID, quantity: int, unit_cost: int)를 돌려준다.
 
-    수량은 JSON 정수만 받는다. 불리언, 소수(5.0 포함), 문자열은 모두 거절한다.
+    수량과 매입 단가(unit_cost, 1.0 기능 7, 필수, 정수 원)는 JSON 정수만 받는다. 불리언, 소수(5.0 포함), 문자열은 모두 거절한다.
     """
     if not isinstance(data, dict):
         raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
@@ -141,9 +142,15 @@ def read_receipt_body(data):
     elif not RECEIPT_QUANTITY_MIN <= quantity <= RECEIPT_QUANTITY_MAX:
         errors.append({"field": "/quantity", "message": "수량은 1 이상 1,000,000 이하로 입력하세요."})
 
+    unit_cost = data.get("unit_cost")
+    if unit_cost is None:
+        errors.append({"field": "/unit_cost", "message": "매입 단가를 입력하세요."})
+    else:
+        unit_cost = check_unit_amount(unit_cost, "매입 단가", "/unit_cost", errors)
+
     if errors:
         raise InvalidInput(errors)
-    return product_id, quantity
+    return product_id, quantity, unit_cost
 
 
 class ReceiptCreate(OrganizationScopedMixin, APIView):
@@ -151,10 +158,10 @@ class ReceiptCreate(OrganizationScopedMixin, APIView):
 
     def post(self, request, org_id):
         key = read_idempotency_key(request)
-        product_id, quantity = read_receipt_body(request.data)
+        product_id, quantity, unit_cost = read_receipt_body(request.data)
 
         def work():
-            result = services.receive(self.organization_id, self.membership, product_id, quantity)
+            result = services.receive(self.organization_id, self.membership, product_id, quantity, unit_cost)
             return 201, ReceiptSerializer(result).data
 
         return run_idempotent(
@@ -163,7 +170,7 @@ class ReceiptCreate(OrganizationScopedMixin, APIView):
             membership=self.membership,
             operation="receipts.create",
             target_key="collection",
-            canonical={"product_id": str(product_id), "quantity": quantity},
+            canonical={"product_id": str(product_id), "quantity": quantity, "unit_cost": unit_cost},
             work=work,
         )
 

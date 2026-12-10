@@ -70,11 +70,21 @@ def sign_in(client, username):
     return csrf(client)
 
 
-def post(client, token, url, body, key=None, **extra_headers):
+# 1.0 기능 7: 새 입고는 매입 단가(unit_cost)가 필수다. 입고 본문에 단가가 없으면 post()가 이 값을 채운다(단가가 없는 요청은 post_raw로 보낸다).
+UNIT_COST = 1500
+
+
+def post_raw(client, token, url, body, key=None, **extra_headers):
     headers = {"X-CSRFToken": token, "Origin": "http://testserver", **extra_headers}
     if key is not None:
         headers["Idempotency-Key"] = key
     return client.post(url, body, content_type="application/json", headers=headers)
+
+
+def post(client, token, url, body, key=None, **extra_headers):
+    if url.endswith("/receipts/") and isinstance(body, dict) and "unit_cost" not in body:
+        body = {**body, "unit_cost": UNIT_COST}
+    return post_raw(client, token, url, body, key, **extra_headers)
 
 
 @pytest.fixture
@@ -98,9 +108,13 @@ def test_receipt_increases_on_hand_keeps_reserved_and_writes_one_ledger_row(ware
     assert response.headers["Content-Type"] == "application/json"
     assert response.headers["Cache-Control"] == "no-store"
     body = response.json()
-    assert set(body) == {"id", "receipt_no", "product", "quantity", "balance", "movement_id", "created_at"}
+    assert set(body) == {
+        "id", "receipt_no", "product", "quantity", "unit_cost", "amount", "balance", "movement_id", "created_at"
+    }
     assert body["product"] == {"id": product_id, "sku": SKU, "name": "극세사 수건 40×80 그레이"}
     assert body["quantity"] == 5
+    # 1.0 기능 7: 매입 단가와 서버가 계산한 금액(수량 x 매입 단가).
+    assert (body["unit_cost"], body["amount"]) == (UNIT_COST, 5 * UNIT_COST)
     assert body["balance"] == {"on_hand": 12, "reserved": 3, "available": 9}
     assert ISO_Z.match(body["created_at"])
 
@@ -110,6 +124,7 @@ def test_receipt_increases_on_hand_keeps_reserved_and_writes_one_ledger_row(ware
     user = User.objects.get(username="warehouse-a")
     assert str(receipt.id) == body["id"]
     assert (receipt.quantity, receipt.received_by_user_id, str(receipt.product_id)) == (5, user.id, product_id)
+    assert receipt.unit_cost == UNIT_COST
     movement = StockMovement.objects.get()
     assert str(movement.id) == body["movement_id"]
     assert movement.type == MovementType.RECEIPT
@@ -277,6 +292,61 @@ def test_invalid_quantity_is_400_and_changes_nothing(warehouse, quantity):
     assert [error["field"] for error in problem["errors"]] == ["/quantity"]
     assert counts() == (0, 0, 0)
     assert balance_of(ORG_A_ID).on_hand == 0
+
+
+# ---------- 매입 단가(1.0 기능 7) ----------
+
+
+def test_missing_unit_cost_is_400_and_changes_nothing(warehouse):
+    browser, token = warehouse
+    body = {"product_id": product_id_of(ORG_A_ID), "quantity": 1}
+    problem = assert_problem(post_raw(browser, token, URL_A, body, new_key()), 400, "INVALID_INPUT")
+    assert [(error["field"], error["message"]) for error in problem["errors"]] == [("/unit_cost", "매입 단가를 입력하세요.")]
+    assert counts() == (0, 0, 0)
+    assert balance_of(ORG_A_ID).on_hand == 0
+
+
+@pytest.mark.parametrize("unit_cost", [-1, 100_000_001, 2**40, 1.5, 5.0, "5", "", True, False, [5], {"v": 5}])
+def test_invalid_unit_cost_is_400_and_changes_nothing(warehouse, unit_cost):
+    browser, token = warehouse
+    body = {"product_id": product_id_of(ORG_A_ID), "quantity": 1, "unit_cost": unit_cost}
+    problem = assert_problem(post(browser, token, URL_A, body, new_key()), 400, "INVALID_INPUT")
+    assert [error["field"] for error in problem["errors"]] == ["/unit_cost"]
+    assert counts() == (0, 0, 0)
+
+
+@pytest.mark.parametrize("unit_cost", [0, 1, 100_000_000])
+def test_unit_cost_bounds_are_accepted_and_the_amount_is_the_servers(warehouse, unit_cost):
+    browser, token = warehouse
+    body = {"product_id": product_id_of(ORG_A_ID), "quantity": 3, "unit_cost": unit_cost}
+    response = post(browser, token, URL_A, body, new_key())
+    assert response.status_code == 201
+    assert (response.json()["unit_cost"], response.json()["amount"]) == (unit_cost, 3 * unit_cost)
+    assert Receipt.objects.get().unit_cost == unit_cost
+
+
+def test_same_key_with_another_unit_cost_is_a_key_conflict(warehouse):
+    browser, token = warehouse
+    key = new_key()
+    body = {"product_id": product_id_of(ORG_A_ID), "quantity": 2, "unit_cost": 1000}
+    assert post(browser, token, URL_A, body, key).status_code == 201
+    assert_problem(post(browser, token, URL_A, {**body, "unit_cost": 1001}, key), 409, "IDEMPOTENCY_KEY_CONFLICT")
+    assert Receipt.objects.count() == 1
+
+
+def test_the_database_refuses_a_negative_unit_cost(warehouse):
+    browser, token = warehouse
+    assert post(browser, token, URL_A, {"product_id": product_id_of(ORG_A_ID), "quantity": 1}, new_key()).status_code == 201
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Receipt.objects.update(unit_cost=-1)
+
+
+def test_a_receipt_stored_before_unit_cost_existed_reads_back_as_none(warehouse):
+    """기존 입고 행은 단가 없이 남는다(NULL). 서버가 금액을 지어내지 않는다."""
+    browser, token = warehouse
+    assert post(browser, token, URL_A, {"product_id": product_id_of(ORG_A_ID), "quantity": 4}, new_key()).status_code == 201
+    Receipt.objects.update(unit_cost=None)
+    assert Receipt.objects.get().unit_cost is None
 
 
 @pytest.mark.parametrize("quantity", [1, 1_000_000])
@@ -556,7 +626,7 @@ def test_same_key_waiting_on_the_claim_replays_after_the_first_commit(warehouse)
     user = User.objects.get(username="warehouse-a")
     key = new_key()
     stored_body = {"stored": "first response"}
-    request_hash = canonical_request_hash("POST", "receipts.create", "collection", {"product_id": product_id, "quantity": 3})
+    request_hash = canonical_request_hash("POST", "receipts.create", "collection", {"product_id": product_id, "quantity": 3, "unit_cost": UNIT_COST})
 
     claimant = other_connection()
     claimant.execute(

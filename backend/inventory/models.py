@@ -42,10 +42,16 @@ class Receipt(models.Model):
     quantity = models.IntegerField()
     received_by_user = models.ForeignKey(User, on_delete=models.PROTECT)
     received_at = models.DateTimeField(db_default=Now())
+    # 1.0 기능 7: 매입 단가(정수 원). 새 입고는 서비스와 API가 필수로 받는다. 기존 행은 NULL로 남는다.
+    unit_cost = models.BigIntegerField(null=True)
 
     class Meta:
         constraints = [
             models.CheckConstraint(condition=models.Q(quantity__gte=1), name="receipt_quantity_positive"),
+            models.CheckConstraint(
+                condition=models.Q(unit_cost__isnull=True) | models.Q(unit_cost__gte=0),
+                name="receipt_unit_cost_nonnegative",
+            ),
             models.UniqueConstraint(fields=["org", "receipt_no"], name="receipt_org_receipt_no_uniq"),
             # StockMovement의 (org_id, product_id, receipt_id) 복합 FK가 참조한다.
             models.UniqueConstraint(fields=["org", "product", "id"], name="receipt_org_product_id_uniq"),

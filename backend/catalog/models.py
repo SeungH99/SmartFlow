@@ -19,6 +19,8 @@ class Product(models.Model):
     # 1.0 기능 2: 사용 안 함 상품은 SKU 선택, 재고 기본 목록에서 빠지고 확정이 막힌다(409 PRODUCT_INACTIVE). 예약이 남은 상품은 끌 수 없다.
     is_active = models.BooleanField(default=True, db_default=True)
     created_at = models.DateTimeField(db_default=Now())
+    # 1.0 기능 7: 기본 판매가(정수 원, 선택). 주문 초안에서 SKU를 고를 때 품목 단가의 시작값으로만 쓰이고 이미 저장된 단가를 바꾸지 않는다.
+    default_price = models.BigIntegerField(null=True)
 
     class Meta:
         indexes = [
@@ -32,6 +34,11 @@ class Product(models.Model):
             models.CheckConstraint(
                 condition=models.Q(sku=Upper("sku")) & models.Q(sku__regex=r"^\S+$"),
                 name="product_sku_normalized",
+            ),
+            # NULL이면 검사하지 않는다(기본 판매가 없음). 값이 있으면 0 이상이다.
+            models.CheckConstraint(
+                condition=models.Q(default_price__isnull=True) | models.Q(default_price__gte=0),
+                name="product_default_price_nonnegative",
             ),
         ]
 

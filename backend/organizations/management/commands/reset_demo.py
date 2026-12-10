@@ -1,6 +1,7 @@
 """공개 데모를 고정된 가상 시나리오로 되돌린다(이슈 #46). 운영은 매일 04:00 KST에 GitHub Actions가 실행한다.
 
-seed_demo는 빈 잔고의 조직과 계정만 만들고, 이 명령은 그 위에 입고, 주문, 확정, 출고를 쌓은 상태까지 만든다.
+seed_demo는 빈 잔고의 조직과 계정, 상품의 기본 판매가만 만들고, 이 명령은 그 위에 입고, 주문, 확정, 출고를 쌓은 상태까지 만든다.
+시나리오는 지난 90일의 출고 이력(HISTORY)과 최근 일주일의 고정 시나리오(RECEIPTS, ORDERS)다. 모든 입고와 출고에 단가가 있다(1.0 기능 7).
 데모 조직 둘(DEMO_ORGANIZATIONS)만 건드리며, 나머지 조직의 행은 읽지도 않는다.
 """
 
@@ -27,6 +28,7 @@ from organizations.management.commands.seed_demo import (
     DEMO_ACCOUNTS,
     DEMO_CUSTOMERS,
     DEMO_ORGANIZATIONS,
+    DEMO_PRICES,
     DEMO_PRODUCTS,
 )
 from organizations.models import Membership, Organization, User
@@ -39,8 +41,8 @@ ACTORS = {
     "b": {"stock": "multi", "sales": "admin-b"},
 }
 
-# 고정 시나리오. 시각은 실행 시각에서 몇 시간 전인지로 적는다(최대 7일 전). 항상 과거이고 입고가 주문보다 앞선다.
-# 입고: (SKU, 수량, 몇 시간 전). 재고가 없는 상품(a의 RUG-120-NV, b의 MAT-6090-GR)은 입고하지 않는다.
+# 최근 일주일의 고정 시나리오. 시각은 실행 시각에서 몇 시간 전인지로 적는다(최대 7일 전). 항상 과거이고 입고가 주문보다 앞선다.
+# 입고: (SKU, 수량, 몇 시간 전). 매입 단가는 DEMO_PRICES를 쓴다. 재고가 없는 상품(a의 RUG-120-NV, b의 MAT-6090-GR)은 입고하지 않는다.
 RECEIPTS = {
     "a": (
         ("TWL-4080-GY", 150, 168),
@@ -72,6 +74,54 @@ ORDERS = {
         (OrderStatus.DRAFT, (("CUP-200-WH", 5), ("MAT-6090-GR", 2)), 6, None, None, None),
     ),
 }
+
+
+# 지난 90일의 출고 이력(1.0 기능 7, Eng Review 2 D8). 대시보드의 추세 그래프가 비어 보이지 않게 한다. 모두 SHIPPED 주문이다.
+# 시각은 실행 시각에서 몇 시간 전인지다(상대 날짜). 가장 이른 입고도 90일(2,160시간) 안이고, 가장 늦은 출고도 최근 시나리오(최대 168시간 전)보다 앞선다(185시간 전 이상).
+# 이력은 상품마다 입고 합계와 출고 합계가 같아서 끝난 뒤 잔고는 0이다. 그래서 아래 최근 시나리오의 기대 잔고와 재고 없는 상품(RUG-120-NV, MAT-6090-GR)이 그대로다.
+HISTORY_ORDERS = {"a": 60, "b": 30}
+HISTORY_FIRST_HOURS = 2100  # 첫 주문 작성이 몇 시간 전인지
+HISTORY_LAST_HOURS = 204  # 마지막 주문 작성(흔들림 때문에 최대 10시간 더 늦다). 출고는 늦어도 185시간 전이다.
+HISTORY_CONFIRM_AFTER = 2  # 작성 뒤 확정까지(시간)
+HISTORY_SHIP_AFTER = 9  # 작성 뒤 출고까지(시간)
+HISTORY_RECEIPT_LEAD = 30  # 입고는 그 묶음의 첫 주문 작성보다 이만큼 먼저(시간)
+HISTORY_RECEIPT_CHUNK = 3  # 한 번의 입고가 같은 상품의 몇 번 주문을 채우는지
+
+# 가장 늦은 초안 하나는 단가 없이 둔다(데모 방문자가 확정 때 "단가를 입력하세요."를 볼 수 있다). ORDERS[키]의 위치다.
+UNPRICED_DRAFTS = {"a": 5}
+
+
+def history_plan(key, active_customers, skus):
+    """지난 90일의 입고와 주문 이벤트를 만든다. 값은 상수에서만 정해져 실행마다 같다(시각은 몇 시간 전인지).
+
+    돌려주는 값은 (hours_ago, 순서, 종류, 내용)의 목록이고 시각 순서(먼저 일어난 것이 앞)로 정렬해 돌려준다.
+    종류는 receipt(sku, 수량, 매입 단가), create(주문 번호표, 품목 [(sku, 수량, 단가)], 거래처 이름), confirm(번호표), ship(번호표)다.
+    """
+    count = HISTORY_ORDERS[key]
+    span = HISTORY_FIRST_HOURS - HISTORY_LAST_HOURS
+    events = []
+    demand = {sku: [] for sku in skus}
+    for n in range(count):
+        created = HISTORY_FIRST_HOURS - span * n // (count - 1) - (n * 7) % 11
+        lines = []
+        for j in range(1 + n % 3):
+            sku = skus[(n * 5 + j * 2 + n // 7) % len(skus)]
+            quantity = 2 + (n * 3 + j * 5) % 13
+            # 기본 판매가에서 100원 단위로 -200원~+200원(협의가)
+            price = DEMO_PRICES[sku][0] + ((n + j) % 5 - 2) * 100
+            lines.append((sku, quantity, price))
+            demand[sku].append((created, quantity))
+        customer = None if n % 5 == 4 else active_customers[n % len(active_customers)]
+        events.append((created, 1, "create", (n, lines, customer)))
+        events.append((created - HISTORY_CONFIRM_AFTER, 2, "confirm", n))
+        events.append((created - HISTORY_SHIP_AFTER, 3, "ship", n))
+    for sku, rows in demand.items():
+        for index in range(0, len(rows), HISTORY_RECEIPT_CHUNK):
+            chunk = rows[index : index + HISTORY_RECEIPT_CHUNK]
+            cost = DEMO_PRICES[sku][1] + ((index // HISTORY_RECEIPT_CHUNK) % 3 - 1) * 100
+            events.append((chunk[0][0] + HISTORY_RECEIPT_LEAD, 0, "receipt", (sku, sum(q for _, q in chunk), cost)))
+    # 먼저 일어난 것(몇 시간 전이 큰 것)부터. 같은 시각이면 입고, 작성, 확정, 출고 순이다.
+    return sorted(events, key=lambda event: (-event[0], event[1], str(event[3])))
 
 
 # 방문자의 확정이나 출고와 잠금이 엇갈려 PostgreSQL이 교착(40P01)이나 직렬화 실패(40001)로 트랜잭션을 끊으면
@@ -172,7 +222,7 @@ class Command(BaseCommand):
 
     def restore_catalog(self, org_ids):
         """조직 이름, 상품 목록과 이름, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
-        scenario_start = timezone.now() - datetime.timedelta(hours=170)
+        scenario_start = timezone.now() - datetime.timedelta(hours=HISTORY_FIRST_HOURS + HISTORY_RECEIPT_LEAD)
         for key, (org_id, name) in DEMO_ORGANIZATIONS.items():
             Organization.objects.filter(pk=org_id).update(name=name)
             skus = [normalize_sku(sku) for sku, _ in DEMO_PRODUCTS[key]]
@@ -180,7 +230,9 @@ class Command(BaseCommand):
             StockBalance.objects.filter(org_id=org_id).exclude(product__sku__in=skus).delete()
             Product.objects.filter(org_id=org_id).exclude(sku__in=skus).delete()
             for sku, product_name in DEMO_PRODUCTS[key]:
-                Product.objects.filter(org_id=org_id, sku=normalize_sku(sku)).update(name=product_name)
+                Product.objects.filter(org_id=org_id, sku=normalize_sku(sku)).update(
+                    name=product_name, default_price=DEMO_PRICES[sku][0]
+                )
             # 방문자가 만들거나 바꾼 거래처를 시드 상태로 되돌린다. 주문은 앞에서 지웠으므로 거래처를 지울 수 있다.
             # seed_demo가 시드 이름의 거래처를 모두 만들어 둔 뒤이므로, 이름을 바꿔 둔 거래처는 시드 이름 목록에서 빠져 지워진다.
             seeded_names = [name for name, _, _, _ in DEMO_CUSTOMERS[key]]
@@ -234,15 +286,24 @@ class Command(BaseCommand):
         def ago(hours):
             return now - datetime.timedelta(hours=hours)
 
+        self.build_history(key, org_id, now, stock, sales, products, customers)
+
         for sku, quantity, hours in RECEIPTS[key]:
             with clock(ago(hours)):
-                inventory_services.receive(org_id, stock, products[normalize_sku(sku)].id, quantity)
+                inventory_services.receive(
+                    org_id, stock, products[normalize_sku(sku)].id, quantity, DEMO_PRICES[sku][1]
+                )
 
-        for status, lines, created, confirmed, shipped, customer_name in ORDERS[key]:
+        for index, (status, lines, created, confirmed, shipped, customer_name) in enumerate(ORDERS[key]):
+            # 가장 늦은 초안 하나는 단가 없이 둔다(UNPRICED_DRAFTS). 나머지는 기본 판매가다.
+            priced = UNPRICED_DRAFTS.get(key) != index
             with clock(ago(created)):
                 order = sales_services.create_order(
                     org_id,
-                    [(products[normalize_sku(sku)].id, quantity) for sku, quantity in lines],
+                    [
+                        (products[normalize_sku(sku)].id, quantity, DEMO_PRICES[sku][0] if priced else None)
+                        for sku, quantity in lines
+                    ],
                     customers[customer_name].id if customer_name else None,
                 )
             if status == OrderStatus.DRAFT:
@@ -253,6 +314,30 @@ class Command(BaseCommand):
                 continue
             with clock(ago(shipped)):
                 sales_services.ship_order(org_id, stock, order.id, order.version)
+
+    def build_history(self, key, org_id, now, stock, sales, products, customers):
+        """지난 90일의 입고와 출고를 시각 순서로 만든다(history_plan). 입고는 stock 계정, 작성과 확정은 sales, 출고는 stock이 한다."""
+        active = [name for name, _, _, is_active in DEMO_CUSTOMERS[key] if is_active]
+        skus = [sku for sku, _ in DEMO_PRODUCTS[key]]
+        orders = {}
+        for hours, _, kind, payload in history_plan(key, active, skus):
+            with clock(now - datetime.timedelta(hours=hours)):
+                if kind == "receipt":
+                    sku, quantity, cost = payload
+                    inventory_services.receive(org_id, stock, products[normalize_sku(sku)].id, quantity, cost)
+                elif kind == "create":
+                    ticket, lines, customer_name = payload
+                    orders[ticket] = sales_services.create_order(
+                        org_id,
+                        [(products[normalize_sku(sku)].id, quantity, price) for sku, quantity, price in lines],
+                        customers[customer_name].id if customer_name else None,
+                    )
+                elif kind == "confirm":
+                    order = orders[payload]
+                    orders[payload] = sales_services.confirm_order(org_id, sales, order.id, order.version)
+                else:
+                    order = orders[payload]
+                    orders[payload] = sales_services.ship_order(org_id, stock, order.id, order.version)
 
     def report(self, sessions):
         self.stdout.write(self.style.SUCCESS("Demo organizations reset to the fixed scenario."))

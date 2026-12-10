@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from catalog.serializers import ProductSerializer
+from config.money import line_amount
 from config.serializer_fields import UtcDateTimeField
 from inventory.models import MovementType
 
@@ -13,6 +14,8 @@ class StockBalanceSerializer(serializers.Serializer):
     updated_at = UtcDateTimeField(read_only=True)
     # 사용 안 함 상품도 담는 읽기(include_inactive)에서 행이 어느 쪽인지 알리는 값이다.
     is_active = serializers.BooleanField(source="product.is_active", read_only=True)
+    # 1.0 기능 7: SKU 선택 모달이 주문 초안의 단가를 채우는 기본 판매가(없으면 null).
+    default_price = serializers.IntegerField(source="product.default_price", read_only=True, allow_null=True)
 
     def get_available(self, balance):
         return balance.on_hand - balance.reserved
@@ -72,9 +75,15 @@ class ReceiptSerializer(serializers.Serializer):
     receipt_no = serializers.CharField(source="receipt.receipt_no", read_only=True)
     product = ProductSerializer(read_only=True)
     quantity = serializers.IntegerField(source="receipt.quantity", read_only=True)
+    # 1.0 기능 7: 매입 단가(정수 원)와 서버가 계산한 금액(수량 x 매입 단가).
+    unit_cost = serializers.IntegerField(source="receipt.unit_cost", read_only=True, allow_null=True)
+    amount = serializers.SerializerMethodField()
     balance = serializers.SerializerMethodField()
     movement_id = serializers.UUIDField(source="movement.id", read_only=True)
     created_at = UtcDateTimeField(source="receipt.received_at", read_only=True)
+
+    def get_amount(self, result):
+        return line_amount(result.receipt.quantity, result.receipt.unit_cost)
 
     def get_balance(self, result):
         balance = result.balance

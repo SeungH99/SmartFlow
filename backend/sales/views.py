@@ -5,6 +5,7 @@ from rest_framework.views import APIView
 
 from catalog.models import normalize_sku
 from config.api_exceptions import InvalidInput
+from config.money import check_unit_amount
 from config.pagination import DATETIME, UUID, Keyset, KeysetPagination
 from config.query_params import is_storable_text, parse_uuid, read_search_text
 from idempotency.service import read_idempotency_key, run_idempotent
@@ -55,7 +56,8 @@ def read_order_body(data, *, with_version):
     """주문 본문(생성은 lines와 선택 customer_id, 수정은 lines, version과 선택 customer_id)의 형식을 검증하고 정규화한다(저장 상태와 무관, R15).
 
     오류는 모아서 한 번에 InvalidInput(JSON Pointer)으로 낸다. 정수는 JSON 정수만 받는다(불리언, 소수, 문자열 거절).
-    돌려주는 값은 (lines, version, customer_id)이다. lines는 요청 배열 순서의 [(UUID, 수량)]이고 생성에는 version이 None이다.
+    돌려주는 값은 (lines, version, customer_id)이다. lines는 요청 배열 순서의 [(UUID, 수량, 단가)]이고 생성에는 version이 None이다.
+    단가(unit_price, 1.0 기능 7)는 선택이라 없거나 null이면 None(단가 없음)이다. 수정은 품목을 통째로 바꾸므로 단가를 생략한 품목은 단가가 비워진다.
     customer_id는 본문에 없으면 services.UNCHANGED, null이면 None, 있으면 UUID다.
     """
     if not isinstance(data, dict):
@@ -83,7 +85,7 @@ def read_order_body(data, *, with_version):
                 errors.append({"field": pointer("lines", index), "message": "품목은 객체로 입력하세요."})
                 continue
             for key in item:
-                if key not in ("product_id", "quantity"):
+                if key not in ("product_id", "quantity", "unit_price"):
                     errors.append(
                         {"field": pointer("lines", index, key), "message": "허용하지 않는 항목입니다."}
                     )
@@ -109,7 +111,11 @@ def read_order_body(data, *, with_version):
                 errors.append(
                     {"field": pointer("lines", index, "quantity"), "message": "수량은 1 이상 1,000,000 이하로 입력하세요."}
                 )
-            lines.append((product_id, quantity))
+
+            unit_price = item.get("unit_price")
+            if unit_price is not None:
+                unit_price = check_unit_amount(unit_price, "단가", pointer("lines", index, "unit_price"), errors)
+            lines.append((product_id, quantity, unit_price))
 
     version = None
     if with_version:
@@ -240,8 +246,15 @@ def canonical_lines(lines):
     """멱등 해시용 정규 품목 목록. 요청 순서를 그대로 둔다(API 명세서 5절).
 
     품목 순서가 표시 순서(position)이므로 같은 키로 순서만 바꾼 요청은 다른 요청이고 409 IDEMPOTENCY_KEY_CONFLICT다.
+    unit_price는 값이 있을 때만 넣는다. 단가가 없는(생략하거나 null인) 품목은 단가 기능 전과 같은 해시라, 배포 전에 저장된 키가 재생된다.
     """
-    return [{"product_id": str(product_id), "quantity": quantity} for product_id, quantity in lines]
+    items = []
+    for product_id, quantity, unit_price in lines:
+        item = {"product_id": str(product_id), "quantity": quantity}
+        if unit_price is not None:
+            item["unit_price"] = unit_price
+        items.append(item)
+    return items
 
 
 def canonical_order(lines, customer_id, *, keep_null=False, **extra):

@@ -51,12 +51,14 @@ BALANCES = {
         "MAT-6090-GR": (0, 0),
     },
 }
+# 1.0 기능 7(D8): 최근 일주일의 고정 시나리오 위에 지난 90일의 출고 이력(조직 a 60건, b 30건)이 있다. 이력은 상품마다 입고 합계와
+# 출고 합계가 같아서 끝난 뒤의 기대 잔고(BALANCES)는 그대로다.
 STATUS_COUNTS = {
-    ORG_A_ID: {"SHIPPED": 2, "CONFIRMED": 2, "DRAFT": 2},
-    ORG_B_ID: {"SHIPPED": 1, "CONFIRMED": 1, "DRAFT": 1},
+    ORG_A_ID: {"SHIPPED": 62, "CONFIRMED": 2, "DRAFT": 2},
+    ORG_B_ID: {"SHIPPED": 31, "CONFIRMED": 1, "DRAFT": 1},
 }
-RECEIPT_COUNTS = {ORG_A_ID: 5, ORG_B_ID: 2}
-MOVEMENT_COUNTS = {ORG_A_ID: 16, ORG_B_ID: 7}
+RECEIPT_COUNTS = {ORG_A_ID: 47, ORG_B_ID: 23}
+MOVEMENT_COUNTS = {ORG_A_ID: 298, ORG_B_ID: 148}
 
 
 @pytest.fixture(autouse=True)
@@ -97,19 +99,20 @@ def fingerprint():
             order.status,
             order.version,
             tuple(
-                (line.position, line.product.sku, line.quantity)
+                (line.position, line.product.sku, line.quantity, line.unit_price)
                 for line in order.lines.select_related("product").order_by("position")
             ),
         )
         for order in SalesOrder.objects.order_by("org_id", "order_no")
     ]
     receipts = [
-        (r.org_id, r.receipt_no, r.product.sku, r.quantity)
+        (r.org_id, r.receipt_no, r.product.sku, r.quantity, r.unit_cost)
         for r in Receipt.objects.select_related("product").order_by("org_id", "receipt_no")
     ]
     return {
         "orders": orders,
         "receipts": receipts,
+        "default_prices": sorted(Product.objects.values_list("org_id", "sku", "default_price")),
         "balances": {org_id: balances_of(org_id) for org_id in BALANCES},
         "movement_types": sorted(
             Counter(StockMovement.objects.values_list("org_id", "type")).items(), key=lambda item: str(item)
@@ -126,7 +129,7 @@ def make_outsider():
     products = [Product.objects.create(org=org, sku=sku, name=sku) for sku in ("TWL-4080-GY", "OUT-1")]
     for product in products:
         StockBalance.objects.create(org=org, product=product)
-    inventory_services.receive(org.id, membership, products[0].id, 40)
+    inventory_services.receive(org.id, membership, products[0].id, 40, 1000)
     make_order(org.id, [("TWL-4080-GY", 3)], status="CONFIRMED", user=user)
     make_order(org.id, [("OUT-1", 2)], status="DRAFT", user=user)
     IdempotencyRecord.objects.create(
@@ -183,14 +186,15 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
         assert [r.receipt_no for r in receipts] == expected_numbers("RC", [r.received_at for r in receipts])
     orders_a = list(SalesOrder.objects.filter(org_id=ORG_A_ID).order_by("created_at"))
     assert [order.order_no for order in orders_a] == expected_numbers("SO", [o.created_at for o in orders_a])
-    assert [order.status for order in orders_a] == ["SHIPPED", "SHIPPED", "CONFIRMED", "CONFIRMED", "DRAFT", "DRAFT"]
+    # 지난 90일의 출고 이력 60건 뒤에 최근 일주일의 고정 시나리오가 온다.
+    assert [order.status for order in orders_a] == ["SHIPPED"] * 60 + ["SHIPPED", "SHIPPED", "CONFIRMED", "CONFIRMED", "DRAFT", "DRAFT"]
 
     assert "Demo organizations reset to the fixed scenario." in output
-    assert "Org a: orders 6 (DRAFT 2, CONFIRMED 2, SHIPPED 2, CANCELLED 0), receipts 5, movements 16, products 6 (1 out of stock)." in output
+    assert "Org a: orders 66 (DRAFT 2, CONFIRMED 2, SHIPPED 62, CANCELLED 0), receipts 47, movements 298, products 6 (1 out of stock)." in output
     evidence(
         "A1",
         "reset_demo가 입고, 주문, 확정, 출고를 서비스로 쌓아도 상품별 원장 합계가 잔고와 같다",
-        "조직 a 6건(출고 2 확정 2 초안 2) 잔고 6개, 조직 b 3건(1 1 1) 잔고 3개, 원장 16행과 7행, 장부 일치",
+        "조직 a 66건(출고 62 확정 2 초안 2) 잔고 6개, 조직 b 33건(31 1 1) 잔고 3개, 원장 298행과 148행, 장부 일치",
         f"조직 a {SalesOrder.objects.filter(org_id=ORG_A_ID).count()}건"
         f"(출고 {STATUS_COUNTS[ORG_A_ID]['SHIPPED']} 확정 {STATUS_COUNTS[ORG_A_ID]['CONFIRMED']} "
         f"초안 {STATUS_COUNTS[ORG_A_ID]['DRAFT']}) 잔고 {len(balances_of(ORG_A_ID))}개, "
@@ -216,7 +220,9 @@ def test_scenario_orders_carry_demo_customers_and_some_have_none(evidence):
         names = [name for name, _, _, _ in reset_demo.DEMO_CUSTOMERS[key]]
         assert sorted(customer_view(org_id)) == sorted(names)
         orders = list(SalesOrder.objects.filter(org_id=org_id).order_by("created_at").select_related("customer"))
-        assert [order.customer.name if order.customer else None for order in orders] == [row[5] for row in reset_demo.ORDERS[key]]
+        # 지난 90일의 이력 주문 뒤에 최근 일주일의 고정 시나리오가 온다.
+        recent = orders[-len(reset_demo.ORDERS[key]):]
+        assert [order.customer.name if order.customer else None for order in recent] == [row[5] for row in reset_demo.ORDERS[key]]
     with_customer = SalesOrder.objects.filter(customer__isnull=False).count()
     without_customer = SalesOrder.objects.filter(customer__isnull=True).count()
     assert with_customer > 0 and without_customer > 0
@@ -226,7 +232,7 @@ def test_scenario_orders_carry_demo_customers_and_some_have_none(evidence):
     evidence(
         "A14",
         "reset_demo의 주문 시나리오는 데모 거래처를 일부 주문에 붙이고 거래처 없는 주문도 남기며 잔고 기대값은 그대로다",
-        "거래처 있는 주문 6건, 없는 주문 3건, 조직 a 거래처 6곳 중 사용 안 함 1곳, 잔고 기대값 그대로",
+        "거래처 있는 주문 78건, 없는 주문 21건, 조직 a 거래처 6곳 중 사용 안 함 1곳, 잔고 기대값 그대로",
         f"거래처 있는 주문 {with_customer}건, 없는 주문 {without_customer}건, 조직 a 거래처 {len(customer_view(ORG_A_ID))}곳 중 사용 안 함 "
         f"{Customer.objects.filter(org_id=ORG_A_ID, is_active=False).count()}곳, 잔고 기대값 "
         f"{'그대로' if all(balances_of(org) == BALANCES[org] for org in BALANCES) else '바뀜'}",
@@ -252,7 +258,7 @@ def test_reset_restores_demo_customers_and_removes_visitor_customers():
     assert_books_balance()
 
 
-def test_scenario_timestamps_are_in_the_past_and_spread_over_days():
+def test_scenario_timestamps_are_in_the_past_and_spread_over_90_days():
     started = timezone.now()
     reset()
 
@@ -260,16 +266,27 @@ def test_scenario_timestamps_are_in_the_past_and_spread_over_days():
     stamps += [movement.occurred_at for movement in StockMovement.objects.all()]
     stamps += [receipt.received_at for receipt in Receipt.objects.all()]
     assert max(stamps) <= started
-    assert min(stamps) >= started - datetime.timedelta(days=8)
-    assert len({stamp.date() for stamp in stamps}) >= 5
+    # 1.0 기능 7(D8): 지난 90일 안에서 퍼져 있고(실행 시각 기준 상대 날짜), 가장 이른 것은 90일 가까이 앞이다.
+    assert min(stamps) >= started - datetime.timedelta(days=90)
+    assert min(stamps) <= started - datetime.timedelta(days=85)
+    assert len({stamp.date() for stamp in stamps}) >= 60
+    shipped_at = [movement.occurred_at for movement in StockMovement.objects.filter(type=MovementType.SHIP)]
+    assert min(shipped_at) <= started - datetime.timedelta(days=80)
     for order in SalesOrder.objects.all():
         assert order.created_at <= order.updated_at
         if order.confirmed_at:
             assert order.created_at < order.confirmed_at
         if order.shipped_at:
             assert order.confirmed_at < order.shipped_at
-    # 입고가 모두 첫 주문보다 앞선다.
-    assert max(r.received_at for r in Receipt.objects.all()) < min(o.created_at for o in SalesOrder.objects.all())
+    # 조직마다 첫 입고가 첫 주문보다 앞서고, 최근 시나리오의 입고도 최근 주문보다 앞선다.
+    for org_id in (ORG_A_ID, ORG_B_ID):
+        assert min(r.received_at for r in Receipt.objects.filter(org_id=org_id)) < min(
+            o.created_at for o in SalesOrder.objects.filter(org_id=org_id)
+        )
+        recent_start = started - datetime.timedelta(days=8)
+        recent_receipts = Receipt.objects.filter(org_id=org_id, received_at__gte=recent_start)
+        recent_orders = SalesOrder.objects.filter(org_id=org_id, created_at__gte=recent_start)
+        assert max(r.received_at for r in recent_receipts) < min(o.created_at for o in recent_orders)
 
 
 def test_second_run_gives_the_same_counts_and_balances_and_removes_leftovers(evidence):
@@ -280,7 +297,7 @@ def test_second_run_gives_the_same_counts_and_balances_and_removes_leftovers(evi
     make_order(ORG_A_ID, [("MUG-350-CR", 1)], status="CONFIRMED")
     admin_b = Membership.objects.get(org_id=ORG_B_ID, user__username="admin-b")
     inventory_services.receive(
-        admin_b.org_id, admin_b, Product.objects.get(org_id=ORG_B_ID, sku="MAT-6090-GR").id, 9
+        admin_b.org_id, admin_b, Product.objects.get(org_id=ORG_B_ID, sku="MAT-6090-GR").id, 9, 1000
     )
     extra = Product.objects.create(org_id=ORG_A_ID, sku="EXTRA-1", name="방문자 상품")
     StockBalance.objects.create(org_id=ORG_A_ID, product=extra, on_hand=5)
@@ -306,7 +323,7 @@ def test_second_run_gives_the_same_counts_and_balances_and_removes_leftovers(evi
     evidence(
         "A1",
         "reset_demo를 두 번 실행하면 방문자가 남긴 주문, 입고, 멱등 키, 상품이 지워지고 같은 건수와 잔고가 된다",
-        "주문 9, 입고 7, 원장 23, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고",
+        "주문 99, 입고 70, 원장 446, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고",
         f"주문 {SalesOrder.objects.count()}, 입고 {Receipt.objects.count()}, 원장 {StockMovement.objects.count()}, "
         f"멱등 키 {IdempotencyRecord.objects.count()}, "
         f"{'첫 실행과 같은 번호, 상태, 잔고' if fingerprint() == first else '첫 실행과 다름'}",
@@ -536,3 +553,68 @@ def test_reset_removes_members_visitors_added_but_keeps_accounts_of_other_organi
     assert set(Membership.objects.filter(org_id=ORG_A_ID).values_list("user__username", flat=True)) == {
         "admin-a", "sales-a", "warehouse-a", "multi"
     }
+
+
+# ---------- 단가(1.0 기능 7, Eng Review 2 D8) ----------
+
+
+def test_every_shipment_and_receipt_has_a_price_and_only_one_draft_line_has_none():
+    reset()
+
+    # 모든 입고에 매입 단가가 있고, 확정 이상의 주문은 모든 품목에 판매 단가가 있다(확정이 단가를 요구하므로).
+    assert not Receipt.objects.filter(unit_cost__isnull=True).exists()
+    assert not OrderLine.objects.exclude(order__status="DRAFT").filter(unit_price__isnull=True).exists()
+    # 방문자가 확정 때 「단가를 입력하세요.」를 볼 수 있도록 가장 늦은 초안 하나만 단가 없이 둔다.
+    unpriced = list(OrderLine.objects.filter(unit_price__isnull=True).select_related("order", "product"))
+    assert [(str(line.order.org_id), line.order.status, line.product.sku) for line in unpriced] == [(ORG_A_ID, "DRAFT", "PLT-26-WH")]
+    # 금액은 출고한 품목의 수량 x 단가이고 모두 정수 원이다. 이력의 협의가는 기본 판매가에서 200원 안에서만 벗어난다.
+    for line in OrderLine.objects.filter(order__status="SHIPPED").select_related("product"):
+        assert abs(line.unit_price - reset_demo.DEMO_PRICES[line.product.sku][0]) <= 200
+    # 상품의 기본 판매가는 seed_demo 값이다.
+    for product in Product.objects.all():
+        assert product.default_price == reset_demo.DEMO_PRICES[product.sku][0]
+
+
+def test_history_nets_to_zero_per_product_so_the_end_balances_stay_the_fixed_ones():
+    started = timezone.now()
+    reset()
+    recent_start = started - datetime.timedelta(hours=reset_demo.HISTORY_LAST_HOURS - 20)
+    for org_id in (ORG_A_ID, ORG_B_ID):
+        for balance in StockBalance.objects.filter(org_id=org_id).select_related("product"):
+            received = sum(
+                r.quantity for r in Receipt.objects.filter(org_id=org_id, product=balance.product, received_at__lt=recent_start)
+            )
+            shipped = -sum(
+                m.on_hand_delta
+                for m in StockMovement.objects.filter(
+                    org_id=org_id, product=balance.product, type=MovementType.SHIP, occurred_at__lt=recent_start
+                )
+            )
+            assert received == shipped and received > 0, (org_id, balance.product.sku)
+    # 재고 없는 상품(RUG, MAT)도 이력이 있고 끝난 뒤 0이다.
+    assert balances_of(ORG_A_ID)["RUG-120-NV"] == (0, 0)
+    assert balances_of(ORG_B_ID)["MAT-6090-GR"] == (0, 0)
+
+
+def test_reset_restores_the_default_prices_a_visitor_changed():
+    reset()
+    Product.objects.filter(org_id=ORG_A_ID, sku="TWL-4080-GY").update(default_price=1)
+    Product.objects.filter(org_id=ORG_A_ID, sku="MUG-350-CR").update(default_price=None)
+
+    reset()
+
+    assert Product.objects.get(org_id=ORG_A_ID, sku="TWL-4080-GY").default_price == 8900
+    assert Product.objects.get(org_id=ORG_A_ID, sku="MUG-350-CR").default_price == 7500
+
+
+def test_seed_demo_fills_only_missing_default_prices_and_makes_no_transactions():
+    call_command("seed_demo", stdout=io.StringIO())
+    Product.objects.filter(org_id=ORG_A_ID, sku="TWL-4080-GY").update(default_price=None)
+    Product.objects.filter(org_id=ORG_A_ID, sku="MUG-350-CR").update(default_price=123)
+
+    call_command("seed_demo", stdout=io.StringIO())
+
+    # 비어 있던 값만 채우고, 방문자나 관리자가 고친 값은 그대로 둔다. 거래는 만들지 않는다(A7의 기대 잔고가 그대로다).
+    assert Product.objects.get(org_id=ORG_A_ID, sku="TWL-4080-GY").default_price == 8900
+    assert Product.objects.get(org_id=ORG_A_ID, sku="MUG-350-CR").default_price == 123
+    assert not Receipt.objects.exists() and not StockMovement.objects.exists() and not SalesOrder.objects.exists()
