@@ -135,9 +135,10 @@ class Command(BaseCommand):
         list(Organization.objects.select_for_update().filter(pk__in=org_ids).order_by("pk"))
 
         self.delete_activity(org_ids)
+        visitors = self.delete_visitor_members(org_ids)
         self.restore_catalog(org_ids)
         accounts = self.restore_accounts(password)
-        sessions = self.delete_sessions(accounts)
+        sessions = self.delete_sessions(accounts, visitors)
 
         now = timezone.now()
         for key, (org_id, _) in DEMO_ORGANIZATIONS.items():
@@ -151,6 +152,23 @@ class Command(BaseCommand):
         Receipt.objects.filter(org_id__in=org_ids).delete()
         OrderLine.objects.filter(org_id__in=org_ids).delete()
         SalesOrder.objects.filter(org_id__in=org_ids).delete()
+
+    def delete_visitor_members(self, org_ids):
+        """방문자가 구성원 관리(1.0 기능 5)로 추가한 계정을 지운다. 데모 계정(DEMO_ACCOUNTS)은 남긴다.
+
+        데모 조직의 소속을 지우고, 그 뒤 소속이 하나도 없는 사용자만 지운다(다른 조직에도 속한 사용자는 계정을 남긴다).
+        활동(입고, 원장, 주문)은 위에서 이미 지웠고 멱등 키도 지웠으므로 사용자를 가리키는 행이 없다.
+        지운 사용자의 id를 돌려준다(그 사람의 세션을 지우는 데 쓴다).
+        """
+        visitors = list(
+            Membership.objects.filter(org_id__in=org_ids)
+            .exclude(user__username__in=DEMO_ACCOUNTS)
+            .values_list("user_id", flat=True)
+            .distinct()
+        )
+        Membership.objects.filter(org_id__in=org_ids, user_id__in=visitors).delete()
+        orphans = list(User.objects.filter(pk__in=visitors, membership__isnull=True).values_list("pk", flat=True))
+        return orphans
 
     def restore_catalog(self, org_ids):
         """조직 이름, 상품 목록과 이름, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
@@ -174,27 +192,35 @@ class Command(BaseCommand):
         StockBalance.objects.filter(org_id__in=org_ids).update(on_hand=0, reserved=0, updated_at=scenario_start)
 
     def restore_accounts(self, password):
-        """데모 계정을 활성으로 두고 비밀번호를 DEMO_PASSWORD로, 멤버십을 시드의 역할로 되돌린다."""
+        """데모 계정을 활성으로 두고 비밀번호를 DEMO_PASSWORD로, 멤버십을 시드의 역할로 되돌린다.
+
+        must_change_password도 끈다. 방문자가 데모 관리자로 비밀번호를 재설정해 둔 계정도 공개 로그인이 그대로 되도록 한다.
+        """
         accounts = list(User.objects.filter(username__in=DEMO_ACCOUNTS))
         for user in accounts:
             user.set_password(password)
             user.is_active = True
-            user.save(update_fields=["password", "is_active"])
+            user.must_change_password = False
+            user.save(update_fields=["password", "is_active", "must_change_password"])
             for key, role in DEMO_ACCOUNTS[user.username].items():
                 Membership.objects.filter(org_id=DEMO_ORGANIZATIONS[key][0], user=user).update(
                     role=role, is_active=True
                 )
         return accounts
 
-    def delete_sessions(self, accounts):
-        """데모 계정의 로그인 세션을 지운다. 공개 계정이라 이전 방문자의 로그인이 남지 않게 한다. 다른 사용자의 세션은 두지 않는다."""
-        user_ids = {str(user.pk) for user in accounts}
+    def delete_sessions(self, accounts, visitor_ids=()):
+        """데모 계정의 로그인 세션을 지운다. 공개 계정이라 이전 방문자의 로그인이 남지 않게 한다. 다른 사용자의 세션은 두지 않는다.
+
+        visitor_ids는 방문자가 추가해 지운 계정이다. 그 세션도 지우고, 마지막에 그 사용자 행을 지운다.
+        """
+        user_ids = {str(user.pk) for user in accounts} | {str(pk) for pk in visitor_ids}
         doomed = [
             session.pk
             for session in Session.objects.iterator()
             if session.get_decoded().get("_auth_user_id") in user_ids
         ]
         Session.objects.filter(pk__in=doomed).delete()
+        User.objects.filter(pk__in=list(visitor_ids)).delete()
         return len(doomed)
 
     def build_scenario(self, key, org_id, now):

@@ -26,6 +26,7 @@ COPY config ./config
 COPY organizations ./organizations
 COPY catalog ./catalog
 COPY customers ./customers
+COPY members ./members
 COPY inventory ./inventory
 COPY sales ./sales
 COPY idempotency ./idempotency
