@@ -28,7 +28,9 @@ export function dashboardApiPath(orgId: string, period: Period): string {
 export type Unavailable = { code: string; status: number; requestId: string };
 export type Block<T> = { ok: true; value: T } | { ok: false; problem: Unavailable };
 
-export type Metric = { value: number; previous: number; changePercent: number | null };
+// previousIncomplete: the previous period holds shipments or receipts without a saved price, so its total is short and the server sends no
+// percent (changePercent null). That is not the same as 「기록 없음」: the line says why there is no comparison.
+export type Metric = { value: number; previous: number; changePercent: number | null; previousIncomplete: boolean };
 // money: 매출 · 매입 (ADMIN, SALES). quantity: 출고 수량 · 입고 수량 (WAREHOUSE). The server leaves every money key out for WAREHOUSE.
 export type Metrics =
   | { kind: "money"; first: Metric; second: Metric; shippedOrders: Metric }
@@ -85,7 +87,9 @@ function readMetric(value: unknown): Metric | null {
   if (!isRecord(value) || !isInt(value.value) || !isInt(value.previous)) return null;
   const percent = value.change_percent;
   if (percent !== null && !isInt(percent)) return null;
-  return { value: value.value, previous: value.previous, changePercent: percent };
+  const incomplete = value.previous_incomplete;
+  if (incomplete !== undefined && typeof incomplete !== "boolean") return null;
+  return { value: value.value, previous: value.previous, changePercent: percent, previousIncomplete: incomplete === true };
 }
 
 function readMetrics(value: unknown, money: boolean): Metrics | null {
@@ -98,7 +102,8 @@ function readMetrics(value: unknown, money: boolean): Metrics | null {
 }
 
 function readTrend(value: unknown, money: boolean): Trend | null {
-  if (!isRecord(value) || (value.granularity !== "day" && value.granularity !== "week") || !Array.isArray(value.buckets)) return null;
+  // An empty bucket list has nothing to draw (the server always sends one bucket per day or week of the period): not the documented shape.
+  if (!isRecord(value) || (value.granularity !== "day" && value.granularity !== "week") || !Array.isArray(value.buckets) || value.buckets.length === 0) return null;
   const buckets: TrendBucket[] = [];
   for (const raw of value.buckets) {
     if (!isRecord(raw)) return null;
@@ -154,6 +159,12 @@ function readStockRows(value: unknown): StockRow[] | null {
 function readUnavailable(value: unknown): Unavailable | null {
   if (!isRecord(value) || !isText(value.code) || !isInt(value.status) || !isText(value.request_id)) return null;
   return { code: value.code, status: value.status, requestId: value.request_id };
+}
+
+// The stock screen's row for one product: the list narrowed by the SKU (a prefix filter, so a longer SKU that starts the same can be listed
+// too) and the product itself selected by id (ERP-S03 ?product=), which is exact.
+export function stockProductHref(orgId: string, sku: string, productId: string): string {
+  return `/o/${encodeURIComponent(orgId)}/inventory?sku=${encodeURIComponent(sku)}&product=${encodeURIComponent(productId)}`;
 }
 
 // One section: its own value, or the server's note that it failed. `undefined` (key absent) is `null`: the role has no such section.
@@ -265,6 +276,8 @@ export function formatMetricValue(kind: "money" | "quantity" | "orders", value: 
 // The line under a KPI value (DESIGN KPI 칸): 직전 30일보다 12% 많음 (1,100,000원) / 직전 30일 기록 없음.
 // `direction` is for the arrow icon that goes with the words (never alone, never coloured).
 export function compareText(metric: Metric, period: Period, kind: "money" | "quantity" | "orders"): { text: string; direction: "up" | "down" | null } {
+  // The previous total is short of the rows that had no price then: say so instead of a percent (or 「기록 없음」, which would be false).
+  if (metric.previousIncomplete) return { text: `직전 ${period}일에 단가 없는 기록이 있어 비교하지 않음`, direction: null };
   if (metric.changePercent === null) return { text: `직전 ${period}일 기록 없음`, direction: null };
   const previous = formatMetricValue(kind, metric.previous);
   if (metric.value === metric.previous) return { text: `직전 ${period}일과 같음 (${previous})`, direction: null };

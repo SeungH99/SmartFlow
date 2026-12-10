@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bucketLabel, compareText, niceAxis, dashboardApiPath, excludedCaption, formatMetricValue, formatWonTick, isPeriodValue, parseDashboard, parsePeriod, rangeText, trendTitle } from "../lib/dashboard.ts";
+import { bucketLabel, compareText, niceAxis, stockProductHref, dashboardApiPath, excludedCaption, formatMetricValue, formatWonTick, isPeriodValue, parseDashboard, parsePeriod, rangeText, trendTitle } from "../lib/dashboard.ts";
 
 const unavailable = { code: "DASHBOARD_UNAVAILABLE", status: 503, request_id: "req-1" };
 const metric = (value, previous, percent) => ({ value, previous, change_percent: percent });
-const read = (value, previous, changePercent) => ({ value, previous, changePercent });
+const read = (value, previous, changePercent, previousIncomplete = false) => ({ value, previous, changePercent, previousIncomplete });
 
 function moneyBody(extra = {}) {
   return {
@@ -134,4 +134,26 @@ test("the y axis lands on round whole values from 0 and covers the largest value
     assert.ok(ticks.every((tick) => Number.isInteger(tick)), `${max} whole ticks`);
     assert.ok(ticks.length <= 6, `${max} at most five steps`);
   }
+});
+
+test("a previous period with unpriced rows says so instead of a percent or 「기록 없음」", () => {
+  assert.deepEqual(compareText(read(10000, 8000, null, true), 30, "money"), { text: "직전 30일에 단가 없는 기록이 있어 비교하지 않음", direction: null });
+  assert.equal(compareText(read(10000, 0, null, true), 90, "money").text, "직전 90일에 단가 없는 기록이 있어 비교하지 않음");
+  // Without the flag a null percent still means there is nothing to compare with.
+  assert.equal(compareText(read(10000, 0, null, false), 90, "money").text, "직전 90일 기록 없음");
+  const body = moneyBody({ metrics: { revenue: { ...metric(1000, 800, null), previous_incomplete: true }, purchases: { ...metric(500, 400, 25), previous_incomplete: false }, shipped_orders: metric(2, 2, 0) } });
+  const data = parseDashboard(body, true);
+  assert.equal(data.metrics.value.first.previousIncomplete, true);
+  assert.equal(data.metrics.value.first.changePercent, null);
+  assert.equal(data.metrics.value.second.previousIncomplete, false);
+  assert.equal(data.metrics.value.shippedOrders.previousIncomplete, false);
+  assert.equal(parseDashboard(moneyBody({ metrics: { revenue: { ...metric(1, 1, 0), previous_incomplete: "yes" }, purchases: metric(1, 1, 0), shipped_orders: metric(1, 1, 0) } }), true), null);
+});
+
+test("a trend without buckets is not the documented shape", () => {
+  assert.equal(parseDashboard(moneyBody({ trend: { granularity: "day", buckets: [] } }), true), null);
+});
+
+test("the stock screen link selects the product by id, because the SKU filter is a prefix", () => {
+  assert.equal(stockProductHref("org 1", "TWL-1", "p-1"), "/o/org%201/inventory?sku=TWL-1&product=p-1");
 });

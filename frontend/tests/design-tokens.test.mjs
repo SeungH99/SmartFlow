@@ -85,6 +85,7 @@ function colorToken(variable) {
   if (prefixed) return { name: prefixed[2], role: prefixed[1] };
   const suffixed = variable.match(/^--(.+-(text|bg|border))$/);
   if (suffixed) return { name: suffixed[1], role: suffixed[2] };
+  if (/^--chart-\d$/.test(variable)) return { name: variable.slice(2), role: "chart" };
   return { name: variable.slice(2), role: "bg" };
 }
 
@@ -641,7 +642,14 @@ test("disabled·제출 중·오류 모양은 hover·active·포커스 모양보�
 
 const paintPrefixes = "text|bg|border(?:-[trblxyse])?|outline|divide|fill|stroke|decoration|caret|from|via|to";
 const colorPrefixes = `${paintPrefixes}|shadow`;
-const allowedPrefixes = { text: ["text", "caret", "decoration"], bg: ["bg"], border: ["border", "divide", "outline"] };
+// SVG의 칠(fill)과 선(stroke)도 같은 토큰을 쓴다(그래프, 1.0 대시보드): 글자 색 토큰은 SVG 글자의 fill, 면 토큰은 점 둘레의 stroke에 쓸 수 있고,
+// 그래프 계열 색(chart-1, chart-2)은 칠하는 모든 곳에 쓴다(text-chart-1은 stroke="currentColor"로 선이 읽는 색이다).
+const allowedPrefixes = {
+  text: ["text", "caret", "decoration", "fill"],
+  bg: ["bg", "stroke"],
+  border: ["border", "divide", "outline", "stroke"],
+  chart: ["bg", "fill", "stroke", "text"],
+};
 const shadcnNames = [
   "background", "foreground", "card", "card-foreground", "popover", "popover-foreground", "primary",
   "primary-foreground", "secondary", "secondary-foreground", "muted-foreground", "accent-foreground",

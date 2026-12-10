@@ -28,6 +28,7 @@ import {
   parseDashboard,
   parsePeriod,
   rangeText,
+  stockProductHref,
   trendTitle,
   type Area,
   type Block,
@@ -40,7 +41,6 @@ import {
 } from "@/lib/dashboard";
 import { formatCount } from "@/lib/format";
 import { itemSummary, orderDetailHref } from "@/lib/orders";
-import { stockListPath } from "@/lib/inventory";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { skeletonDelayMs, useDelayedFlag } from "@/lib/use-delayed-flag";
 
@@ -178,8 +178,16 @@ export function DashboardScreen({ initialPeriod, initial }: Props) {
         <PeriodRow period={period} onChange={changePeriod} range={data.range} />
         <div className="flex flex-col gap-3">
           <Kpis data={data} money={money} onRetry={retry} retrying={query.isFetching} />
-          {money && data.excluded && (
-            <p className="text-caption text-muted">{excludedCaption(data.excluded.ok ? data.excluded.value : null)}</p>
+          {money && data.excluded?.ok && <p className="text-caption text-muted">{excludedCaption(data.excluded.value)}</p>}
+          {/* 단가 없는 건수를 못 읽었으면 합계가 모자란지 알 수 없다: 완전한 것처럼 그리지 않고 그 자리에 알림을 둔다. */}
+          {money && data.excluded && !data.excluded.ok && (
+            <AreaError
+              title="단가 없는 건수를 불러오지 못했습니다"
+              body="금액에서 빠진 출고·입고 건수를 알 수 없어 합계가 전부가 아닐 수 있습니다. 잠시 뒤 다시 읽어 주세요."
+              problem={data.excluded.problem}
+              onRetry={retry}
+              retrying={query.isFetching}
+            />
           )}
         </div>
         <TrendPanel data={data} money={money} narrow={narrow} onRetry={retry} retrying={query.isFetching} />
@@ -376,7 +384,7 @@ function TopPanel({ data, money, orgId, narrow, onRetry, retrying }: { data: Das
       ) : block.value.length === 0 ? (
         <p className="text-muted">이 기간에 출고가 없습니다.</p>
       ) : (
-        <TopBars rows={block.value} money={money} narrow={narrow} hrefFor={(row) => `${stockListPath(orgId)}?sku=${encodeURIComponent(row.sku)}`} />
+        <TopBars rows={block.value} money={money} narrow={narrow} hrefFor={(row) => stockProductHref(orgId, row.sku, row.productId)} />
       )}
     </section>
   );
@@ -532,7 +540,7 @@ function OutOfStockTable({ rows, orgId }: { rows: StockRow[]; orgId: string }) {
         {rows.map((row) => (
           <TableRow key={row.productId}>
             <TableCell className="py-2">
-              <a href={`${stockListPath(orgId)}?sku=${encodeURIComponent(row.sku)}`} className={linkClass}>
+              <a href={stockProductHref(orgId, row.sku, row.productId)} className={linkClass}>
                 {row.name}
               </a>
               <span className="block font-mono text-mono-sm text-muted">{row.sku}</span>

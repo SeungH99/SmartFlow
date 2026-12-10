@@ -17,7 +17,12 @@ const userId = "user-1";
 const at = Date.UTC(2026, 11, 10, 3, 0, 0);
 
 // ---- 서버가 보내는 본문(스네이크 케이스). 값은 서버가 센 것이고 화면은 더하지 않는다. -------------------------------------
-const metric = (value: number, previous: number, percent: number | null) => ({ value, previous, change_percent: percent });
+const metric = (value: number, previous: number, percent: number | null, incomplete?: boolean) => ({
+  value,
+  previous,
+  change_percent: percent,
+  ...(incomplete === undefined ? {} : { previous_incomplete: incomplete }),
+});
 
 function bucket(day: number, revenue: number, purchases: number) {
   const date = `2026-12-${String(day).padStart(2, "0")}`;
@@ -140,7 +145,7 @@ describe("정상(ADMIN, 30일)", () => {
     screenFor({ initial: initialOf(moneyBody()) });
     const top = within(document.querySelector<HTMLElement>("[data-slot=top-bars]")!);
     const link = top.getByRole("link", { name: "메모리폼 베개 50×70 베이지" });
-    expect(link.getAttribute("href")).toBe("/o/org-1/inventory?sku=PLW-5070-BG");
+    expect(link.getAttribute("href")).toBe("/o/org-1/inventory?sku=PLW-5070-BG&product=p-1");
     expect(top.getByText("PLW-5070-BG")).toBeTruthy();
     expect(top.getByText("6,368,000원")).toBeTruthy();
     expect(top.getByText("4,736,000원")).toBeTruthy();
@@ -155,7 +160,7 @@ describe("정상(ADMIN, 30일)", () => {
     expect(awaiting.getAllByText("12-08 14:02").length).toBeGreaterThan(0);
     expect(awaiting.getByText("확정")).toBeTruthy();
     const stock = within(document.querySelector<HTMLElement>("[data-area=outOfStock]")!);
-    expect(stock.getByRole("link", { name: "머그잔 350 크림" }).getAttribute("href")).toBe("/o/org-1/inventory?sku=MUG-350-CR");
+    expect(stock.getByRole("link", { name: "머그잔 350 크림" }).getAttribute("href")).toBe("/o/org-1/inventory?sku=MUG-350-CR&product=p-9");
     expect(stock.getByText("MUG-350-CR")).toBeTruthy();
     expect(stock.getByRole("link", { name: "판매 불가 전체 보기" }).getAttribute("href")).toBe("/o/org-1/inventory?stock_state=OUT_OF_STOCK");
     const drafts = within(document.querySelector<HTMLElement>("[data-area=drafts]")!);
@@ -257,6 +262,42 @@ describe("기간에 거래가 없을 때", () => {
     expect(screen.queryByRole("link", { name: /전체 보기/ })).toBeNull();
     // 단가 없는 건이 0이면 뒷문장은 없다.
     expect(screen.getByText("금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함.")).toBeTruthy();
+  });
+});
+
+describe("단가 없는 기록", () => {
+  test("단가 없는 건수(excluded)를 못 읽었으면 합계가 완전한 것처럼 그리지 않고 알림을 둔다", () => {
+    const unavailable = { code: "DASHBOARD_UNAVAILABLE", status: 503, request_id: "req-ex" };
+    const body = moneyBody(30, { excluded: null, unavailable: { excluded: unavailable } });
+    screenFor({ initial: initialOf(body) });
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("단가 없는 건수를 불러오지 못했습니다");
+    expect(alert.textContent).toContain("합계가 전부가 아닐 수 있습니다");
+    expect(alert.textContent).toContain("req-ex");
+    expect(screen.queryByText(/부가세 별도 계산 안 함/)).toBeNull();
+    expect(kpis()[0]).toContain("23,147,300원");
+  });
+
+  test("직전 기간에 단가 없는 기록이 있으면 KPI는 퍼센트 대신 이유를 쓴다(기록 없음이 아니다)", () => {
+    const metrics = { revenue: metric(23_147_300, 20_587_400, null, true), purchases: metric(10_794_300, 0, null, false), shipped_orders: metric(99, 88, 13) };
+    screenFor({ initial: initialOf(moneyBody(30, { metrics })) });
+
+    expect(kpis()).toEqual([
+      "매출23,147,300원직전 30일에 단가 없는 기록이 있어 비교하지 않음",
+      "매입10,794,300원직전 30일 기록 없음",
+      "출고 주문 수99건직전 30일보다 13% 많음 (88건)",
+    ]);
+  });
+});
+
+describe("구간이 없는 추세", () => {
+  test("구간 목록이 비어 있는 본문은 그리지 않고 읽기 실패로 다룬다(그래프가 쓰러지지 않는다)", async () => {
+    answer = () => ok(moneyBody(30, { trend: { granularity: "day", buckets: [] } }));
+    screenFor({ initial: initialLost });
+
+    const alert = await screen.findByRole("alert", undefined, { timeout: 4000 });
+    expect(alert.textContent).toContain("대시보드를 불러오지 못했습니다");
   });
 });
 

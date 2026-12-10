@@ -18,7 +18,16 @@ import { formatWon } from "@/lib/money";
 const easeOut = ("ease" + "-out") as NonNullable<LineProps["animationEasing"]>;
 const animation = { isAnimationActive: "auto" as const, animationDuration: 300, animationEasing: easeOut };
 
-const axisText = { fill: "var(--text-muted)", fontSize: 12 };
+// 색은 Tailwind 유틸리티로 칠한다(CLAUDE.md): 선과 막대는 stroke="currentColor"와 text-chart-1 같은 클래스, 눈금 글자는 fill-muted,
+// 선 끝 라벨은 fill-default, 활성 점은 fill-chart-1 stroke-surface-1이다. Recharts가 색을 문자열 prop으로만 받는 자리(격자, 0 기준선과 축선,
+// 툴팁 세로 안내선)만 이 한 곳에서 CSS 변수로 읽는다. 변수 이름이 tokens.css에 있는지는 dashboard-charts.test.tsx가 확인한다.
+export const chartColors = {
+  grid: "var(--border-hairline)",
+  baseline: "var(--border-control)",
+  cursor: "var(--border-control)",
+} as const;
+
+const axisTick = { className: "fill-muted", fontSize: 12 };
 export const chartHeight = { wide: 232, narrow: 200 } as const;
 
 type SeriesName = { first: string; second: string };
@@ -81,7 +90,7 @@ function endLabel(text: string, lastIndex: number, below: boolean) {
   return function EndLabel({ x, y, index }: { x?: number | string; y?: number | string; index?: number }) {
     if (index !== lastIndex || typeof x !== "number" || typeof y !== "number") return <g />;
     return (
-      <text x={x + 10} y={y + (below ? 6 : -8)} fill="var(--text-default)" fontSize={12}>
+      <text x={x + 10} y={y + (below ? 6 : -8)} className="fill-default" fontSize={12}>
         {text}
       </text>
     );
@@ -99,27 +108,29 @@ type TrendChartProps = {
 export function TrendChart({ trend, money, narrow, summary }: TrendChartProps) {
   const names = seriesNames(money);
   const data = useMemo(() => trend.buckets.map((bucket) => ({ ...bucket, label: shortDate(bucket.start) })), [trend]);
+  // 읽는 쪽(lib/dashboard.ts readTrend)이 빈 구간 목록을 거절하지만, 빈 목록으로 부른 경우에도 쓰러지지 않는다.
   const last = data[data.length - 1];
   // 눈금이 둥근 값에 놓이게 위쪽 끝을 정한다(값은 바꾸지 않는다).
   const axis = useMemo(() => niceAxis(Math.max(0, ...trend.buckets.map((bucket) => Math.max(bucket.first, bucket.second)))), [trend]);
   // 390px: x축 눈금은 3개(처음, 가운데, 끝). 넓은 화면은 Recharts가 겹치지 않게 고른다.
-  const ticks = narrow ? [0, Math.floor((data.length - 1) / 2), data.length - 1].map((index) => data[index].label) : undefined;
+  const ticks = narrow && data.length > 0 ? [0, Math.floor((data.length - 1) / 2), data.length - 1].map((index) => data[index].label) : undefined;
   const height = narrow ? chartHeight.narrow : chartHeight.wide;
+  if (!last) return <p className="text-muted">표시할 구간이 없습니다.</p>;
   return (
     <div data-slot="trend-chart" role="group" aria-label={summary} className="flex flex-col gap-2">
       <Legend names={names} />
       <div style={{ height }} className="w-full min-w-0">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={data} margin={{ top: 8, right: narrow ? 56 : 72, bottom: 0, left: 0 }}>
-            <CartesianGrid vertical={false} stroke="var(--border-hairline)" />
+            <CartesianGrid vertical={false} stroke={chartColors.grid} />
             <XAxis
               dataKey="label"
               ticks={ticks}
               interval={narrow ? 0 : "preserveStartEnd"}
               minTickGap={24}
               tickLine={false}
-              axisLine={{ stroke: "var(--border-control)" }}
-              tick={axisText}
+              axisLine={{ stroke: chartColors.baseline }}
+              tick={axisTick}
             />
             <YAxis
               width={narrow ? 44 : 56}
@@ -128,13 +139,13 @@ export function TrendChart({ trend, money, narrow, summary }: TrendChartProps) {
               allowDecimals={false}
               tickLine={false}
               axisLine={false}
-              tick={axisText}
+              tick={axisTick}
               tickFormatter={(value: number) => (money ? formatWonTick(value) : formatCount(value))}
             />
-            <ReferenceLine y={0} stroke="var(--border-control)" />
+            <ReferenceLine y={0} stroke={chartColors.baseline} />
             <Tooltip
               isAnimationActive={false}
-              cursor={{ stroke: "var(--border-control)", strokeWidth: 1 }}
+              cursor={{ stroke: chartColors.cursor, strokeWidth: 1 }}
               content={(props) => (
                 <TrendTooltip
                   active={props.active}
@@ -149,10 +160,11 @@ export function TrendChart({ trend, money, narrow, summary }: TrendChartProps) {
               dataKey="first"
               name={names.first}
               type="linear"
-              stroke="var(--chart-1)"
+              className="text-chart-1"
+              stroke="currentColor"
               strokeWidth={2}
               dot={false}
-              activeDot={{ r: 4, fill: "var(--chart-1)", stroke: "var(--bg-surface-1)", strokeWidth: 2 }}
+              activeDot={{ r: 4, className: "fill-chart-1 stroke-surface-1", strokeWidth: 2 }}
               label={endLabel(names.first, data.length - 1, last.first < last.second)}
               {...animation}
             />
@@ -160,10 +172,11 @@ export function TrendChart({ trend, money, narrow, summary }: TrendChartProps) {
               dataKey="second"
               name={names.second}
               type="linear"
-              stroke="var(--chart-2)"
+              className="text-chart-2"
+              stroke="currentColor"
               strokeWidth={2}
               dot={false}
-              activeDot={{ r: 4, fill: "var(--chart-2)", stroke: "var(--bg-surface-1)", strokeWidth: 2 }}
+              activeDot={{ r: 4, className: "fill-chart-2 stroke-surface-1", strokeWidth: 2 }}
               label={endLabel(names.second, data.length - 1, last.second <= last.first)}
               {...animation}
             />
@@ -233,7 +246,7 @@ export function TopBars({ rows, money, hrefFor, narrow = false }: TopBarsProps) 
                   <BarChart data={[{ name: row.sku, value: row.value }]} layout="vertical" margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
                     <XAxis type="number" hide domain={[0, largest / longestBar]} />
                     <YAxis type="category" dataKey="name" hide />
-                    <Bar dataKey="value" fill="var(--chart-1)" radius={[0, 4, 4, 0]} barSize={12} {...animation} />
+                    <Bar dataKey="value" className="text-chart-1" fill="currentColor" radius={[0, 4, 4, 0]} barSize={12} {...animation} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>

@@ -147,7 +147,7 @@ def test_period_starts_at_kst_midnight_of_the_first_day(get):
     assert body["range"] == {"start": "2026-11-11", "end": "2026-12-10"}
     assert body["trend"]["buckets"][0]["start"] == "2026-11-11"
     assert body["trend"]["buckets"][0]["revenue"] == 7000
-    assert body["metrics"]["revenue"] == {"value": 7000, "previous": 5000, "change_percent": 40}
+    assert body["metrics"]["revenue"] == {"value": 7000, "previous": 5000, "change_percent": 40, "previous_incomplete": False}
 
 
 def test_the_period_ends_with_today_and_a_later_movement_is_not_counted(get):
@@ -276,9 +276,48 @@ def test_previous_period_values_and_percent(get):
 
     metrics = get("admin-a").json()["metrics"]
 
-    assert metrics["revenue"] == {"value": 10_000, "previous": 8_000, "change_percent": 25}
-    assert metrics["purchases"] == {"value": 5000, "previous": 0, "change_percent": None}
+    assert metrics["revenue"] == {"value": 10_000, "previous": 8_000, "change_percent": 25, "previous_incomplete": False}
+    assert metrics["purchases"] == {"value": 5000, "previous": 0, "change_percent": None, "previous_incomplete": False}
     assert metrics["shipped_orders"] == {"value": 1, "previous": 1, "change_percent": 0}
+
+
+def test_a_previous_period_with_unpriced_rows_has_no_percent_but_says_why(get, evidence):
+    ship(TWL, 10, 1000, kst(2026, 12, 8))  # 현재 10,000
+    ship(TWL, 8, 1000, kst(2026, 10, 20))  # 직전 8,000
+    ship(MUG, 5, None, kst(2026, 10, 21))  # 직전 기간에 단가 없는 출고(단가 도입 직전의 이력)
+    receive(PLT, 10, 500, kst(2026, 12, 8))  # 현재 매입 5,000
+    receive(PLT, 4, 500, kst(2026, 10, 20))  # 직전 매입 2,000, 단가 없는 입고는 없다
+
+    body = get("admin-a").json()
+
+    # 직전 합계는 8,000이지만 단가 없는 출고가 빠져 있어 퍼센트(25%)는 거짓이다: 퍼센트를 보내지 않고 이유를 알린다.
+    assert body["metrics"]["revenue"] == {"value": 10_000, "previous": 8_000, "change_percent": None, "previous_incomplete": True}
+    # 매입은 직전 입고에 단가 없는 행이 없으니 그대로 비교한다. 출고 주문 수는 단가와 무관하다.
+    assert body["metrics"]["purchases"] == {"value": 5000, "previous": 2000, "change_percent": 150, "previous_incomplete": False}
+    assert body["metrics"]["shipped_orders"] == {"value": 1, "previous": 2, "change_percent": -50}
+    # excluded는 현재 기간의 건수 그대로다.
+    assert body["excluded"] == {"shipped": 0, "received": 0}
+    evidence("A18", "직전 기간에 단가 없는 출고가 있으면 매출 비교 퍼센트는 null이고 previous_incomplete가 참이다", (None, True), (body["metrics"]["revenue"]["change_percent"], body["metrics"]["revenue"]["previous_incomplete"]))
+
+
+def test_unpriced_receipts_in_the_previous_period_hold_back_only_the_purchase_percent(get):
+    ship(TWL, 10, 1000, kst(2026, 12, 8))
+    ship(TWL, 5, 1000, kst(2026, 10, 20))
+    receive(PLT, 10, 500, kst(2026, 12, 8))
+    receive(BSK, 3, None, kst(2026, 10, 20))
+
+    metrics = get("admin-a").json()["metrics"]
+
+    assert metrics["revenue"]["previous_incomplete"] is False and metrics["revenue"]["change_percent"] == 100
+    assert metrics["purchases"]["previous_incomplete"] is True and metrics["purchases"]["change_percent"] is None
+
+
+def test_warehouse_metrics_have_no_previous_incomplete_flag(get):
+    ship(TWL, 5, None, kst(2026, 10, 20))
+
+    metrics = get("warehouse-a").json()["metrics"]
+
+    assert set(metrics["shipped_quantity"]) == {"value", "previous", "change_percent"}
 
 
 def test_percent_is_negative_for_a_decrease_and_rounded(get):
@@ -414,7 +453,7 @@ def test_a_period_without_trades_is_all_zero_not_missing(get):
     body = get("admin-a").json()
 
     assert body["has_products"] is True
-    assert body["metrics"]["revenue"] == {"value": 0, "previous": 0, "change_percent": None}
+    assert body["metrics"]["revenue"] == {"value": 0, "previous": 0, "change_percent": None, "previous_incomplete": False}
     assert body["metrics"]["shipped_orders"] == {"value": 0, "previous": 0, "change_percent": None}
     assert body["top_products"] == []
     assert body["excluded"] == {"shipped": 0, "received": 0}

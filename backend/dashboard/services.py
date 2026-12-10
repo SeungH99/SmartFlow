@@ -65,8 +65,12 @@ def change_percent(value, previous):
     return quotient if value >= previous else -quotient
 
 
-def metric(value, previous):
-    return {"value": value, "previous": previous, "change_percent": change_percent(value, previous)}
+def metric(value, previous, previous_incomplete=None):
+    """KPI 한 칸. previous_incomplete(금액 칸만)가 참이면 직전 기간에 단가 없는 기록이 있어 합계가 모자라므로 비교 퍼센트를 보내지 않는다(None)."""
+    body = {"value": value, "previous": previous, "change_percent": None if previous_incomplete else change_percent(value, previous)}
+    if previous_incomplete is not None:
+        body["previous_incomplete"] = previous_incomplete
+    return body
 
 
 def _amount(sign, left, right):
@@ -112,7 +116,10 @@ def total(series, movement_type, start, end, index):
 
 
 def order_counts(org_id, first_previous, first, today):
-    """출고 주문 수(현재, 직전)와 단가 없는 출고 주문 수, 단가 없는 입고 수(현재 기간)."""
+    """출고 주문 수(현재, 직전)와 단가 없는 출고 주문 수, 단가 없는 입고 수(현재와 직전 기간 각각).
+
+    직전 기간의 단가 없는 건수는 비교 퍼센트를 믿을 수 있는지 가리는 데 쓴다(단가 도입 직후에는 직전 기간 대부분이 단가 없음이다).
+    """
     boundary = kst_midnight(first)
     current = Q(occurred_at__gte=boundary)
     shipped = Q(type=MovementType.SHIP)
@@ -130,6 +137,12 @@ def order_counts(org_id, first_previous, first, today):
         unpriced_received=Count(
             "id", filter=Q(type=MovementType.RECEIPT) & current & Q(receipt__unit_cost__isnull=True)
         ),
+        unpriced_shipped_previous=Count(
+            "order_line__order_id", distinct=True, filter=shipped & ~current & Q(order_line__unit_price__isnull=True)
+        ),
+        unpriced_received_previous=Count(
+            "id", filter=Q(type=MovementType.RECEIPT) & ~current & Q(receipt__unit_cost__isnull=True)
+        ),
     )
 
 
@@ -138,8 +151,12 @@ def metrics_block(series, counts, first_previous, first, today, money):
     ship, receipt = MovementType.SHIP, MovementType.RECEIPT
     values = {}
     if money:
-        values["revenue"] = metric(total(series, ship, first, today, 1), total(series, ship, first_previous, previous_end, 1))
-        values["purchases"] = metric(total(series, receipt, first, today, 1), total(series, receipt, first_previous, previous_end, 1))
+        values["revenue"] = metric(
+            total(series, ship, first, today, 1), total(series, ship, first_previous, previous_end, 1), counts["unpriced_shipped_previous"] > 0
+        )
+        values["purchases"] = metric(
+            total(series, receipt, first, today, 1), total(series, receipt, first_previous, previous_end, 1), counts["unpriced_received_previous"] > 0
+        )
     else:
         values["shipped_quantity"] = metric(total(series, ship, first, today, 0), total(series, ship, first_previous, previous_end, 0))
         values["received_quantity"] = metric(total(series, receipt, first, today, 0), total(series, receipt, first_previous, previous_end, 0))
