@@ -73,6 +73,13 @@ let orderResult: ApiResult | null;
 // SKUs the fake server reports as switched off (the reference read asks for include_inactive=1 and gets is_active false).
 let inactiveSkus: Set<string>;
 
+// The customers the picker modal can read (1.0 기능 4).
+const rawCustomer = (n: number, name: string, isActive = true) => ({
+  id: `c-${n}`, name, contact_name: `담당 ${n}`, contact_memo: "", is_active: isActive, created_at: "2026-12-09T01:00:00Z",
+});
+const pickable = [rawCustomer(1, "해든유통(가상)"), rawCustomer(2, "모아마트 본점(가상)")];
+const refOf = (n: number, name: string, isActive = true) => ({ id: `c-${n}`, name, is_active: isActive });
+
 // ---- harness ----------------------------------------------------------------------------------------------------
 const assign = vi.fn();
 
@@ -118,6 +125,10 @@ beforeEach(() => {
   api.apiFetch.mockImplementation(async (path: string) => {
     if (path === orderUrl) return orderResult ?? ok(current);
     if (path.includes("/stock-movements/")) return movementsResult ?? ok(page(movements));
+    if (path.includes("/customers/")) {
+      const q = new URL(path, "http://localhost").searchParams.get("q") ?? "";
+      return ok(page(pickable.filter((row) => row.name.includes(q))));
+    }
     if (path.includes("/stock-balances/")) {
       const prefix = (new URL(path, "http://localhost").searchParams.get("sku") ?? "").toLowerCase();
       const rows = [balance(1, 1240), balance(3, 36)].filter((row) => row.product.sku.toLowerCase().startsWith(prefix));
@@ -320,6 +331,8 @@ describe("editing and saving", () => {
     expect(request.body).toEqual({
       version: 3,
       lines: [{ product_id: "p-1", quantity: 400 }, { product_id: "p-3", quantity: 5 }],
+      // 1.0 기능 4: the save always carries the customer the screen shows (null: none), so the server's copy matches the screen.
+      customer_id: null,
     });
     expect(request.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
     await waitFor(() => expect(slot("order-state-line")!.textContent).toBe("버전 4 · 마지막 저장 2026-12-03 14:50"));
@@ -345,7 +358,7 @@ describe("editing and saving", () => {
     api.apiWrite.mockResolvedValue(ok(orderBody({ version: 4, lines: [line(1, 120)] })));
     await user.click(saveButton());
     await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(1));
-    expect(sent()[0].body).toEqual({ version: 3, lines: [{ product_id: "p-1", quantity: 120 }] });
+    expect(sent()[0].body).toEqual({ version: 3, lines: [{ product_id: "p-1", quantity: 120 }], customer_id: null });
   });
 
   test("[되살리기] brings the saved quantity back and the focus goes to the quantity", async () => {
@@ -904,5 +917,147 @@ describe("a result that is not known", () => {
     await waitFor(() => expect(slot("order-state-line")!.textContent).toContain("버전 4"));
     expect(orderReads()).toBeGreaterThanOrEqual(readsBefore);
     expect(slot("pending-order-alert")).toBeNull();
+  });
+});
+
+// ---- 거래처 (1.0 기능 4) -----------------------------------------------------------------------------------------------
+describe("the customer of the order", () => {
+  const trigger = () => screen.getByRole("button", { name: /^거래처 선택/ }) as HTMLButtonElement;
+  const clear = () => screen.getByRole("button", { name: /^거래처 지우기/ });
+  const unsaved = () => screen.queryByText("저장하지 않은 수정이 있습니다");
+
+  async function pickCustomer(user: ReturnType<typeof userEvent.setup>, name: string) {
+    await user.click(trigger());
+    const modal = await screen.findByRole("dialog", { name: "거래처 선택" });
+    await user.type(within(modal).getByRole("combobox"), name);
+    await waitFor(() => expect(within(modal).queryAllByRole("option")).toHaveLength(1));
+    await waitFor(() => expect(within(modal).getByRole("listbox").getAttribute("aria-busy")).toBeNull());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "거래처 선택" })).toBeNull());
+  }
+
+  test("a draft shows its customer in the field and is not edited by showing it", async () => {
+    current = orderBody({ customer: refOf(1, "해든유통(가상)") });
+    render(tree("SALES"));
+    await loaded();
+    expect(trigger().textContent).toContain("해든유통(가상)");
+    expect(slot("order-customer-field")!.textContent).toContain("선택");
+    expect(unsaved()).toBeNull();
+    expect(screen.queryByRole("button", { name: /초안 저장/ })).toBeNull();
+  });
+
+  test("a draft with no customer shows the hint; picking one makes the draft unsaved and the save sends customer_id with the lines and the version", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    expect(trigger().textContent).toContain("거래처를 검색해 선택하세요 (선택)");
+    expect(screen.queryByRole("button", { name: /^거래처 지우기/ })).toBeNull();
+    await pickCustomer(user, "모아마트");
+    expect(trigger().textContent).toContain("모아마트 본점(가상)");
+    expect(await screen.findByText("저장하지 않은 수정이 있습니다")).toBeTruthy();
+    expect(confirmButton().disabled || confirmButton().getAttribute("aria-disabled") === "true").toBe(true);
+
+    const saved = orderBody({ version: 4, customer: refOf(2, "모아마트 본점(가상)") });
+    api.apiWrite.mockImplementation(async () => {
+      current = saved;
+      return ok(saved);
+    });
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({
+      version: 3,
+      lines: [{ product_id: "p-1", quantity: 120 }, { product_id: "p-3", quantity: 5 }],
+      customer_id: "c-2",
+    });
+    await waitFor(() => expect(unsaved()).toBeNull());
+    expect(trigger().textContent).toContain("모아마트 본점(가상)");
+  });
+
+  test("[지우기] takes the customer off: unsaved until saved, the body has customer_id null", async () => {
+    current = orderBody({ customer: refOf(1, "해든유통(가상)") });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.click(clear());
+    expect(trigger().textContent).toContain("거래처를 검색해 선택하세요");
+    expect(await screen.findByText("저장하지 않은 수정이 있습니다")).toBeTruthy();
+    api.apiWrite.mockResolvedValue(ok(orderBody({ version: 4 })));
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect((sent()[0].body as { customer_id: unknown }).customer_id).toBeNull();
+  });
+
+  test("[수정 취소] puts the saved customer back", async () => {
+    current = orderBody({ customer: refOf(1, "해든유통(가상)") });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await pickCustomer(user, "모아마트");
+    expect(trigger().textContent).toContain("모아마트 본점(가상)");
+    await user.click(screen.getByRole("button", { name: "수정 취소" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "수정 버리기" }));
+    expect(trigger().textContent).toContain("해든유통(가상)");
+    expect(unsaved()).toBeNull();
+  });
+
+  test("a customer that was switched off later keeps its name with 「사용 안 함」 and goes on being sent as it is", async () => {
+    current = orderBody({ customer: refOf(3, "우리집 인테리어(가상)", false) });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    expect(trigger().textContent).toContain("우리집 인테리어(가상)");
+    expect(trigger().textContent).toContain("사용 안 함");
+    expect(slot("order-customer-field")!.textContent).toContain("다른 주문에는 고를 수 없습니다");
+    await editFirstQuantity(user);
+    api.apiWrite.mockResolvedValue(ok(orderBody({ version: 4, customer: refOf(3, "우리집 인테리어(가상)", false) })));
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect((sent()[0].body as { customer_id: unknown }).customer_id).toBe("c-3");
+  });
+
+  test("the 400 about the customer lands on the customer field and the leave sentence names a customer edit", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await pickCustomer(user, "모아마트");
+    api.apiWrite.mockResolvedValue({
+      kind: "problem",
+      problem: { status: 400, code: "INVALID_INPUT", requestId: "req-1", errors: [{ field: "/customer_id", message: "사용 안 함 거래처는 고를 수 없습니다." }] },
+    } as ApiResult);
+    await user.click(saveButton());
+    const field = slot("order-customer-field")!;
+    expect(await within(field).findByText("사용 안 함 거래처는 고를 수 없습니다.")).toBeTruthy();
+    expect(trigger().className).toContain("border-invalid");
+    expect(document.activeElement).toBe(trigger());
+    expect(slot("invalid-input-alert")!.textContent).toContain("거래처: 사용 안 함 거래처는 고를 수 없습니다.");
+    // Clearing the customer drops the sentence.
+    await user.click(clear());
+    expect(within(field).queryByRole("alert")).toBeNull();
+  });
+
+  test("a confirmed order and a warehouse view show the customer as a line, 「-」 with the hidden words when there is none", async () => {
+    current = orderBody({ status: "CONFIRMED", version: 5, confirmed_at: "2026-12-01T07:40:00Z", customer: refOf(1, "해든유통(가상)") });
+    const first = render(tree("SALES"));
+    await loaded();
+    const line = slot("order-customer-line")!;
+    expect(line.textContent).toBe("거래처해든유통(가상)");
+    expect(screen.queryByRole("button", { name: /^거래처 선택/ })).toBeNull();
+    first.unmount();
+
+    current = orderBody({ customer: null });
+    render(tree("WAREHOUSE"));
+    await loaded();
+    const none = slot("order-customer-line")!;
+    expect(none.textContent).toBe("거래처-거래처 없음");
+    const dash = within(none).getByText("거래처 없음");
+    expect(dash.className).toContain("sr-only");
+    expect(dash.parentElement!.className).toContain("text-muted");
+  });
+
+  test("an inactive customer on a shipped order still shows its name with the tag", async () => {
+    current = orderBody({ status: "SHIPPED", version: 6, confirmed_at: "2026-12-01T07:40:00Z", shipped_at: "2026-12-02T07:40:00Z", customer: refOf(3, "우리집 인테리어(가상)", false) });
+    render(tree("ADMIN"));
+    await loaded();
+    expect(slot("order-customer-line")!.textContent).toBe("거래처우리집 인테리어(가상)사용 안 함");
   });
 });

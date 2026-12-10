@@ -40,6 +40,15 @@ export function canManageProducts(role: Role): boolean {
   return role === "ADMIN";
 }
 
+// 거래처 등록·수정·사용 안 함은 관리자와 영업 담당이 한다(1.0 계획 4절, 화면정의서 ERP-S11). 서버가 같은 역할로 한 번 더 막는다.
+export function canManageCustomers(role: Role): boolean {
+  return role === "ADMIN" || role === "SALES";
+}
+
+export function customersPath(organization: Pick<Organization, "id">): string {
+  return `/o/${encodeURIComponent(organization.id)}/customers`;
+}
+
 export function productsPath(organization: Pick<Organization, "id">): string {
   return `/o/${encodeURIComponent(organization.id)}/products`;
 }

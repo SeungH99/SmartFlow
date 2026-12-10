@@ -4,8 +4,11 @@ from uuid import UUID
 from django.contrib.auth.hashers import make_password
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Value
+from django.db.models.functions import Lower
 
 from catalog.models import Product, normalize_sku
+from customers.models import Customer
 from inventory.models import StockBalance
 from organizations.models import Membership, Organization, Role, User
 
@@ -44,6 +47,21 @@ DEMO_PRODUCTS = {
         ("TWL-4080-GY", "극세사 수건 40×80 그레이"),
         ("CUP-200-WH", "도자기 컵 200ml 화이트"),
         ("MAT-6090-GR", "규조토 발매트 60×90 그레이"),
+    ),
+}
+# 가상 거래처(이름, 담당자, 연락처 메모, 사용 여부). 화면설계서의 거래처 장과 같은 이름을 쓴다. 이름은 조직 안에서 유일하다.
+DEMO_CUSTOMERS = {
+    "a": (
+        ("해든유통(가상)", "정민준", "평일 오전 전화, 세금계산서는 월말에 발행", True),
+        ("모아마트 본점(가상)", "오세린", "입고 일정은 담당자 메일로 먼저 안내", True),
+        ("청솔리빙(가상)", "백지후", "", True),
+        ("하늘정원(가상)", "문가온", "주문은 수요일까지 접수", True),
+        ("우리집 인테리어(가상)", "권하윤", "거래 중단 문의 시 대표에게 전달", False),
+        ("보라상회(가상)", "송다인", "", True),
+    ),
+    "b": (
+        ("미소유통(가상)", "한서윤", "주문은 오전에 전화로 먼저 알려 주세요", True),
+        ("다온마트(가상)", "류지안", "", True),
     ),
 }
 
@@ -90,6 +108,23 @@ class Command(BaseCommand):
                 balances_created += created
                 balances_reused += not created
 
+        # 이미 있는 거래처는 읽기만 한다(이름 대소문자 무시). 담당자, 메모, 사용 여부를 바꾸지 않는다.
+        customers_created = customers_reused = 0
+        for key, customers in DEMO_CUSTOMERS.items():
+            for name, contact_name, contact_memo, is_active in customers:
+                if Customer.objects.alias(lowered=Lower("name")).filter(org=organizations[key], lowered=Lower(Value(name))).exists():
+                    customers_reused += 1
+                    continue
+                Customer.objects.create(
+                    org=organizations[key],
+                    name=name,
+                    contact_name=contact_name,
+                    contact_memo=contact_memo,
+                    is_active=is_active,
+                )
+                customers_created += 1
+
         self.stdout.write(self.style.SUCCESS("Demo organizations and accounts are ready."))
         self.stdout.write(f"Products: {products_created} created, {products_reused} reused.")
         self.stdout.write(f"Stock balances: {balances_created} created, {balances_reused} reused.")
+        self.stdout.write(f"Customers: {customers_created} created, {customers_reused} reused.")

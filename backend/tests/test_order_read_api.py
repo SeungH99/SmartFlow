@@ -102,7 +102,7 @@ def test_list_fields_and_summary_values(browser, seeded):
     body = browser.get(BASE_A + "orders/").json()
     assert body["count"] == 1 and body["next_cursor"] is None and body["previous_cursor"] is None
     (row,) = body["results"]
-    assert set(row) == {"id", "order_no", "status", "updated_at", "line_count", "first_product_name", "total_quantity"}
+    assert set(row) == {"id", "order_no", "status", "updated_at", "customer", "line_count", "first_product_name", "total_quantity"}
     assert row["id"] == str(order.id)
     assert row["order_no"] == "SO-2026-000001"
     assert row["status"] == "DRAFT"
@@ -269,7 +269,7 @@ def test_detail_exact_body_for_draft(browser, seeded):
     sign_in(browser, "warehouse-a")
     body = browser.get(f"{BASE_A}orders/{order.id}/").json()
     assert list(body) == [
-        "id", "order_no", "status", "version", "lines", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
+        "id", "order_no", "status", "version", "customer", "lines", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
     ]
     assert body["id"] == str(order.id) and body["order_no"] == "SO-2026-000007"
     assert body["status"] == "DRAFT" and body["version"] == 4

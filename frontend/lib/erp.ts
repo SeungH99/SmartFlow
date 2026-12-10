@@ -42,6 +42,19 @@ export type Product = { id: string; sku: string; name: string };
 // so the SKU is locked and the product cannot be deleted. `createdAt` is the registration time (shown as a date).
 export type ProductRow = Product & { isActive: boolean; hasHistory: boolean; createdAt: string };
 
+// 1.0 기능 4: a customer as an order carries it (id, name and whether it is still in use: an order keeps a customer that was switched off later).
+export type CustomerRef = { id: string; name: string; isActive: boolean };
+
+// One row of the customer screen's list (ERP-S11). contactName and contactMemo are empty strings when nothing was written.
+export type CustomerRow = {
+  id: string;
+  name: string;
+  contactName: string;
+  contactMemo: string;
+  isActive: boolean;
+  createdAt: string;
+};
+
 export type StockBalance = {
   product: Product;
   onHand: number;
@@ -93,6 +106,8 @@ export type OrderSummary = {
   orderNo: string;
   status: OrderStatus;
   updatedAt: string;
+  // null: the order has no customer (the customer is optional).
+  customer: CustomerRef | null;
   lineCount: number;
   firstProductName: string | null;
   totalQuantity: number;
@@ -105,6 +120,7 @@ export type OrderDetail = {
   orderNo: string;
   status: OrderStatus;
   version: number;
+  customer: CustomerRef | null;
   lines: OrderLine[];
   createdAt: string;
   updatedAt: string;
@@ -150,6 +166,33 @@ export function parseProductRow(data: unknown): ProductRow | null {
     return null;
   }
   return { ...product, isActive: data.is_active, hasHistory: data.has_history, createdAt: data.created_at };
+}
+
+export function parseCustomerRef(data: unknown): CustomerRef | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.name) || typeof data.is_active !== "boolean") return null;
+  return { id: data.id, name: data.name, isActive: data.is_active };
+}
+
+// The order's customer: null or absent is "no customer" (a body stored before customers existed has no field). Anything else
+// that is not a customer makes the whole order unreadable: undefined.
+function parseOrderCustomer(value: unknown): CustomerRef | null | undefined {
+  if (value === null || value === undefined) return null;
+  return parseCustomerRef(value) ?? undefined;
+}
+
+export function parseCustomerRow(data: unknown): CustomerRow | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.name) || typeof data.contact_name !== "string" ||
+      typeof data.contact_memo !== "string" || typeof data.is_active !== "boolean" || !isTimestamp(data.created_at)) {
+    return null;
+  }
+  return {
+    id: data.id,
+    name: data.name,
+    contactName: data.contact_name,
+    contactMemo: data.contact_memo,
+    isActive: data.is_active,
+    createdAt: data.created_at,
+  };
 }
 
 // The list envelope shared by every list endpoint. parseRow decides what a row is.
@@ -279,11 +322,14 @@ export function parseOrderSummary(data: unknown): OrderSummary | null {
       (data.first_product_name !== null && typeof data.first_product_name !== "string")) {
     return null;
   }
+  const customer = parseOrderCustomer(data.customer);
+  if (customer === undefined) return null;
   return {
     id: data.id,
     orderNo: data.order_no,
     status: data.status,
     updatedAt: data.updated_at,
+    customer,
     lineCount: data.line_count,
     firstProductName: data.first_product_name,
     totalQuantity: data.total_quantity,
@@ -320,6 +366,8 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
   const cancelledAt = nullableTimestamp(data.cancelled_at ?? null);
   const cancelledBy = parseCancelledBy(data.cancelled_by);
   const cancelNote = data.cancel_note ?? null;
+  const customer = parseOrderCustomer(data.customer);
+  if (customer === undefined) return null;
   if (cancelledAt === undefined || cancelledBy === undefined || (cancelNote !== null && typeof cancelNote !== "string")) return null;
   const lines: OrderLine[] = [];
   for (const row of data.lines) {
@@ -332,6 +380,7 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
     orderNo: data.order_no,
     status: data.status,
     version: data.version,
+    customer,
     lines,
     createdAt: data.created_at,
     updatedAt: data.updated_at,
@@ -367,6 +416,7 @@ export function parseSkuPickerPage(data: unknown): SkuPickerPage | null {
 }
 
 export const parseProductPage = (data: unknown) => parsePage(data, parseProductRow);
+export const parseCustomerPage = (data: unknown) => parsePage(data, parseCustomerRow);
 export const parseStockBalancePage = (data: unknown) => parsePage(data, parseStockBalance);
 export const parseStockMovementPage = (data: unknown) => parsePage(data, parseStockMovement);
 export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSummary);
@@ -376,11 +426,11 @@ export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSumma
 
 export type WriteActionName =
   | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "rewrite"
-  | "product-create" | "product-update" | "product-delete" | "stock-adjust";
+  | "product-create" | "product-update" | "product-delete" | "stock-adjust" | "customer-create" | "customer-update";
 
 // Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
 // (D16): the stock screen, the order list, or the order's own detail.
-export type ConflictDestination = "stock" | "orders" | "order-detail" | "products";
+export type ConflictDestination = "stock" | "orders" | "order-detail" | "products" | "customers";
 
 export type WriteAction = {
   // The word in the alert titles: "{label} 요청을 보내지 못했습니다" and so on (DESIGN write table).
@@ -447,6 +497,15 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
   "product-delete": {
     label: "상품 삭제", method: "DELETE", path: (target) => `products/${encodeURIComponent(target)}/`, recheck: "resend",
     leaveMarker: false, conflictDestination: "products",
+  },
+  // 1.0 기능 4: 거래처 등록과 수정(이름, 담당자, 연락처 메모, 사용 여부). 삭제는 없다. 결과 확인은 같은 키로 다시 보낸다.
+  "customer-create": {
+    label: "거래처 등록", method: "POST", path: () => "customers/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "customers",
+  },
+  "customer-update": {
+    label: "거래처 수정", method: "PATCH", path: (target) => `customers/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "customers",
   },
   // 1.0 기능 3: 재고 조정. 대상은 상품 id다(상품마다 보류 요청이 따로다). 결과 확인은 같은 키로 다시 보낸다(서버가 키로 먼저 찾아 같은 응답을
   // 준다. 그사이 입고가 있었다면 다시 보낸 요청은 STOCK_CHANGED가 아니라 저장된 첫 응답을 받는다).

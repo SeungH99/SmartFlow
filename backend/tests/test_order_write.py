@@ -126,7 +126,7 @@ def test_create_returns_the_exact_draft_detail_and_touches_neither_balance_nor_l
     assert response.headers["Content-Type"] == "application/json"
     body = response.json()
     assert set(body) == {
-        "id", "order_no", "status", "version", "lines", "created_at", "updated_at",
+        "id", "order_no", "status", "version", "customer", "lines", "created_at", "updated_at",
         "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
     }  # fmt: skip
     assert body["status"] == "DRAFT" and body["version"] == 1

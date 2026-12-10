@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient, type QueryObserverResult } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { AccessState } from "@/components/access-state";
@@ -30,7 +30,7 @@ import { useNarrow } from "@/components/use-narrow";
 import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import { apiFetch, type Problem } from "@/lib/api";
 import { ordersPath } from "@/lib/auth";
-import { parseOrderDetail, parseStockBalancePage, type OrderDetail as Order } from "@/lib/erp";
+import { parseOrderDetail, parseStockBalancePage, type CustomerRef, type OrderDetail as Order } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import { readFailureCause, referenceSearchPath } from "@/lib/inventory";
 import {
@@ -43,6 +43,7 @@ import {
   inactiveMessage,
   inactiveRows,
   serverLineProblems,
+  splitCustomerError,
   shortageMessage,
   shortageRows,
   updateRequestBody,
@@ -66,6 +67,7 @@ import {
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { LinesEditor, type LinesEditorHandle } from "./lines-editor";
+import { OrderCustomerField, OrderCustomerLine } from "./order-customer-field";
 import { DraftSavedAlert } from "./draft-saved-alert";
 import { OrderHistory, orderHistoryKey } from "./order-history";
 import { useArrivalToast } from "./arrival-toast";
@@ -88,6 +90,8 @@ import { InactiveProductAlert, ShipShortageAlert, ShortageAlert } from "./shorta
 // Every number on the page is the server's: after a save or a confirm the page reads the order and its history again.
 
 const label = orderWriteLabels;
+// The summary link of the customer field (goTo moves the focus to the trigger).
+const customerLink = "customer";
 const wideBar = "flex items-center gap-2";
 
 export const orderKey = (scope: { userId: string; orgId: string }, orderId: string) => queryKey(scope, "order", orderId);
@@ -237,6 +241,19 @@ function OrderView({
   const [lines, setLines] = useState<DraftLine[]>(() => linesFromOrder(order.lines));
   const linesRef = useRef(lines);
   linesRef.current = lines;
+  // 1.0 기능 4: the customer the draft will be saved with (the saved order's own until the person picks or clears one).
+  const [customer, setCustomer] = useState<CustomerRef | null>(order.customer);
+  const customerRef = useRef(customer);
+  customerRef.current = customer;
+  const customerTriggerId = useId();
+  // The server's sentence about the customer (400 /customer_id). A pick, a clear or a re-seed takes it away.
+  const [customerError, setCustomerError] = useState<string | null>(null);
+  function pickCustomer(next: CustomerRef | null) {
+    setCustomer(next);
+    setCustomerError(null);
+  }
+  // The customer id of the order as it was last seeded: a pick or a clear that differs from it is an unsaved edit.
+  const baseCustomerId = useRef(order.customer?.id ?? null);
   // The version the edits are based on: the saved order they were read from (a conflict drops the edits and takes the latest).
   const baseVersion = useRef(order.version);
   const reseedNext = useRef(false);
@@ -261,6 +278,9 @@ function OrderView({
 
   function seed(from: Order) {
     setLines(linesFromOrder(from.lines, references));
+    setCustomer(from.customer);
+    setCustomerError(null);
+    baseCustomerId.current = from.customer?.id ?? null;
     baseVersion.current = from.version;
     reseedNext.current = false;
     resetMarks();
@@ -269,13 +289,19 @@ function OrderView({
   // The saved order moved (a save, a confirm, another tab) and nothing is edited: take it. Edits are never replaced by a read.
   useEffect(() => {
     if (!editable) return;
-    if (reseedNext.current || (order.version !== baseVersion.current && !isDraftChanged(linesRef.current))) seed(order);
+    if (
+      reseedNext.current ||
+      (order.version !== baseVersion.current && !isDraftChanged(linesRef.current) && (customerRef.current?.id ?? null) === baseCustomerId.current)
+    ) {
+      seed(order);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order]);
 
   // The reference numbers read after the lines were made: put them on the saved lines. An added line keeps the number its search gave.
   const editorLines = lines.map((line) => (references[line.productId] !== undefined ? { ...line, available: references[line.productId] } : line));
-  const dirty = editable && isDraftChanged(lines);
+  const customerChanged = editable && (customer?.id ?? null) !== (order.customer?.id ?? null);
+  const dirty = editable && (isDraftChanged(lines) || customerChanged);
   const shownCount = activeLines(lines).length;
 
   function editedLine(key: string) {
@@ -465,6 +491,7 @@ function OrderView({
   function goTo(target: string | null) {
     if (target === null) return;
     if (target === "list") editor.current?.focusSearch();
+    else if (target === customerLink) document.getElementById(customerTriggerId)?.focus();
     else editor.current?.focusQuantity(target);
   }
 
@@ -522,13 +549,17 @@ function OrderView({
       return;
     }
     if (kind === "invalid-input" && result.problem?.code === "INVALID_INPUT") {
-      const found = serverLineProblems(result.problem.errors, activeLines(lines));
-      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0) {
+      const split = splitCustomerError(result.problem.errors);
+      const found = serverLineProblems(split.rest, activeLines(lines));
+      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0 && split.customer === null) {
         const fallback = result.problem.detail || result.problem.title;
         if (fallback) found.other.push(fallback);
       }
       setServer(found);
-      focusFirst(found);
+      setCustomerError(split.customer);
+      // The customer field is above the lines: it is the first problem on screen.
+      if (split.customer !== null) document.getElementById(customerTriggerId)?.focus();
+      else focusFirst(found);
       return;
     }
     if (kind === "business-conflict") await stateConflict(result.problem, "save");
@@ -677,7 +708,7 @@ function OrderView({
       return;
     }
     validation.clear();
-    const body = updateRequestBody(lines, baseVersion.current);
+    const body = updateRequestBody(lines, baseVersion.current, customer?.id ?? null);
     if (!body) return;
     await afterSave(await update.submit(body));
   }
@@ -780,6 +811,7 @@ function OrderView({
           fieldId: problem.target ?? undefined,
         }))
       : [];
+  if (customerError && server && updateKind === "invalid-input") serverSummary.unshift({ label: "거래처", message: customerError, fieldId: customerLink });
   const localSummary: InputProblem[] =
     submitted && serverSummary.length === 0
       ? lineProblemList(activeLines(lines), base).map((problem) => ({ label: problem.label, message: problem.message, fieldId: problem.target ?? undefined }))
@@ -906,7 +938,7 @@ function OrderView({
 
   return (
     <div className="flex min-w-0 max-w-items flex-col gap-6 max-md:gap-4">
-      <DirtyGuard dirty={dirty && !updateUnconfirmed} summary={draftLeaveSummary(shownCount)} leaving={lifecycle.leaving} />
+      <DirtyGuard dirty={dirty && !updateUnconfirmed} summary={draftLeaveSummary(shownCount, customerChanged ? (customer ? `거래처 ${customer.name}` : "거래처 지움") : null)} leaving={lifecycle.leaving} />
       <a
         href={backHref}
         className="inline-flex min-h-5.5 items-center gap-1 self-start text-caption pointer-coarse:min-h-11 max-md:min-h-11"
@@ -1084,6 +1116,14 @@ function OrderView({
             }}
             aria-busy={updateSending || undefined}
           >
+            <OrderCustomerField
+              value={customer}
+              onPick={pickCustomer}
+              onClear={() => pickCustomer(null)}
+              locked={editorLocked}
+              triggerId={customerTriggerId}
+              error={customerError}
+            />
             <LinesEditor
               ref={editor}
               lines={editorLines}
@@ -1100,7 +1140,10 @@ function OrderView({
             <ValidationLive announcement={validation.announcement} />
           </form>
         ) : (
-          <ReadOnlyLines order={order} narrow={narrow} />
+          <>
+            <OrderCustomerLine customer={order.customer} />
+            <ReadOnlyLines order={order} narrow={narrow} />
+          </>
         )}
       </div>
 

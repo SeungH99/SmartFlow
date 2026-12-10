@@ -22,12 +22,20 @@ const orgId = "org-1";
 const userId = "user-1";
 
 // ---- fixtures ---------------------------------------------------------------------------------------------------
-function order(n: number, status: OrderStatus, lineCount: number, firstProductName: string | null, totalQuantity: number): OrderSummary {
+function order(
+  n: number,
+  status: OrderStatus,
+  lineCount: number,
+  firstProductName: string | null,
+  totalQuantity: number,
+  customer: OrderSummary["customer"] = null,
+): OrderSummary {
   return {
     id: `o-${n}`,
     orderNo: `SO-2026-00${1280 + n}`,
     status,
     updatedAt: "2026-12-03T05:31:00Z",
+    customer,
     lineCount,
     firstProductName,
     totalQuantity,
@@ -35,7 +43,7 @@ function order(n: number, status: OrderStatus, lineCount: number, firstProductNa
 }
 
 const rows = [
-  order(6, "DRAFT", 4, "극세사 수건 40×80 그레이", 582),
+  order(6, "DRAFT", 4, "극세사 수건 40×80 그레이", 582, { id: "c-1", name: "해든유통(가상)", isActive: true }),
   order(5, "SHIPPED", 1, "라탄 수납 바구니 중형", 24),
   order(1, "CONFIRMED", 2, "무광 접시 26cm 화이트", 1234),
 ];
@@ -133,8 +141,10 @@ describe("list", () => {
     const link = within(row).getByRole("link", { name: "SO-2026-001286" });
     expect(link.getAttribute("href")).toBe("/o/org-1/orders/o-6");
     expect(within(row).getByText("초안")).toBeTruthy();
-    // The summary, the quantity and the time are drawn twice (wide and 390px columns); CSS shows one.
-    expect(within(row).getAllByText("극세사 수건 40×80 그레이 외 3")).toHaveLength(2);
+    // The quantity and the time are drawn twice (wide and 390px columns); CSS shows one. The summary is alone in the wide cell and
+    // follows the customer in the 390px line (「거래처 · 품목 요약」).
+    expect(within(row).getAllByText("극세사 수건 40×80 그레이 외 3")).toHaveLength(1);
+    expect(within(row).getByText("해든유통(가상) · 극세사 수건 40×80 그레이 외 3")).toBeTruthy();
     expect(within(row).getByText("582").className).toContain("num");
     expect(within(row).getAllByText("12-03 14:31")).toHaveLength(2);
     expect(within(row).getByText("· 582개")).toBeTruthy();
@@ -142,11 +152,25 @@ describe("list", () => {
     expect(within(row).getAllByTitle("극세사 수건 40×80 그레이 외 3").length).toBeGreaterThan(0);
   });
 
+  test("the customer column sits before the items: the name with its whole text in the title, 「-」 with the hidden words 「거래처 없음」 when there is none", () => {
+    screenFor();
+    const heads = [...document.querySelectorAll("thead th")].map((th) => th.textContent);
+    expect(heads.slice(2, 5)).toEqual(["거래처", "품목", "총 수량"]);
+    const named = within(rowOf("SO-2026-001286"));
+    expect(named.getByText("해든유통(가상)").closest("td")!.getAttribute("title")).toBe("해든유통(가상)");
+    const none = within(rowOf("SO-2026-001285"));
+    const dash = none.getByText("거래처 없음");
+    expect(dash.className).toContain("sr-only");
+    expect(dash.parentElement!.className).toContain("text-muted");
+    expect(dash.previousElementSibling!.textContent).toBe("-");
+    expect(none.getByText("거래처 없음 · 라탄 수납 바구니 중형")).toBeTruthy();
+  });
+
   test("item summary: one line is the name alone, more lines add 「외 n」 for the others", () => {
     screenFor();
-    expect(within(rowOf("SO-2026-001285")).getAllByText("라탄 수납 바구니 중형")).toHaveLength(2);
+    expect(within(rowOf("SO-2026-001285")).getAllByText("라탄 수납 바구니 중형")).toHaveLength(1);
     expect(within(rowOf("SO-2026-001285")).queryByText(/외 /)).toBeNull();
-    expect(within(rowOf("SO-2026-001281")).getAllByText("무광 접시 26cm 화이트 외 1")).toHaveLength(2);
+    expect(within(rowOf("SO-2026-001281")).getAllByText("무광 접시 26cm 화이트 외 1")).toHaveLength(1);
   });
 
   test("a total quantity is written with thousands separators", () => {
@@ -220,8 +244,8 @@ describe("list", () => {
 
   test("a column for a selection can be put in front by the screen, and a row has none by default", () => {
     const view = render(<OrdersTable rows={rows} orgId={orgId} />);
-    expect(document.querySelectorAll("thead th")).toHaveLength(6);
-    expect(document.querySelectorAll("tbody tr:first-child td")).toHaveLength(6);
+    expect(document.querySelectorAll("thead th")).toHaveLength(7);
+    expect(document.querySelectorAll("tbody tr:first-child td")).toHaveLength(7);
     view.unmount();
     render(
       <OrdersTable
@@ -231,7 +255,7 @@ describe("list", () => {
         selectionCell={(row) => <span>선택 {row.orderNo}</span>}
       />,
     );
-    expect(document.querySelectorAll("thead th")).toHaveLength(7);
+    expect(document.querySelectorAll("thead th")).toHaveLength(8);
     expect(screen.getByText("선택 SO-2026-001286")).toBeTruthy();
   });
 });
@@ -283,7 +307,7 @@ describe("filters write the address and the request", () => {
   test("there is no 검색 button: the search is sent by itself (the sheet)", () => {
     screenFor();
     expect(screen.queryByRole("button", { name: "검색" })).toBeNull();
-    expect(screen.getByRole("textbox", { name: /주문 검색/ }).getAttribute("placeholder")).toBe("주문 번호 또는 SKU");
+    expect(screen.getByRole("textbox", { name: /주문 검색/ }).getAttribute("placeholder")).toBe("주문 번호, SKU, 거래처");
   });
 
   test("a new filter or search drops the cursor (the first page)", async () => {
@@ -531,8 +555,15 @@ describe("the skeleton has the columns of the table on screen", () => {
     return [...document.querySelectorAll("[data-slot='list-loading'] thead th")].map((th) => th.textContent);
   }
 
-  test("from 768px: five columns", async () => {
-    expect(await loadingHead(false)).toEqual(["주문 번호", "상태", "품목", "총 수량", "최종 변경"]);
+  test("from 768px: six columns, the customer before the items", async () => {
+    expect(await loadingHead(false)).toEqual(["주문 번호", "상태", "거래처", "품목", "총 수량", "최종 변경"]);
+  });
+
+  test("the customer column's bar fills the 180px column (156px bar + 12px padding on each side)", async () => {
+    await loadingHead(false);
+    const bar = document.querySelector<HTMLElement>("[data-slot='list-loading'] tbody tr td:nth-child(3) [data-slot='skeleton']")
+      ?? document.querySelector<HTMLElement>("[data-slot='list-loading'] tbody tr td:nth-child(3) > *");
+    expect(bar!.style.width).toBe("156px");
   });
 
   test("below 768px: three columns, as the 390px sheet", async () => {

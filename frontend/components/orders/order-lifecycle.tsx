@@ -20,6 +20,7 @@ import {
   releasedTotal,
   rewriteRequestBody,
   rewriteToastMessage,
+  rewriteWithoutCustomerToastMessage,
   saveArrivalToast,
 } from "@/lib/orders";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
@@ -321,12 +322,31 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
   }
 
   // ---- 다시 작성 ---------------------------------------------------------------------------------------------------
-  async function afterRewrite(result: WriteOutcome | null) {
-    if (!result || result.classification.kind !== "success") return;
+  // 새 초안에 거래처를 붙였는데 서버가 그 거래처를 거절하면(읽은 뒤 사용 안 함이 됐다: 400 /customer_id) 거래처 없이 한 번 더 보낸다.
+  // 새 요청이다(본문이 달라 키도 새것). 새 초안은 거래처 없이 만들어지고 토스트가 그렇게 말한다.
+  async function afterRewrite(result: WriteOutcome | null, withoutCustomer = false) {
+    if (!result) return;
+    const customer = latest.current.order.customer;
+    if (
+      !withoutCustomer &&
+      customer?.isActive &&
+      result.classification.kind === "invalid-input" &&
+      result.problem?.code === "INVALID_INPUT" &&
+      result.problem.errors.some((error) => error.field === "/customer_id")
+    ) {
+      await afterRewrite(await rewriteWrite.submit(rewriteRequestBody(latest.current.order.lines)), true);
+      return;
+    }
+    if (result.classification.kind !== "success") return;
     const created = parseOrderDetail(result.data);
     if (created) {
       try {
-        saveArrivalToast(window.sessionStorage, { userId, orgId, message: rewriteToastMessage, savedAt: Date.now() });
+        saveArrivalToast(window.sessionStorage, {
+          userId,
+          orgId,
+          message: withoutCustomer ? rewriteWithoutCustomerToastMessage : rewriteToastMessage,
+          savedAt: Date.now(),
+        });
       } catch {
         // No storage: the new draft opens without the toast.
       }
@@ -337,7 +357,7 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
 
   async function sendRewrite() {
     latest.current.onStart();
-    await afterRewrite(await rewriteWrite.submit(rewriteRequestBody(latest.current.order.lines)));
+    await afterRewrite(await rewriteWrite.submit(rewriteRequestBody(latest.current.order.lines, latest.current.order.customer)));
   }
 
   const rewriteOutcome = rewriteWrite.state.outcome;

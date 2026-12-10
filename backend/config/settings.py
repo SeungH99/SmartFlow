@@ -26,6 +26,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "organizations",
     "catalog",
+    "customers",
     "inventory",
     "sales",
     "idempotency",

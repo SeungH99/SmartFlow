@@ -172,8 +172,12 @@ export function draftDoneHref(orgId: string, orderId?: string): string {
 }
 
 // 「사라지는 것」 of the leave dialog (SB-09-1, DESIGN 887): 「이 주문 초안의 수정 내용(품목 3개)」. The count is the editor's line count.
-export function draftLeaveSummary(lineCount: number): string {
-  return `이 주문 초안의 수정 내용(품목 ${lineCount}개)`;
+// `customerNote` names a customer edit (「거래처 해든유통(가상)」, 「거래처 지움」): it is part of what disappears. With no line it stands alone.
+export function draftLeaveSummary(lineCount: number, customerNote?: string | null): string {
+  const parts: string[] = [];
+  if (lineCount > 0 || !customerNote) parts.push(`품목 ${lineCount}개`);
+  if (customerNote) parts.push(customerNote);
+  return `이 주문 초안의 수정 내용(${parts.join(", ")})`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -296,10 +300,17 @@ export function releasedTotal(lines: readonly { quantity: number }[]): number {
 }
 
 // [다시 작성]: 취소된 주문의 품목과 수량으로 새 초안을 만드는 본문(기존 `POST orders/`). 순서는 취소된 주문의 표시 순서다.
-export function rewriteRequestBody(lines: readonly { product: { id: string }; quantity: number }[]): {
+// 1.0 기능 4: 거래처도 복사한다. 다만 그 거래처가 그사이 사용 안 함이 됐으면 새 초안에는 붙이지 않는다(사용 안 함 거래처는 새로 고를 수 없고
+// 서버가 400으로 거절한다). 새 초안에서 다른 거래처를 고를 수 있다. 거래처가 없는 주문은 customer_id 키를 보내지 않는다.
+export function rewriteRequestBody(
+  lines: readonly { product: { id: string }; quantity: number }[],
+  customer?: { id: string; isActive: boolean } | null,
+): {
   lines: { product_id: string; quantity: number }[];
+  customer_id?: string;
 } {
-  return { lines: lines.map((line) => ({ product_id: line.product.id, quantity: line.quantity })) };
+  const body = { lines: lines.map((line) => ({ product_id: line.product.id, quantity: line.quantity })) };
+  return customer && customer.isActive ? { ...body, customer_id: customer.id } : body;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -310,6 +321,8 @@ export function rewriteRequestBody(lines: readonly { product: { id: string }; qu
 export const arrivalToastKey = "smartflow:arrival-toast";
 export const arrivalToastTtlMs = 60 * 1000;
 export const rewriteToastMessage = "같은 품목으로 새 초안을 만들었습니다";
+// 1.0 기능 4: 그사이 사용 안 함이 된 거래처는 새 초안에 붙지 않는다.
+export const rewriteWithoutCustomerToastMessage = "같은 품목으로 새 초안을 만들었습니다. 거래처는 사용 안 함이라 붙이지 않았습니다";
 export const deleteToastMessage = "초안을 삭제했습니다";
 
 export type ArrivalToast = { userId: string; orgId: string; message: string; savedAt: number };

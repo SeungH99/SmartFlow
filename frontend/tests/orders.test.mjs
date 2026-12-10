@@ -182,6 +182,11 @@ test("the draft links and the leave sentence", () => {
   assert.equal(draftDoneHref("org-1", "o-1"), "/o/org-1/orders/o-1");
   assert.equal(draftDoneHref("org-1"), "/o/org-1/orders");
   assert.equal(draftLeaveSummary(3), "이 주문 초안의 수정 내용(품목 3개)");
+  // 1.0 기능 4: a picked customer is part of what disappears; with no line it is the only thing named.
+  assert.equal(draftLeaveSummary(0, "거래처 해든유통(가상)"), "이 주문 초안의 수정 내용(거래처 해든유통(가상))");
+  assert.equal(draftLeaveSummary(3, "거래처 해든유통(가상)"), "이 주문 초안의 수정 내용(품목 3개, 거래처 해든유통(가상))");
+  assert.equal(draftLeaveSummary(2, null), "이 주문 초안의 수정 내용(품목 2개)");
+  assert.equal(draftLeaveSummary(0), "이 주문 초안의 수정 내용(품목 0개)");
 });
 
 test("the confirmed-orders link of the ship success alert names the filter itself", () => {
@@ -336,4 +341,14 @@ test("arrival toast: the next screen takes it once, and only for the same person
   storage.setItem(arrivalToastKey, "not json");
   assert.equal(takeArrivalToast(storage, { userId: "u-1", orgId, now: 1_000_500 }), null);
   assert.equal(rewriteToastMessage, "같은 품목으로 새 초안을 만들었습니다");
+});
+
+// 1.0 기능 4: 다시 작성은 거래처도 복사하지만 사용 안 함이 된 거래처는 붙이지 않는다.
+test("the rewrite body copies the customer unless it was switched off or there is none", async () => {
+  const { rewriteRequestBody } = await import("../lib/orders.ts");
+  const lines = [{ product: { id: "p-1" }, quantity: 3 }];
+  assert.deepEqual(rewriteRequestBody(lines), { lines: [{ product_id: "p-1", quantity: 3 }] });
+  assert.deepEqual(rewriteRequestBody(lines, null), { lines: [{ product_id: "p-1", quantity: 3 }] });
+  assert.deepEqual(rewriteRequestBody(lines, { id: "c-1", isActive: true }), { lines: [{ product_id: "p-1", quantity: 3 }], customer_id: "c-1" });
+  assert.deepEqual(rewriteRequestBody(lines, { id: "c-1", isActive: false }), { lines: [{ product_id: "p-1", quantity: 3 }] });
 });

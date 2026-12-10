@@ -19,6 +19,7 @@ from django.test import Client
 from django.utils import timezone
 
 from catalog.models import Product
+from customers.models import Customer
 from idempotency.models import IdempotencyRecord
 from inventory import services as inventory_services
 from inventory.models import MovementType, Receipt, StockBalance, StockMovement
@@ -201,6 +202,56 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
     )
 
 
+def customer_view(org_id):
+    return {
+        row.name: (row.contact_name, row.contact_memo, row.is_active)
+        for row in Customer.objects.filter(org_id=org_id)
+    }
+
+
+def test_scenario_orders_carry_demo_customers_and_some_have_none(evidence):
+    reset()
+
+    for org_id, key in ((ORG_A_ID, "a"), (ORG_B_ID, "b")):
+        names = [name for name, _, _, _ in reset_demo.DEMO_CUSTOMERS[key]]
+        assert sorted(customer_view(org_id)) == sorted(names)
+        orders = list(SalesOrder.objects.filter(org_id=org_id).order_by("created_at").select_related("customer"))
+        assert [order.customer.name if order.customer else None for order in orders] == [row[5] for row in reset_demo.ORDERS[key]]
+    with_customer = SalesOrder.objects.filter(customer__isnull=False).count()
+    without_customer = SalesOrder.objects.filter(customer__isnull=True).count()
+    assert with_customer > 0 and without_customer > 0
+    # 사용 안 함 거래처도 하나 둔다(목록의 배지와 선택 모달에서 빠지는 모양을 보이기 위해).
+    assert Customer.objects.filter(org_id=ORG_A_ID, is_active=False).count() == 1
+    assert_books_balance()
+    evidence(
+        "A14",
+        "reset_demo의 주문 시나리오는 데모 거래처를 일부 주문에 붙이고 거래처 없는 주문도 남기며 잔고 기대값은 그대로다",
+        "거래처 있는 주문 6건, 없는 주문 3건, 조직 a 거래처 6곳 중 사용 안 함 1곳, 잔고 기대값 그대로",
+        f"거래처 있는 주문 {with_customer}건, 없는 주문 {without_customer}건, 조직 a 거래처 {len(customer_view(ORG_A_ID))}곳 중 사용 안 함 "
+        f"{Customer.objects.filter(org_id=ORG_A_ID, is_active=False).count()}곳, 잔고 기대값 "
+        f"{'그대로' if all(balances_of(org) == BALANCES[org] for org in BALANCES) else '바뀜'}",
+    )
+
+
+def test_reset_restores_demo_customers_and_removes_visitor_customers():
+    reset()
+    first = {org: customer_view(org) for org in (ORG_A_ID, ORG_B_ID)}
+
+    # 방문자가 남길 수 있는 흔적: 거래처 만들기, 이름과 내용 바꾸기, 사용 여부 바꾸기.
+    Customer.objects.create(org_id=ORG_A_ID, name="방문자 거래처")
+    Customer.objects.filter(org_id=ORG_A_ID, name="해든유통(가상)").update(name="바뀐 거래처", contact_memo="바뀐 메모")
+    Customer.objects.filter(org_id=ORG_A_ID, name="모아마트 본점(가상)").update(is_active=False, contact_name="")
+    Customer.objects.filter(org_id=ORG_A_ID, name="우리집 인테리어(가상)").update(is_active=True)
+    make_order(ORG_A_ID, [("MUG-350-CR", 1)], customer=Customer.objects.get(org_id=ORG_A_ID, name="방문자 거래처"))
+    assert {org: customer_view(org) for org in first} != first
+
+    reset()
+
+    assert {org: customer_view(org) for org in first} == first
+    assert not Customer.objects.filter(name__in=["방문자 거래처", "바뀐 거래처"]).exists()
+    assert_books_balance()
+
+
 def test_scenario_timestamps_are_in_the_past_and_spread_over_days():
     started = timezone.now()
     reset()
@@ -349,7 +400,7 @@ def test_failure_in_the_scenario_rolls_the_whole_reset_back(monkeypatch):
     dirty = make_order(ORG_A_ID, [("PLT-26-WH", 1)], status="DRAFT")
     before = fingerprint()
     # 재고보다 많이 확정하는 주문을 시나리오 끝에 더하면 확정이 409로 거절돼 명령이 실패한다.
-    impossible = (*reset_demo.ORDERS["a"], ("CONFIRMED", (("PLT-26-WH", 999),), 1, 1, None))
+    impossible = (*reset_demo.ORDERS["a"], ("CONFIRMED", (("PLT-26-WH", 999),), 1, 1, None, None))
     monkeypatch.setitem(reset_demo.ORDERS, "a", impossible)
 
     with pytest.raises(Exception, match="INSUFFICIENT_STOCK"):
