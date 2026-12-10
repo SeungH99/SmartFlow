@@ -172,8 +172,12 @@ export function draftDoneHref(orgId: string, orderId?: string): string {
 }
 
 // 「사라지는 것」 of the leave dialog (SB-09-1, DESIGN 887): 「이 주문 초안의 수정 내용(품목 3개)」. The count is the editor's line count.
-export function draftLeaveSummary(lineCount: number): string {
-  return `이 주문 초안의 수정 내용(품목 ${lineCount}개)`;
+// `customerNote` names a customer edit (「거래처 해든유통(가상)」, 「거래처 지움」): it is part of what disappears. With no line it stands alone.
+export function draftLeaveSummary(lineCount: number, customerNote?: string | null): string {
+  const parts: string[] = [];
+  if (lineCount > 0 || !customerNote) parts.push(`품목 ${lineCount}개`);
+  if (customerNote) parts.push(customerNote);
+  return `이 주문 초안의 수정 내용(${parts.join(", ")})`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -317,6 +321,8 @@ export function rewriteRequestBody(
 export const arrivalToastKey = "smartflow:arrival-toast";
 export const arrivalToastTtlMs = 60 * 1000;
 export const rewriteToastMessage = "같은 품목으로 새 초안을 만들었습니다";
+// 1.0 기능 4: 그사이 사용 안 함이 된 거래처는 새 초안에 붙지 않는다.
+export const rewriteWithoutCustomerToastMessage = "같은 품목으로 새 초안을 만들었습니다. 거래처는 사용 안 함이라 붙이지 않았습니다";
 export const deleteToastMessage = "초안을 삭제했습니다";
 
 export type ArrivalToast = { userId: string; orgId: string; message: string; savedAt: number };

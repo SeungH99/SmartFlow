@@ -61,10 +61,12 @@ type CustomerPickerProps = {
   onClear: () => void;
   // A write is in the air or waits for its check: the trigger stays but opens nothing (aria-disabled, keeps the focus).
   locked?: boolean;
+  // The red border of a field the server refused. The words come from the form through `describedBy`; no aria-invalid (as the SKU picker).
+  invalid?: boolean;
   describedBy?: string;
 };
 
-export function CustomerPicker({ id, labelId, value, onPick, onClear, locked = false, describedBy }: CustomerPickerProps) {
+export function CustomerPicker({ id, labelId, value, onPick, onClear, locked = false, invalid = false, describedBy }: CustomerPickerProps) {
   const valueId = useId();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -116,6 +118,7 @@ export function CustomerPicker({ id, labelId, value, onPick, onClear, locked = f
           "transition-colors hover:border-control-hover focus-visible:border-control-hover focus-visible:focus-ring",
           "aria-disabled:cursor-default aria-disabled:border-dashed",
           "pointer-coarse:min-h-11 max-md:min-h-11 pointer-coarse:text-panel-title pointer-coarse:font-normal max-md:text-panel-title max-md:font-normal",
+          invalid && "border-invalid hover:border-invalid",
         )}
       >
         <span className="text-muted">

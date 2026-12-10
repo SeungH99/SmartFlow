@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient, type QueryObserverResult } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { AccessState } from "@/components/access-state";
@@ -43,6 +43,7 @@ import {
   inactiveMessage,
   inactiveRows,
   serverLineProblems,
+  splitCustomerError,
   shortageMessage,
   shortageRows,
   updateRequestBody,
@@ -89,6 +90,8 @@ import { InactiveProductAlert, ShipShortageAlert, ShortageAlert } from "./shorta
 // Every number on the page is the server's: after a save or a confirm the page reads the order and its history again.
 
 const label = orderWriteLabels;
+// The summary link of the customer field (goTo moves the focus to the trigger).
+const customerLink = "customer";
 const wideBar = "flex items-center gap-2";
 
 export const orderKey = (scope: { userId: string; orgId: string }, orderId: string) => queryKey(scope, "order", orderId);
@@ -242,6 +245,13 @@ function OrderView({
   const [customer, setCustomer] = useState<CustomerRef | null>(order.customer);
   const customerRef = useRef(customer);
   customerRef.current = customer;
+  const customerTriggerId = useId();
+  // The server's sentence about the customer (400 /customer_id). A pick, a clear or a re-seed takes it away.
+  const [customerError, setCustomerError] = useState<string | null>(null);
+  function pickCustomer(next: CustomerRef | null) {
+    setCustomer(next);
+    setCustomerError(null);
+  }
   // The customer id of the order as it was last seeded: a pick or a clear that differs from it is an unsaved edit.
   const baseCustomerId = useRef(order.customer?.id ?? null);
   // The version the edits are based on: the saved order they were read from (a conflict drops the edits and takes the latest).
@@ -269,6 +279,7 @@ function OrderView({
   function seed(from: Order) {
     setLines(linesFromOrder(from.lines, references));
     setCustomer(from.customer);
+    setCustomerError(null);
     baseCustomerId.current = from.customer?.id ?? null;
     baseVersion.current = from.version;
     reseedNext.current = false;
@@ -480,6 +491,7 @@ function OrderView({
   function goTo(target: string | null) {
     if (target === null) return;
     if (target === "list") editor.current?.focusSearch();
+    else if (target === customerLink) document.getElementById(customerTriggerId)?.focus();
     else editor.current?.focusQuantity(target);
   }
 
@@ -537,13 +549,17 @@ function OrderView({
       return;
     }
     if (kind === "invalid-input" && result.problem?.code === "INVALID_INPUT") {
-      const found = serverLineProblems(result.problem.errors, activeLines(lines));
-      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0) {
+      const split = splitCustomerError(result.problem.errors);
+      const found = serverLineProblems(split.rest, activeLines(lines));
+      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0 && split.customer === null) {
         const fallback = result.problem.detail || result.problem.title;
         if (fallback) found.other.push(fallback);
       }
       setServer(found);
-      focusFirst(found);
+      setCustomerError(split.customer);
+      // The customer field is above the lines: it is the first problem on screen.
+      if (split.customer !== null) document.getElementById(customerTriggerId)?.focus();
+      else focusFirst(found);
       return;
     }
     if (kind === "business-conflict") await stateConflict(result.problem, "save");
@@ -795,6 +811,7 @@ function OrderView({
           fieldId: problem.target ?? undefined,
         }))
       : [];
+  if (customerError && server && updateKind === "invalid-input") serverSummary.unshift({ label: "거래처", message: customerError, fieldId: customerLink });
   const localSummary: InputProblem[] =
     submitted && serverSummary.length === 0
       ? lineProblemList(activeLines(lines), base).map((problem) => ({ label: problem.label, message: problem.message, fieldId: problem.target ?? undefined }))
@@ -921,7 +938,7 @@ function OrderView({
 
   return (
     <div className="flex min-w-0 max-w-items flex-col gap-6 max-md:gap-4">
-      <DirtyGuard dirty={dirty && !updateUnconfirmed} summary={draftLeaveSummary(shownCount)} leaving={lifecycle.leaving} />
+      <DirtyGuard dirty={dirty && !updateUnconfirmed} summary={draftLeaveSummary(shownCount, customerChanged ? (customer ? `거래처 ${customer.name}` : "거래처 지움") : null)} leaving={lifecycle.leaving} />
       <a
         href={backHref}
         className="inline-flex min-h-5.5 items-center gap-1 self-start text-caption pointer-coarse:min-h-11 max-md:min-h-11"
@@ -1099,7 +1116,14 @@ function OrderView({
             }}
             aria-busy={updateSending || undefined}
           >
-            <OrderCustomerField value={customer} onPick={setCustomer} onClear={() => setCustomer(null)} locked={editorLocked} />
+            <OrderCustomerField
+              value={customer}
+              onPick={pickCustomer}
+              onClear={() => pickCustomer(null)}
+              locked={editorLocked}
+              triggerId={customerTriggerId}
+              error={customerError}
+            />
             <LinesEditor
               ref={editor}
               lines={editorLines}

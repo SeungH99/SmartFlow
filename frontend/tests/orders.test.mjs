@@ -182,6 +182,11 @@ test("the draft links and the leave sentence", () => {
   assert.equal(draftDoneHref("org-1", "o-1"), "/o/org-1/orders/o-1");
   assert.equal(draftDoneHref("org-1"), "/o/org-1/orders");
   assert.equal(draftLeaveSummary(3), "이 주문 초안의 수정 내용(품목 3개)");
+  // 1.0 기능 4: a picked customer is part of what disappears; with no line it is the only thing named.
+  assert.equal(draftLeaveSummary(0, "거래처 해든유통(가상)"), "이 주문 초안의 수정 내용(거래처 해든유통(가상))");
+  assert.equal(draftLeaveSummary(3, "거래처 해든유통(가상)"), "이 주문 초안의 수정 내용(품목 3개, 거래처 해든유통(가상))");
+  assert.equal(draftLeaveSummary(2, null), "이 주문 초안의 수정 내용(품목 2개)");
+  assert.equal(draftLeaveSummary(0), "이 주문 초안의 수정 내용(품목 0개)");
 });
 
 test("the confirmed-orders link of the ship success alert names the filter itself", () => {

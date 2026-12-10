@@ -27,6 +27,7 @@ import {
   lineProblemSentence,
   maxOrderLines,
   serverLineProblems,
+  splitCustomerError,
   visibleLineErrors,
   type DraftLine,
   type ServerLineProblems,
@@ -50,6 +51,8 @@ import { PendingDraftAlert } from "./pending-draft-alert";
 // problem goes to its field; two or more also get the summary. No focus moves (it stays on [초안 저장]); an assertive line reads the
 // problems once and the blocked fields shake (Decisions 145, 146).
 const label = "초안 저장";
+// The summary link of the customer field (goTo moves the focus to the trigger).
+const customerLink = "customer";
 
 function pendingLineCount(userId: string, orgId: string): number | null {
   const body = browserWriteStore().load({ userId, orgId, action: "draft-create", target: "collection" })?.body;
@@ -68,6 +71,13 @@ export function DraftForm() {
   const [lines, setLines] = useState<DraftLine[]>([]);
   // 1.0 기능 4: the customer is optional. Without one the request carries no customer_id.
   const [customer, setCustomer] = useState<CustomerRef | null>(null);
+  const customerTriggerId = useId();
+  // The server's sentence about the customer (400 /customer_id). A pick or a clear takes it away.
+  const [customerError, setCustomerError] = useState<string | null>(null);
+  function pickCustomer(next: CustomerRef | null) {
+    setCustomer(next);
+    setCustomerError(null);
+  }
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
   const [server, setServer] = useState<ServerLineProblems | null>(null);
@@ -152,6 +162,7 @@ export function DraftForm() {
   function goTo(target: string | null) {
     if (target === null) return;
     if (target === "list") editor.current?.focusSearch();
+    else if (target === customerLink) document.getElementById(customerTriggerId)?.focus();
     else editor.current?.focusQuantity(target);
   }
 
@@ -187,14 +198,18 @@ export function DraftForm() {
       return;
     }
     if (resultKind === "invalid-input" && result.problem?.code === "INVALID_INPUT") {
-      const found = serverLineProblems(result.problem.errors, lines);
+      const split = splitCustomerError(result.problem.errors);
+      const found = serverLineProblems(split.rest, lines);
       // The server's own sentence stands in only when it sent one; with nothing usable no empty item is made.
-      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0) {
+      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0 && split.customer === null) {
         const fallback = result.problem.detail || result.problem.title;
         if (fallback) found.other.push(fallback);
       }
       setServer(found);
-      focusFirst(found);
+      setCustomerError(split.customer);
+      // The first problem in the order of the screen: the customer field is above the lines.
+      if (split.customer !== null) document.getElementById(customerTriggerId)?.focus();
+      else focusFirst(found);
     }
   }
 
@@ -252,6 +267,7 @@ export function DraftForm() {
           fieldId: problem.target ?? undefined,
         }))
       : [];
+  if (customerError && server && kind === "invalid-input") serverSummary.unshift({ label: "거래처", message: customerError, fieldId: customerLink });
   const localSummary: InputProblem[] =
     submitted && serverSummary.length === 0
       ? lineProblemList(lines, errors).map((problem) => ({ label: problem.label, message: problem.message, fieldId: problem.target ?? undefined }))
@@ -259,7 +275,7 @@ export function DraftForm() {
 
   return (
     <div className="flex min-w-0 max-w-items flex-col gap-6 max-md:gap-4">
-      <DirtyGuard dirty={dirty} leaving={href !== null} summary={draftLeaveSummary(lines.length)} />
+      <DirtyGuard dirty={dirty} leaving={href !== null} summary={draftLeaveSummary(lines.length, customer ? `거래처 ${customer.name}` : null)} />
       <a
         href={ordersPath(organization)}
         className="inline-flex min-h-5.5 items-center gap-1 self-start text-caption pointer-coarse:min-h-11 max-md:min-h-11"
@@ -347,7 +363,14 @@ export function DraftForm() {
         )}
 
         <form id={formId} noValidate onSubmit={submit} aria-busy={sendingFirst || href !== null || undefined}>
-          <OrderCustomerField value={customer} onPick={setCustomer} onClear={() => setCustomer(null)} locked={locked} />
+          <OrderCustomerField
+            value={customer}
+            onPick={pickCustomer}
+            onClear={() => pickCustomer(null)}
+            locked={locked}
+            triggerId={customerTriggerId}
+            error={customerError}
+          />
           <LinesEditor
             ref={editor}
             lines={lines}

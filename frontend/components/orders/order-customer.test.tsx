@@ -269,7 +269,7 @@ describe("the customer field of the draft form", () => {
     expect(sent()[0].body).toEqual({ lines: [{ product_id: "p-1", quantity: 3 }] });
   });
 
-  test("a customer the server refuses (400 /customer_id) shows its sentence in the summary and keeps the form", async () => {
+  test("a customer the server refuses (400 /customer_id) shows its sentence on the field and in the summary and keeps the form", async () => {
     api.apiWrite.mockResolvedValue({
       kind: "problem",
       problem: { status: 400, code: "INVALID_INPUT", requestId: "req-1", errors: [{ field: "/customer_id", message: "사용 안 함 거래처는 고를 수 없습니다." }] },
@@ -279,9 +279,49 @@ describe("the customer field of the draft form", () => {
     await addLine(user);
     await pick(user, "해든유통(가상)");
     await user.click(screen.getByRole("button", { name: "초안 저장" }));
-    expect(await screen.findByText(/사용 안 함 거래처는 고를 수 없습니다\./)).toBeTruthy();
+    // Both the field and the summary carry the sentence.
+    expect((await screen.findAllByText(/사용 안 함 거래처는 고를 수 없습니다\./)).length).toBe(2);
     expect(trigger().textContent).toContain("해든유통(가상)");
     expect(screen.getByRole("textbox", { name: "1행 TWL-4001 수량" })).toBeTruthy();
+  });
+
+  test("the 400 about the customer lands on the customer field: red border, its sentence under it, the focus on the trigger, a summary link back to it", async () => {
+    api.apiWrite.mockResolvedValue({
+      kind: "problem",
+      problem: { status: 400, code: "INVALID_INPUT", requestId: "req-1", errors: [{ field: "/customer_id", message: "사용 안 함 거래처는 고를 수 없습니다." }] },
+    } as ApiResult);
+    const user = userEvent.setup();
+    render(formTree());
+    await addLine(user);
+    await pick(user, "해든유통(가상)");
+    await user.click(screen.getByRole("button", { name: "초안 저장" }));
+
+    const field = document.querySelector<HTMLElement>("[data-slot=order-customer-field]")!;
+    const sentence = await within(field).findByText("사용 안 함 거래처는 고를 수 없습니다.");
+    expect(sentence.closest("[role=alert]")).not.toBeNull();
+    expect(trigger().className).toContain("border-invalid");
+    expect(trigger().getAttribute("aria-describedby")).toContain(sentence.closest("[role=alert]")!.id);
+    expect(document.activeElement).toBe(trigger());
+    // The summary names the field and its link moves the focus there (a click elsewhere first).
+    const summary = document.querySelector<HTMLElement>("[data-slot=invalid-input-alert]")!;
+    expect(summary.textContent).toContain("거래처: 사용 안 함 거래처는 고를 수 없습니다.");
+    screen.getByRole("textbox", { name: "1행 TWL-4001 수량" }).focus();
+    await user.click(within(summary).getByRole("link", { name: /거래처:/ }));
+    expect(document.activeElement).toBe(trigger());
+    // Picking again takes the error away.
+    await pick(user, "모아마트 본점(가상)");
+    expect(within(field).queryByRole("alert")).toBeNull();
+    expect(trigger().className).not.toContain("border-invalid");
+  });
+
+  test("leaving with only a customer picked names the customer, not 「품목 0개」", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pick(user, "청솔리빙(가상)");
+    await user.click(screen.getByRole("link", { name: "주문 목록" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("이 주문 초안의 수정 내용(거래처 청솔리빙(가상))이 사라집니다.");
+    expect(dialog.textContent).not.toContain("품목 0개");
   });
 
   test("while a save is on its way the trigger and 지우기 hold still", async () => {

@@ -559,6 +559,13 @@ describe("the skeleton has the columns of the table on screen", () => {
     expect(await loadingHead(false)).toEqual(["주문 번호", "상태", "거래처", "품목", "총 수량", "최종 변경"]);
   });
 
+  test("the customer column's bar fills the 180px column (156px bar + 12px padding on each side)", async () => {
+    await loadingHead(false);
+    const bar = document.querySelector<HTMLElement>("[data-slot='list-loading'] tbody tr td:nth-child(3) [data-slot='skeleton']")
+      ?? document.querySelector<HTMLElement>("[data-slot='list-loading'] tbody tr td:nth-child(3) > *");
+    expect(bar!.style.width).toBe("156px");
+  });
+
   test("below 768px: three columns, as the 390px sheet", async () => {
     expect(await loadingHead(true)).toEqual(["주문 · 품목", "상태 · 최종 변경", "상세"]);
   });

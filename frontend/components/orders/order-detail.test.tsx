@@ -1015,6 +1015,26 @@ describe("the customer of the order", () => {
     expect((sent()[0].body as { customer_id: unknown }).customer_id).toBe("c-3");
   });
 
+  test("the 400 about the customer lands on the customer field and the leave sentence names a customer edit", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await pickCustomer(user, "모아마트");
+    api.apiWrite.mockResolvedValue({
+      kind: "problem",
+      problem: { status: 400, code: "INVALID_INPUT", requestId: "req-1", errors: [{ field: "/customer_id", message: "사용 안 함 거래처는 고를 수 없습니다." }] },
+    } as ApiResult);
+    await user.click(saveButton());
+    const field = slot("order-customer-field")!;
+    expect(await within(field).findByText("사용 안 함 거래처는 고를 수 없습니다.")).toBeTruthy();
+    expect(trigger().className).toContain("border-invalid");
+    expect(document.activeElement).toBe(trigger());
+    expect(slot("invalid-input-alert")!.textContent).toContain("거래처: 사용 안 함 거래처는 고를 수 없습니다.");
+    // Clearing the customer drops the sentence.
+    await user.click(clear());
+    expect(within(field).queryByRole("alert")).toBeNull();
+  });
+
   test("a confirmed order and a warehouse view show the customer as a line, 「-」 with the hidden words when there is none", async () => {
     current = orderBody({ status: "CONFIRMED", version: 5, confirmed_at: "2026-12-01T07:40:00Z", customer: refOf(1, "해든유통(가상)") });
     const first = render(tree("SALES"));

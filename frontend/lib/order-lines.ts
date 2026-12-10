@@ -164,6 +164,13 @@ export function referenceExcess(line: DraftLine): number {
   return check.ok && check.value > line.available ? check.value - line.available : 0;
 }
 
+// 1.0 기능 4: the server's 400 about the customer (/customer_id: switched off, not a UUID) goes to the customer field, not to the lines.
+// Returns its sentence (null when there is none) and the other errors for serverLineProblems.
+export function splitCustomerError<T extends { field?: string; message: string }>(errors: readonly T[]): { customer: string | null; rest: T[] } {
+  const found = errors.find((error) => error.field === "/customer_id" && error.message);
+  return { customer: found?.message ?? null, rest: errors.filter((error) => error.field !== "/customer_id") };
+}
+
 // The server's 400 errors by place (Rulings G20): /lines/N/... goes to the N-th line as entered, /lines to the list, and the rest
 // stay for the summary. An index that names no line is kept for the summary as well.
 // `kinds` says whether a row's message was about its SKU or its quantity (the summary names it: 「3행 수량」, 「7행 SKU」).

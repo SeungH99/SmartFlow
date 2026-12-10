@@ -9,7 +9,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeo
 import { ShellContext } from "@/components/app-shell/shell-context";
 import { ToastProvider } from "@/components/ui/toast";
 import type { ApiResult } from "@/lib/api";
-import { arrivalToastKey, deleteToastMessage, rewriteToastMessage, saveArrivalToast } from "@/lib/orders";
+import { arrivalToastKey, deleteToastMessage, rewriteToastMessage, rewriteWithoutCustomerToastMessage, saveArrivalToast } from "@/lib/orders";
 import { AuthRequiredContext, QueryProvider } from "@/lib/query";
 import { OrderDetail } from "./order-detail";
 
@@ -715,6 +715,44 @@ describe("다시 작성", () => {
     await user.click(screen.getByRole("button", { name: "다시 작성" }));
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
     expect(sent()[0].body).not.toHaveProperty("customer_id");
+  });
+
+  test("a customer the server now refuses (400 /customer_id: switched off since the read) is dropped and the rewrite is sent once more without it, and the toast says so", async () => {
+    current = cancelledBody({ customer: { id: "c-1", name: "해든유통(가상)", is_active: true } });
+    const user = userEvent.setup();
+    api.apiWrite
+      .mockResolvedValueOnce({
+        kind: "problem",
+        problem: { status: 400, code: "INVALID_INPUT", requestId: "req-1", errors: [{ field: "/customer_id", message: "사용 안 함 거래처는 고를 수 없습니다." }] },
+      } as ApiResult)
+      .mockResolvedValueOnce(ok(draftBody({ id: "o-2", order_no: "SO-2026-001290", version: 1 }), 201));
+    render(tree("SALES"));
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "다시 작성" }));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(sent()).toHaveLength(2);
+    expect(sent()[0].body).toMatchObject({ customer_id: "c-1" });
+    expect(sent()[1].body).not.toHaveProperty("customer_id");
+    expect(sent()[1].body).toEqual({ lines: (sent()[0].body as { lines: unknown }).lines });
+    // The second request is a new request, not a replay of the refused one.
+    expect(sent()[1].idempotencyKey).not.toBe(sent()[0].idempotencyKey);
+    expect(assign).toHaveBeenCalledWith(`/o/${orgId}/orders/o-2`);
+    expect(JSON.parse(sessionStorage.getItem(arrivalToastKey)!).message).toBe(rewriteWithoutCustomerToastMessage);
+  });
+
+  test("a 400 that is not about the customer is not retried", async () => {
+    current = cancelledBody({ customer: { id: "c-1", name: "해든유통(가상)", is_active: true } });
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue({
+      kind: "problem",
+      problem: { status: 400, code: "INVALID_INPUT", requestId: "req-1", errors: [{ field: "/lines/0/product_id", message: "x" }] },
+    } as ApiResult);
+    render(tree("SALES"));
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "다시 작성" }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(assign).not.toHaveBeenCalled();
   });
 
   test("a failed create keeps the cancelled order as it is and tells the result (503: nothing was made)", async () => {
