@@ -16,8 +16,8 @@ import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { apiFetch, type Problem } from "@/lib/api";
-import { canRegisterReceipt } from "@/lib/auth";
-import { parseReceipt, parseStockBalancePage, type Page, type Receipt, type StockBalance } from "@/lib/erp";
+import { canAdjustStock, canRegisterReceipt } from "@/lib/auth";
+import { parseReceipt, parseStockBalancePage, type Page, type Receipt, type StockAdjustment, type StockBalance } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import {
   readFailureCause,
@@ -348,6 +348,23 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     }
   }
 
+  // The server confirmed a stock adjustment (1.0 기능 3): the row's numbers become the server's at once, the lists and the open history are
+  // read again behind it (the adjustment row is at the top of the history), the row is marked and the status line says so.
+  function confirmAdjustment(adjustment: StockAdjustment | null, adjustedId: string) {
+    if (adjustment) {
+      const { onHand, reserved, available } = adjustment.balance;
+      queryClient.setQueriesData<Page<StockBalance>>({ queryKey: queryKey(scope, "stock-balances") }, (old) =>
+        old
+          ? { ...old, results: old.results.map((row) => (row.product.id === adjustedId ? { ...row, onHand, reserved, available } : row)) }
+          : old,
+      );
+    }
+    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-balances") });
+    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-movements", adjustedId) });
+    marks.mark([adjustedId]);
+    toast("재고를 조정했습니다");
+  }
+
   // The server confirmed the receipt: the two numbers become the confirmed ones at once, the lists are read again
   // behind it (not busy), the row is marked, and the status line says so.
   function confirmReceipt(receipt: Receipt) {
@@ -515,6 +532,9 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
           onRestoreFocus={() => {
             if (restore.current) focusHistoryButton(restore.current);
           }}
+          canAdjust={canAdjustStock(organization.role)}
+          baseAt={query.dataUpdatedAt}
+          onAdjusted={confirmAdjustment}
         />
       )}
     </div>

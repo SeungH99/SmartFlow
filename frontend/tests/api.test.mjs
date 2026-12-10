@@ -340,5 +340,16 @@ test("the product problems keep their extension fields only in the documented sh
   assert.deepEqual(parseProblem(409, { code: "PRODUCT_INACTIVE", products: [{ id: "p1" }] }), { code: "PRODUCT_INACTIVE", status: 409 });
   for (const code of ["SKU_ALREADY_EXISTS", "PRODUCT_HAS_HISTORY"]) {
     assert.deepEqual(parseProblem(409, { code }), { code, status: 409 });
+
+test("a STOCK_CHANGED problem carries the server's current numbers and time, and a wrong shape drops them as a whole", () => {
+  const body = { code: "STOCK_CHANGED", expected_on_hand: 1600, current_on_hand: 1640, current_reserved: 360, as_of: "2026-12-10T00:30:00Z" };
+  assert.deepEqual(parseProblem(409, body), {
+    code: "STOCK_CHANGED", status: 409,
+    stockChange: { expectedOnHand: 1600, currentOnHand: 1640, currentReserved: 360, asOf: "2026-12-10T00:30:00Z" },
+  });
+  for (const patch of [{ expected_on_hand: "1600" }, { current_on_hand: -1 }, { current_reserved: 1.5 }, { as_of: "x" }, { as_of: undefined }]) {
+    assert.deepEqual(parseProblem(409, { ...body, ...patch }), { code: "STOCK_CHANGED", status: 409 }, JSON.stringify(patch));
+  }
+});
   }
 });

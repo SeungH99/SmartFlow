@@ -22,7 +22,7 @@ export type Order = {
 export type StockMovement = {
   id: string;
   product: Product;
-  type: "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE";
+  type: "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST";
   on_hand_delta: number;
   reserved_delta: number;
 };
@@ -141,6 +141,14 @@ export class ApiClient {
 
   async receive(productId: string, quantity: number): Promise<{ receipt_no: string; balance: StockBalance }> {
     return this.write("receipts/", { product_id: productId, quantity });
+  }
+
+  // 1.0 기능 3: 재고 조정(창고/관리자). 실사 수량으로 실재고를 맞춘다. expected는 호출하는 쪽이 본 실재고다.
+  async adjust(
+    productId: string,
+    body: { counted_quantity: number; expected_on_hand: number; reason: string; note?: string },
+  ): Promise<{ delta: number; balance: { on_hand: number; reserved: number; available: number } }> {
+    return this.write(`stock-balances/${productId}/adjust/`, body);
   }
 
   async createDraft(lines: { productId: string; quantity: number }[]): Promise<Order> {

@@ -31,6 +31,11 @@ export function canRegisterReceipt(role: Role): boolean {
 }
 
 // 상품 등록·수정·사용 안 함은 관리자만 한다(1.0 계획 2절, 화면정의서 ERP-S10).
+// 1.0 기능 3: stock adjustment is for the same two roles as the receipt (the server checks again).
+export function canAdjustStock(role: Role): boolean {
+  return role === "ADMIN" || role === "WAREHOUSE";
+}
+
 export function canManageProducts(role: Role): boolean {
   return role === "ADMIN";
 }
