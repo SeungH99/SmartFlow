@@ -182,9 +182,9 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
     # 번호의 연도는 실행 시각이 아니라 행의 시각(UTC)이 정한다. 시나리오는 과거 시각으로 만들므로 연초에는 해가 갈린다.
     # 번호는 조직마다 연도별로 1부터 이어진다(서비스의 번호 규칙).
     for org_id in RECEIPT_COUNTS:
-        receipts = Receipt.objects.filter(org_id=org_id).order_by("received_at")
+        receipts = Receipt.objects.filter(org_id=org_id).order_by("received_at", "receipt_no")
         assert [r.receipt_no for r in receipts] == expected_numbers("RC", [r.received_at for r in receipts])
-    orders_a = list(SalesOrder.objects.filter(org_id=ORG_A_ID).order_by("created_at"))
+    orders_a = list(SalesOrder.objects.filter(org_id=ORG_A_ID).order_by("created_at", "order_no"))
     assert [order.order_no for order in orders_a] == expected_numbers("SO", [o.created_at for o in orders_a])
     # 지난 90일의 출고 이력 60건 뒤에 최근 일주일의 고정 시나리오가 온다.
     assert [order.status for order in orders_a] == ["SHIPPED"] * 60 + ["SHIPPED", "SHIPPED", "CONFIRMED", "CONFIRMED", "DRAFT", "DRAFT"]
@@ -219,7 +219,7 @@ def test_scenario_orders_carry_demo_customers_and_some_have_none(evidence):
     for org_id, key in ((ORG_A_ID, "a"), (ORG_B_ID, "b")):
         names = [name for name, _, _, _ in reset_demo.DEMO_CUSTOMERS[key]]
         assert sorted(customer_view(org_id)) == sorted(names)
-        orders = list(SalesOrder.objects.filter(org_id=org_id).order_by("created_at").select_related("customer"))
+        orders = list(SalesOrder.objects.filter(org_id=org_id).order_by("created_at", "order_no").select_related("customer"))
         # 지난 90일의 이력 주문 뒤에 최근 일주일의 고정 시나리오가 온다.
         recent = orders[-len(reset_demo.ORDERS[key]):]
         assert [order.customer.name if order.customer else None for order in recent] == [row[5] for row in reset_demo.ORDERS[key]]
@@ -618,3 +618,17 @@ def test_seed_demo_fills_only_missing_default_prices_and_makes_no_transactions()
     assert Product.objects.get(org_id=ORG_A_ID, sku="TWL-4080-GY").default_price == 8900
     assert Product.objects.get(org_id=ORG_A_ID, sku="MUG-350-CR").default_price == 123
     assert not Receipt.objects.exists() and not StockMovement.objects.exists() and not SalesOrder.objects.exists()
+
+
+def test_reset_succeeds_and_restores_a_product_a_visitor_switched_off():
+    """방문자가 데모 상품을 사용 안 함으로 바꿔 둬도(재고 없는 RUG, MAT 포함) 초기화가 PRODUCT_INACTIVE로 막히지 않고 사용으로 되돌린다."""
+    reset()
+    Product.objects.filter(org_id=ORG_A_ID, sku__in=["RUG-120-NV", "TWL-4080-GY"]).update(is_active=False)
+    Product.objects.filter(org_id=ORG_B_ID, sku="MAT-6090-GR").update(is_active=False)
+
+    reset()
+
+    assert not Product.objects.filter(is_active=False, org_id__in=[ORG_A_ID, ORG_B_ID]).exists()
+    for org_id in BALANCES:
+        assert balances_of(org_id) == BALANCES[org_id]
+    assert_books_balance()

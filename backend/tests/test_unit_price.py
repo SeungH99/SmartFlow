@@ -170,21 +170,64 @@ def test_a_save_replaces_the_prices_with_the_requested_ones_and_keeps_the_line_i
     order = post_draft(browser, token, [(TWL, 2, 1000), (MUG, 3, 500)]).json()
     ids = {line["product"]["sku"]: line["id"] for line in order["lines"]}
 
-    # 한 품목은 단가를 바꾸고, 한 품목은 단가를 생략한다(품목을 통째로 바꾸는 저장이라 비워진다).
-    response = send(
-        browser,
-        token,
-        "patch",
-        patch_url(order["id"]),
-        {"lines": priced_lines((TWL, 4, 1250), (MUG, 3, None)), "version": 1},
-        new_key(),
-    )
+    # 한 품목은 단가를 바꾸고, 한 품목은 null을 명시해 지운다.
+    lines = priced_lines((TWL, 4, 1250), (MUG, 3, None))
+    lines[1]["unit_price"] = None
+    response = send(browser, token, "patch", patch_url(order["id"]), {"lines": lines, "version": 1}, new_key())
 
     assert response.status_code == 200
     body = response.json()
     assert {line["product"]["sku"]: line["id"] for line in body["lines"]} == ids
     assert [(line["unit_price"], line["line_amount"]) for line in body["lines"]] == [(1250, 5000), (None, None)]
     assert body["order_total"] == 5000 and body["version"] == 2
+
+
+def test_a_save_that_leaves_the_unit_price_key_out_keeps_the_saved_price(sales, evidence):
+    """단가 기능 전의 번들이 연 화면이 초안을 저장해도(단가 키 없음) 저장된 단가가 지워지지 않는다. 지우려면 null을 명시한다."""
+    browser, token = sales
+    order = post_draft(browser, token, [(TWL, 2, 8900), (MUG, 3, 500)]).json()
+
+    # 옛 모양 본문: 수량만 고치고 단가 키가 없다. 새로 더한 상품(PLW)은 단가가 없다.
+    response = send(
+        browser,
+        token,
+        "patch",
+        patch_url(order["id"]),
+        {"lines": priced_lines((TWL, 5, None), (MUG, 3, None), (PLW, 1, None)), "version": 1},
+        new_key(),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [(line["quantity"], line["unit_price"]) for line in body["lines"]] == [(5, 8900), (3, 500), (1, None)]
+    assert body["order_total"] == 5 * 8900 + 3 * 500
+    # 명시한 null만 지운다.
+    lines = priced_lines((TWL, 5, None), (MUG, 3, None), (PLW, 1, None))
+    lines[0]["unit_price"] = None
+    cleared = send(browser, token, "patch", patch_url(order["id"]), {"lines": lines, "version": 2}, new_key()).json()
+    assert [line["unit_price"] for line in cleared["lines"]] == [None, 500, None]
+    evidence(
+        "A16",
+        "수정 본문이 단가 키를 보내지 않으면 저장된 단가를 그대로 두고(새 상품은 단가 없음) 명시한 null만 단가를 지운다",
+        "200 단가 8900 500 없음, null 명시 뒤 없음 500 없음",
+        f"{response.status_code} 단가 {' '.join('없음' if line['unit_price'] is None else str(line['unit_price']) for line in body['lines'])}, "
+        f"null 명시 뒤 {' '.join('없음' if line['unit_price'] is None else str(line['unit_price']) for line in cleared['lines'])}",
+    )
+
+
+def test_an_absent_price_key_and_an_explicit_null_are_different_save_requests(sales):
+    browser, token = sales
+    order = post_draft(browser, token, [(TWL, 2, 8900)]).json()
+    key = new_key()
+    absent = {"lines": priced_lines((TWL, 2, None)), "version": 1}
+    explicit = {"lines": [{**priced_lines((TWL, 2, None))[0], "unit_price": None}], "version": 1}
+    assert send(browser, token, "patch", patch_url(order["id"]), absent, key).status_code == 200
+    # 같은 키로 null을 명시하면 다른 요청이다.
+    assert_problem(send(browser, token, "patch", patch_url(order["id"]), explicit, key), 409, "IDEMPOTENCY_KEY_CONFLICT")
+    record = IdempotencyRecord.objects.get(key=key)
+    old_shape = {"lines": [{"product_id": pid(TWL), "quantity": 2}], "version": 1}
+    assert record.request_hash == canonical_request_hash("PATCH", "orders.update", order["id"], old_shape)
+    assert OrderLine.objects.get(order_id=order["id"]).unit_price == 8900
 
 
 def test_a_new_line_in_a_save_gets_its_price_and_a_removed_one_takes_its_price_with_it(sales):

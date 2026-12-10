@@ -121,8 +121,8 @@ def update_order(organization_id, order_id, version, lines, customer_id=UNCHANGE
     거래처는 상태와 버전 확인(409) 뒤, 연결 상품 확인(404) 앞에서 확인한다. 이미 붙어 있는 거래처는 사용 안 함이어도 그대로 둘 수 있고,
     다른 거래처로 바꿀 때는 사용 중이어야 한다.
 
-    같은 상품의 품목은 id를 유지하고 수량, 단가, position만 바꾸고(단가는 요청 값 그대로라 생략하면 비워진다, 1.0 기능 7), 빠진 상품의
-    품목은 지우고 새 상품은 새 품목으로 만든다. 성공하면 내용이 같아도 version을 1 올린다. 재고와 잔고는 건드리지 않는다.
+    같은 상품의 품목은 id를 유지하고 수량, 단가, position만 바꾸고(단가는 요청 값 그대로, null이면 지운다. 요청이 단가 키를 보내지 않았으면(UNCHANGED)
+    저장된 단가를 그대로 둔다, 1.0 기능 7), 빠진 상품의 품목은 지우고 새 상품은 새 품목으로 만든다(UNCHANGED는 단가 없음). 성공하면 내용이 같아도 version을 1 올린다. 재고와 잔고는 건드리지 않는다.
     """
     order = lock_order(organization_id, order_id)
     # R27: 상태와 버전(409, 저장됨)을 연결 상품 확인(404, 저장 안 됨)보다 먼저 판정한다.
@@ -146,12 +146,13 @@ def update_order(organization_id, order_id, version, lines, customer_id=UNCHANGE
                 order=order,
                 product_id=product_id,
                 quantity=quantity,
-                unit_price=unit_price,
+                unit_price=None if unit_price is UNCHANGED else unit_price,
                 position=position,
             )
         else:
             line.quantity = quantity
-            line.unit_price = unit_price
+            if unit_price is not UNCHANGED:
+                line.unit_price = unit_price
             line.position = position
             line.save(update_fields=["quantity", "unit_price", "position"])
 

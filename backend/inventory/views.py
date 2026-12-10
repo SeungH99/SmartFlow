@@ -117,9 +117,11 @@ RECEIPT_QUANTITY_MAX = 1_000_000
 
 
 def read_receipt_body(data):
-    """입고 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). (product_id: UUID, quantity: int, unit_cost: int)를 돌려준다.
+    """입고 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). (product_id: UUID, quantity: int, unit_cost: int 또는 None)를 돌려준다.
 
-    수량과 매입 단가(unit_cost, 1.0 기능 7, 필수, 정수 원)는 JSON 정수만 받는다. 불리언, 소수(5.0 포함), 문자열은 모두 거절한다.
+    수량과 매입 단가(unit_cost, 1.0 기능 7, 정수 원)는 JSON 정수만 받는다. 불리언, 소수(5.0 포함), 문자열은 모두 거절한다.
+    unit_cost가 없거나 null이면 여기서는 None으로 돌려주고 거절하지 않는다: 새 입고는 단가가 필수지만(ReceiptCreate의 work가 400을 낸다),
+    단가 기능 전에 저장된 키의 재시도(옛 화면이 보낸 {product_id, quantity})는 work 앞에서 저장된 결과를 재생해야 한다.
     """
     if not isinstance(data, dict):
         raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
@@ -143,9 +145,7 @@ def read_receipt_body(data):
         errors.append({"field": "/quantity", "message": "수량은 1 이상 1,000,000 이하로 입력하세요."})
 
     unit_cost = data.get("unit_cost")
-    if unit_cost is None:
-        errors.append({"field": "/unit_cost", "message": "매입 단가를 입력하세요."})
-    else:
+    if unit_cost is not None:
         unit_cost = check_unit_amount(unit_cost, "매입 단가", "/unit_cost", errors)
 
     if errors:
@@ -161,6 +161,9 @@ class ReceiptCreate(OrganizationScopedMixin, APIView):
         product_id, quantity, unit_cost = read_receipt_body(request.data)
 
         def work():
+            # 새 입고는 매입 단가가 필수다. 저장된 키의 재생은 work 앞에서 끝나므로 단가 없는 옛 본문도 재생된다. 새 요청의 400은 저장되지 않는다.
+            if unit_cost is None:
+                raise InvalidInput([{"field": "/unit_cost", "message": "매입 단가를 입력하세요."}])
             result = services.receive(self.organization_id, self.membership, product_id, quantity, unit_cost)
             return 201, ReceiptSerializer(result).data
 
@@ -170,7 +173,8 @@ class ReceiptCreate(OrganizationScopedMixin, APIView):
             membership=self.membership,
             operation="receipts.create",
             target_key="collection",
-            canonical={"product_id": str(product_id), "quantity": quantity, "unit_cost": unit_cost},
+            # 단가가 있을 때만 해시에 담는다(주문 canonical_lines와 같다): 단가 기능 전에 저장된 키의 본문과 같은 해시다.
+            canonical={"product_id": str(product_id), "quantity": quantity, **({"unit_cost": unit_cost} if unit_cost is not None else {})},
             work=work,
         )
 

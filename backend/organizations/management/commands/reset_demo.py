@@ -58,7 +58,8 @@ RECEIPTS = {
 }
 # 주문: (상태, 품목 [(SKU, 수량)], 작성, 확정, 출고, 거래처 이름). 시각은 몇 시간 전이고 DRAFT는 확정, 출고가 None이다.
 # 거래처 이름은 seed_demo의 DEMO_CUSTOMERS에 있는 이름이고 None이면 거래처 없음이다(거래처는 선택 항목이라 없는 주문도 둔다).
-# 주문 번호는 이 순서대로 SO-{연도}-000001부터 붙는다. DRAFT 한 건은 재고 없는 상품을 담아 확정하면 409가 나온다.
+# 주문 번호는 지난 90일 이력(HISTORY_ORDERS건)이 먼저 붙은 뒤 이 순서대로 이어진다(조직 a는 SO-{연도}-000061부터, b는 000031부터). 연초에는 이력이 앞 해에 걸쳐
+# 번호가 해마다 1부터 다시 시작하므로 이 목록의 번호는 실행 시각에 따라 다르다. DRAFT 한 건은 재고 없는 상품을 담아 확정하면 409가 나온다.
 ORDERS = {
     "a": (
         (OrderStatus.SHIPPED, (("TWL-4080-GY", 20), ("MUG-350-CR", 10)), 120, 119, 96, "해든유통(가상)"),
@@ -221,7 +222,7 @@ class Command(BaseCommand):
         return orphans
 
     def restore_catalog(self, org_ids):
-        """조직 이름, 상품 목록과 이름, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
+        """조직 이름, 상품 목록과 이름·기본 판매가·사용 여부, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
         scenario_start = timezone.now() - datetime.timedelta(hours=HISTORY_FIRST_HOURS + HISTORY_RECEIPT_LEAD)
         for key, (org_id, name) in DEMO_ORGANIZATIONS.items():
             Organization.objects.filter(pk=org_id).update(name=name)
@@ -230,8 +231,9 @@ class Command(BaseCommand):
             StockBalance.objects.filter(org_id=org_id).exclude(product__sku__in=skus).delete()
             Product.objects.filter(org_id=org_id).exclude(sku__in=skus).delete()
             for sku, product_name in DEMO_PRODUCTS[key]:
+                # is_active도 되돌린다: 방문자가 상품을 사용 안 함으로 바꿔 두면 시나리오의 확정이 409 PRODUCT_INACTIVE로 막혀 초기화가 매일 실패한다.
                 Product.objects.filter(org_id=org_id, sku=normalize_sku(sku)).update(
-                    name=product_name, default_price=DEMO_PRICES[sku][0]
+                    name=product_name, default_price=DEMO_PRICES[sku][0], is_active=True
                 )
             # 방문자가 만들거나 바꾼 거래처를 시드 상태로 되돌린다. 주문은 앞에서 지웠으므로 거래처를 지울 수 있다.
             # seed_demo가 시드 이름의 거래처를 모두 만들어 둔 뒤이므로, 이름을 바꿔 둔 거래처는 시드 이름 목록에서 빠져 지워진다.

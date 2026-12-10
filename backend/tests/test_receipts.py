@@ -306,6 +306,32 @@ def test_missing_unit_cost_is_400_and_changes_nothing(warehouse):
     assert balance_of(ORG_A_ID).on_hand == 0
 
 
+def test_an_old_body_without_unit_cost_replays_the_stored_receipt_and_a_new_request_is_still_refused(warehouse):
+    """배포 전에 저장된 키의 재시도(옛 화면의 [결과 확인]이 {product_id, quantity}를 다시 보낸다)는 저장된 입고를 재생한다. 새 요청은 단가가 필수다."""
+    browser, token = warehouse
+    product_id = product_id_of(ORG_A_ID)
+    key = new_key()
+    first = post_raw(browser, token, URL_A, {"product_id": product_id, "quantity": 2, "unit_cost": 1000}, key)
+    assert first.status_code == 201
+    # 단가 기능 전에 저장된 기록처럼 만든다: 정규 본문에 단가가 없던 때의 해시다.
+    old_hash = canonical_request_hash("POST", "receipts.create", "collection", {"product_id": product_id, "quantity": 2})
+    IdempotencyRecord.objects.filter(key=key).update(request_hash=old_hash)
+    before = (counts(), balance_of(ORG_A_ID).on_hand)
+
+    replay = post_raw(browser, token, URL_A, {"product_id": product_id, "quantity": 2}, key)
+
+    assert replay.status_code == 201 and replay.json() == first.json()
+    assert (counts(), balance_of(ORG_A_ID).on_hand) == before
+    # 같은 키로 수량이 다르면 키 충돌이다(재생은 본문이 같을 때만).
+    assert_problem(post_raw(browser, token, URL_A, {"product_id": product_id, "quantity": 3}, key), 409, "IDEMPOTENCY_KEY_CONFLICT")
+    # 저장된 키가 없는 새 요청은 단가가 없으면 400이고 아무것도 남기지 않는다(키도).
+    problem = assert_problem(post_raw(browser, token, URL_A, {"product_id": product_id, "quantity": 2}, new_key()), 400, "INVALID_INPUT")
+    assert [error["field"] for error in problem["errors"]] == ["/unit_cost"]
+    assert (counts(), balance_of(ORG_A_ID).on_hand) == before
+    # null을 명시한 단가는 없는 것과 같다.
+    assert_problem(post_raw(browser, token, URL_A, {"product_id": product_id, "quantity": 2, "unit_cost": None}, new_key()), 400, "INVALID_INPUT")
+
+
 @pytest.mark.parametrize("unit_cost", [-1, 100_000_001, 2**40, 1.5, 5.0, "5", "", True, False, [5], {"v": 5}])
 def test_invalid_unit_cost_is_400_and_changes_nothing(warehouse, unit_cost):
     browser, token = warehouse

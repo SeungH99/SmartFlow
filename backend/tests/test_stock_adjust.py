@@ -597,7 +597,7 @@ def test_adjust_and_receipt_at_once_keep_the_books_balanced(browser, seeded):
     warehouse, warehouse_token = signed_in("warehouse-a")
     other, other_token = signed_in("admin-a")
     receipts = f"/api/v1/organizations/{ORG_A_ID}/receipts/"
-    receive_body = {"product_id": pid(TWL), "quantity": 40}
+    receive_body = {"product_id": pid(TWL), "quantity": 40, "unit_cost": 1500}
 
     results = run_in_threads(
         [
