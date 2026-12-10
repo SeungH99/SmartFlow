@@ -14,6 +14,7 @@ from django.db.models.functions import Cast, Substr
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 
+from catalog import services as catalog_services
 from catalog.models import Product
 from config.api_exceptions import StorageIntegrityError
 from idempotency.service import DeterministicConflict
@@ -149,11 +150,13 @@ def confirm_locked_order(organization_id, membership, order, version):
     """이미 잠근 DRAFT 주문을 확정한다: 모든 품목을 예약하고 CONFIRMED로 바꾼다. 부족하면 아무것도 바뀌지 않는 409다.
 
     상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(R17), 재고가 모자라면 INSUFFICIENT_STOCK(R18)이고 둘 다
-    저장되어 재생된다. 전이 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각과 같다(R21).
+    저장되어 재생된다. 사용 안 함 상품이 있으면 PRODUCT_INACTIVE(409, 저장됨)이고 재고 검사보다 먼저 본다. 전이 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각과 같다(R21).
     """
     ensure_order_state(order, OrderStatus.DRAFT, version)
 
     lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
+    # 사용 안 함 상품이 든 초안은 저장되지만 확정은 막는다(D3). 상품 행을 잠그고 보므로 사용 안 함 전환과 동시에 와도 한쪽만 성공한다.
+    catalog_services.ensure_products_active(organization_id, [line.product_id for line in lines])
     reserved = inventory_services.reserve_order_lines(organization_id, membership, lines)
 
     order.status = OrderStatus.CONFIRMED

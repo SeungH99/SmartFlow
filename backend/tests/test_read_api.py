@@ -152,7 +152,9 @@ def test_products_list_has_exact_fields_and_sorted_order(browser, seeded):
         "TWL-4080-GY",
     ]
     first = data["results"][0]
-    assert set(first) == {"id", "sku", "name"}
+    # 1.0 기능 2(상품 화면): 사용 여부, 이력 여부, 등록 시각이 더해졌다.
+    assert set(first) == {"id", "sku", "name", "is_active", "has_history", "created_at"}
+    assert first["is_active"] is True and first["has_history"] is False
     assert first["id"] == str(product_of(ORG_A_ID, "BSK-RTN-M").id)
     assert first["name"] == "라탄 수납 바구니 중형"
 

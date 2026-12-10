@@ -1,7 +1,7 @@
 import uuid
 
 from django.db import models
-from django.db.models.functions import Upper
+from django.db.models.functions import Now, Upper
 
 from organizations.models import Organization
 
@@ -16,8 +16,15 @@ class Product(models.Model):
     org = models.ForeignKey(Organization, on_delete=models.PROTECT)
     sku = models.CharField(max_length=64)
     name = models.CharField(max_length=200)
+    # 1.0 기능 2: 사용 안 함 상품은 SKU 선택, 재고 기본 목록에서 빠지고 확정이 막힌다(409 PRODUCT_INACTIVE). 예약이 남은 상품은 끌 수 없다.
+    is_active = models.BooleanField(default=True, db_default=True)
+    created_at = models.DateTimeField(db_default=Now())
 
     class Meta:
+        indexes = [
+            # 상품 화면의 최신순 목록(keyset created_at DESC, id DESC).
+            models.Index(fields=["org", "-created_at", "-id"], name="product_org_created_idx"),
+        ]
         constraints = [
             models.UniqueConstraint(fields=["org", "sku"], name="product_org_sku_uniq"),
             # 복합 FK(StockBalance, Receipt, StockMovement, OrderLine)의 참조 대상이다.

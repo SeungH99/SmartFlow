@@ -6,7 +6,7 @@ from rest_framework.views import APIView
 from catalog.models import normalize_sku
 from config.api_exceptions import InvalidInput
 from config.pagination import DATETIME, UUID, Keyset, KeysetPagination
-from config.query_params import parse_uuid
+from config.query_params import is_storable_text, parse_uuid
 from idempotency.service import read_idempotency_key, run_idempotent
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
 from organizations.models import Role
@@ -175,17 +175,6 @@ def read_version_body(data):
     if errors:
         raise InvalidInput(errors)
     return version
-
-
-def is_storable_text(text):
-    """NUL이 없고 UTF-8로 쓸 수 있는 문자열이면 True(config.query_params의 검색어 검사와 같은 규칙)."""
-    if "\x00" in text:
-        return False
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
 
 
 def read_cancel_body(data):

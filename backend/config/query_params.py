@@ -18,6 +18,17 @@ def parse_uuid(value):
     return parsed if str(parsed) == value.lower() else None
 
 
+def is_storable_text(text):
+    """NUL이 없고 UTF-8로 쓸 수 있는 문자열이면 True. NUL은 PostgreSQL이 문자열로 받지 못하고, 짝 없는 서로게이트는 UTF-8로 쓸 수 없다."""
+    if "\x00" in text:
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 # 상품 이름의 최대 길이(Product.name max_length=200). 이보다 긴 검색어는 어떤 이름에도 들어 있지 않다.
 MAX_SEARCH_LENGTH = 200
 

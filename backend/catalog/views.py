@@ -1,22 +1,228 @@
-from rest_framework.generics import ListAPIView
+import unicodedata
 
-from catalog.models import Product
-from catalog.serializers import ProductSerializer
-from config.pagination import STR, UUID, Keyset, KeysetPagination
-from config.query_params import read_sku_prefix
+from django.db.models import Q
+from rest_framework.exceptions import NotFound
+from rest_framework.generics import ListAPIView
+from rest_framework.views import APIView
+
+from catalog import services
+from catalog.models import Product, normalize_sku
+from catalog.serializers import ProductRowSerializer
+from config.api_exceptions import InvalidInput
+from config.pagination import DATETIME, STR, UUID, Keyset, KeysetPagination
+from config.query_params import is_storable_text, parse_uuid, read_search_text, read_sku_prefix
+from idempotency.service import read_idempotency_key, run_idempotent
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
+from organizations.models import Role
+
+# 상품 쓰기는 ADMIN만 한다(1.0 계획 2절). 읽기는 모든 역할이다.
+PRODUCT_WRITE_ROLES = (Role.ADMIN,)
+MAX_SKU_LENGTH = 64
+MAX_NAME_LENGTH = 200
+
+# 정렬: 기본은 SKU 오름차순이다. ordering=newest는 등록 시각 내림차순이고 상품 화면이 쓴다(등록한 상품이 맨 위에 보인다).
+KEYSET_BY_SKU = Keyset("products", (("sku", STR), ("id", UUID)))
+KEYSET_NEWEST = Keyset("products-newest", (("created_at", DATETIME), ("id", UUID)), descending=True)
+ORDERINGS = ("sku", "newest")
+STATUSES = ("ACTIVE", "INACTIVE")
+
+
+def pointer(name):
+    return "/" + name
+
+
+def read_sku(value, errors):
+    """SKU를 정규화(모든 공백 제거, 대문자)해 돌려준다. 문제가 있으면 errors에 더하고 None을 돌려준다."""
+    if not isinstance(value, str):
+        errors.append({"field": "/sku", "message": "SKU는 문자열로 입력하세요."})
+        return None
+    sku = normalize_sku(value)
+    if not sku:
+        errors.append({"field": "/sku", "message": "SKU를 입력하세요."})
+    elif len(sku) > MAX_SKU_LENGTH:
+        errors.append({"field": "/sku", "message": f"SKU는 {MAX_SKU_LENGTH}자 이하로 입력하세요."})
+    elif not is_storable_text(sku) or not sku.isprintable():
+        errors.append({"field": "/sku", "message": services.SKU_CHARACTER_MESSAGE})
+    else:
+        return sku
+    return None
+
+
+def read_name(value, errors):
+    """상품명을 앞뒤 공백을 자른 한 줄 문자열로 돌려준다. 문제가 있으면 errors에 더하고 None을 돌려준다."""
+    if not isinstance(value, str):
+        errors.append({"field": "/name", "message": "상품명은 문자열로 입력하세요."})
+        return None
+    name = value.strip()
+    if not name:
+        errors.append({"field": "/name", "message": "상품명을 입력하세요."})
+    elif len(name) > MAX_NAME_LENGTH:
+        errors.append({"field": "/name", "message": f"상품명은 {MAX_NAME_LENGTH}자 이하로 입력하세요."})
+    elif not is_storable_text(name) or any(unicodedata.category(char) == "Cc" for char in name):
+        errors.append({"field": "/name", "message": "사용할 수 없는 문자가 있습니다."})
+    else:
+        return name
+    return None
+
+
+def read_product_body(data, *, creating):
+    """상품 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). 오류는 모아서 한 번에 InvalidInput(JSON Pointer)으로 낸다.
+
+    등록은 sku와 name이 모두 필요하다. 수정은 sku, name, is_active 중 하나 이상을 받고 보낸 것만 돌려준다.
+    is_active는 JSON 불리언만 받는다.
+    """
+    if not isinstance(data, dict):
+        raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
+
+    allowed = ("sku", "name") if creating else ("sku", "name", "is_active")
+    errors = [
+        {"field": pointer(str(key).replace("~", "~0").replace("/", "~1")), "message": "허용하지 않는 항목입니다."}
+        for key in data
+        if key not in allowed
+    ]
+    values = {}
+    if creating or "sku" in data:
+        if "sku" not in data or data["sku"] is None:
+            errors.append({"field": "/sku", "message": "SKU를 입력하세요."})
+        else:
+            sku = read_sku(data["sku"], errors)
+            if sku is not None:
+                values["sku"] = sku
+    if creating or "name" in data:
+        if "name" not in data or data["name"] is None:
+            errors.append({"field": "/name", "message": "상품명을 입력하세요."})
+        else:
+            name = read_name(data["name"], errors)
+            if name is not None:
+                values["name"] = name
+    if "is_active" in data and not creating:
+        if type(data["is_active"]) is not bool:
+            errors.append({"field": "/is_active", "message": "사용 여부는 true 또는 false로 입력하세요."})
+        else:
+            values["is_active"] = data["is_active"]
+    if not creating and not any(key in data for key in allowed) and not errors:
+        errors.append({"field": "", "message": "바꿀 항목을 하나 이상 입력하세요."})
+
+    if errors:
+        raise InvalidInput(errors)
+    return values
+
+
+def row_body(organization_id, product_id):
+    return ProductRowSerializer(services.product_row(organization_id, product_id)).data
 
 
 class ProductList(OrganizationScopedMixin, ListAPIView):
+    """상품 목록(GET)과 등록(POST).
+
+    쿼리: sku(SKU 접두), q(SKU 접두 또는 상품명 부분 일치, 대소문자 무시), status(ACTIVE 사용, INACTIVE 사용 안 함, 없으면 전체),
+    ordering(sku 기본, newest 등록 시각 내림차순), cursor, page_size. 사용 안 함 상품도 이 목록에는 나온다(상품 관리 화면이 읽는다).
+    """
+
     allowed_roles = ANY_ROLE
-    serializer_class = ProductSerializer
+    method_roles = {"GET": ANY_ROLE, "POST": PRODUCT_WRITE_ROLES}
+    serializer_class = ProductRowSerializer
     pagination_class = KeysetPagination
-    # 정렬은 keyset이 정한다: sku ASC, id ASC.
-    keyset = Keyset("products", (("sku", STR), ("id", UUID)))
+
+    @property
+    def keyset(self):
+        return KEYSET_NEWEST if self.request.query_params.get("ordering") == "newest" else KEYSET_BY_SKU
+
+    def prepare_page(self, queryset):
+        # has_history 서브쿼리는 돌려주는 행에만 건다.
+        return services.annotate_has_history(queryset)
 
     def get_queryset(self):
+        params = self.request.query_params
+        status = params.get("status")
+        ordering = params.get("ordering")
+        errors = []
+        if status is not None and status not in STATUSES:
+            errors.append({"field": "/status", "message": "ACTIVE 또는 INACTIVE 중 하나를 입력하세요."})
+        if ordering is not None and ordering not in ORDERINGS:
+            errors.append({"field": "/ordering", "message": "sku 또는 newest 중 하나를 입력하세요."})
+        if errors:
+            raise InvalidInput(errors)
+
         queryset = Product.objects.filter(org_id=self.organization_id)
-        prefix = read_sku_prefix(self.request.query_params)
+        prefix = read_sku_prefix(params)
         if prefix:
             queryset = queryset.filter(sku__startswith=prefix)
+        text = read_search_text(params)
+        if text:
+            queryset = queryset.filter(Q(sku__startswith=normalize_sku(text)) | Q(name__icontains=text))
+        if status is not None:
+            queryset = queryset.filter(is_active=(status == "ACTIVE"))
         return queryset
+
+    def post(self, request, org_id):
+        # 순서: 헤더(400) -> 본문 형식(400) -> run_idempotent. 같은 SKU는 work 안에서 저장되는 409다.
+        key = read_idempotency_key(request)
+        values = read_product_body(request.data, creating=True)
+
+        def work():
+            product = services.create_product(self.organization_id, values["sku"], values["name"])
+            return 201, row_body(self.organization_id, product.id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="products.create",
+            target_key="collection",
+            canonical=values,
+            work=work,
+        )
+
+
+class ProductDetail(OrganizationScopedMixin, APIView):
+    """상품 수정(PATCH)과 삭제(DELETE). 둘 다 ADMIN만이다."""
+
+    allowed_roles = PRODUCT_WRITE_ROLES
+
+    def get_product_id(self):
+        product_id = parse_uuid(self.kwargs["product_id"])
+        if product_id is None:
+            raise NotFound()
+        return product_id
+
+    def patch(self, request, org_id, product_id):
+        # 순서: 헤더(400) -> 본문 형식(400) -> 경로 상품이 현재 조직에 있는지(404, 키 저장 안 함) -> run_idempotent.
+        key = read_idempotency_key(request)
+        changes = read_product_body(request.data, creating=False)
+        product_id = self.get_product_id()
+        if not Product.objects.filter(org_id=self.organization_id, id=product_id).exists():
+            raise NotFound()
+
+        def work():
+            services.update_product(self.organization_id, product_id, changes)
+            return 200, row_body(self.organization_id, product_id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="products.update",
+            target_key=str(product_id),
+            canonical=changes,
+            work=work,
+        )
+
+    def delete(self, request, org_id, product_id):
+        """이력 없는 상품 삭제. 주문 삭제처럼 존재 확인(404)을 work 안에 둔다: 지운 뒤의 같은 키 재시도가 저장된 200을 재생해야 한다."""
+        key = read_idempotency_key(request)
+        product_id = self.get_product_id()
+
+        def work():
+            deleted_id, sku = services.delete_product(self.organization_id, product_id)
+            return 200, {"id": str(deleted_id), "sku": sku}
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="products.delete",
+            target_key=str(product_id),
+            canonical={},
+            work=work,
+        )
