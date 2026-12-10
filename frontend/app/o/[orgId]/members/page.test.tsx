@@ -16,7 +16,7 @@ vi.mock("@/components/members/members-screen", () => ({ MembersScreen: () => nul
 import { AccessState } from "@/components/access-state";
 import MembersPage from "./page";
 
-const row = { user_id: "12", username: "seoyeon.kim", name: "김서연", role: "SALES", department: "영업팀", is_active: true, is_self: false };
+const row = { user_id: "12", username: "seoyeon.kim", name: "김서연", role: "SALES", department: "영업팀", is_active: true, is_self: false, is_protected: false };
 
 async function open(role: string, search: Record<string, string | string[] | undefined> = {}) {
   session.getWorkspaceMembership.mockResolvedValue({ organization: { id: "org-1", name: "조직", role } });

@@ -1,7 +1,7 @@
 import re
 import unicodedata
 
-from django.contrib.auth.validators import UnicodeUsernameValidator
+from django.contrib.auth.validators import ASCIIUsernameValidator
 from django.core.exceptions import ValidationError
 from rest_framework.exceptions import NotFound
 from rest_framework.generics import ListAPIView
@@ -14,7 +14,7 @@ from idempotency.service import read_idempotency_key, run_idempotent
 from members import services
 from members.serializers import MemberRowSerializer
 from organizations.access import OrganizationScopedMixin
-from organizations.models import Membership, Role
+from organizations.models import Membership, Role, User
 
 # 구성원 화면과 API는 관리자만 쓴다(1.0 계획 5절). 서버가 모든 요청에서 다시 막는다.
 MEMBER_ROLES = (Role.ADMIN,)
@@ -25,7 +25,8 @@ KEYSET_NEWEST = Keyset("members", (("user_id", INT),), descending=True)
 MAX_USERNAME_LENGTH = 150
 MAX_NAME_LENGTH = 100
 MAX_DEPARTMENT_LENGTH = 100
-USERNAME_VALIDATOR = UnicodeUsernameValidator()
+# 영문, 숫자, @ . + - _ 만 받는다(화면의 안내와 같다). 한글 등 다른 글자는 거절한다.
+USERNAME_VALIDATOR = ASCIIUsernameValidator()
 USER_ID = re.compile(r"[0-9]{1,18}")
 
 
@@ -68,7 +69,11 @@ def read_create_body(data):
 
     username = read_text("username", "아이디", MAX_USERNAME_LENGTH, data.get("username"), errors, required=True)
     if username is not None:
+        # 전각 ＡＤＭＩＮ 같은 호환 표기는 NFKC로 맞춘 값으로 검사하고 저장한다(중복 확인과 같은 값).
+        username = User.normalize_username(username)
         try:
+            if len(username) > MAX_USERNAME_LENGTH:
+                raise ValidationError("too long")
             USERNAME_VALIDATOR(username)
         except ValidationError:
             errors.append({"field": "/username", "message": "아이디는 영문, 숫자, @ . + - _ 만 쓸 수 있습니다."})

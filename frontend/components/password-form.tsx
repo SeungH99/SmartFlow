@@ -20,7 +20,10 @@ import { changePassword, entryPath, passwordPath, readSession } from "@/lib/auth
 
 type FieldKey = "current" | "next" | "confirm";
 type Phase = "form" | "sending" | "done";
-type Failure = "wrong-current" | "csrf" | "not-sent" | "unavailable" | "signed-out" | null;
+type Failure = "wrong-current" | "csrf" | "not-sent" | "unavailable" | "signed-out" | "protected" | null;
+
+// 이미 바뀐 것을 알았을 때 안내 문구를 읽을 시간을 주고 첫 화면으로 간다.
+const alreadyChangedHoldMs = 1500;
 
 const requiredMessages: Record<FieldKey, string> = {
   current: "현재 비밀번호를 입력하세요",
@@ -62,6 +65,9 @@ export function PasswordForm() {
   const [failure, setFailure] = useState<Failure>(null);
   const [serverMessage, setServerMessage] = useState<string | null>(null);
   const [requestId, setRequestId] = useState<string | undefined>(undefined);
+  const [protectedMessage, setProtectedMessage] = useState("");
+  // 비밀번호는 이미 바뀌었다(응답을 받기 전에 처리됐다). 첫 화면으로 가기 전의 안내다.
+  const [alreadyChanged, setAlreadyChanged] = useState(false);
   const busy = useRef(false);
   const alertRef = useRef<HTMLDivElement>(null);
   const validation = useValidationFeedback();
@@ -126,11 +132,24 @@ export function PasswordForm() {
     busy.current = false;
     setRequestId("requestId" in result ? result.requestId : undefined);
     if (result.kind === "wrong-current") {
+      // 이전 요청의 응답이 오지 않았지만 서버에서는 바뀌었을 수 있다. 그러면 지금 보낸 옛 임시 비밀번호가 틀린 것이 당연하다.
+      // 세션이 더 이상 변경 대기가 아니면 이미 바뀐 것이므로 틀렸다고 알리지 않고 첫 화면으로 보낸다.
+      const session = await readSession();
+      if (session.status === "active" && !session.mustChangePassword) {
+        busy.current = true;
+        setPhase("done");
+        setAlreadyChanged(true);
+        setTimeout(() => window.location.replace(entryPath(session.organizations)), alreadyChangedHoldMs);
+        return;
+      }
       // 포커스는 알림으로 간다(위의 효과). 칸에는 오류 문구와 aria-invalid만 건다.
       setFailure("wrong-current");
     } else if (result.kind === "invalid") {
       setServerMessage(result.message);
       document.getElementById(ids.next)?.focus();
+    } else if (result.kind === "protected") {
+      setProtectedMessage(result.message);
+      setFailure("protected");
     } else {
       setFailure(result.kind);
     }
@@ -164,6 +183,16 @@ export function PasswordForm() {
       >
         연결 상태를 확인한 후 다시 시도하세요. 이미 바뀌었다면 새 비밀번호로 다시 로그인하세요.
       </InlineAlert>
+    ) : failure === "protected" ? (
+      <InlineAlert
+        ref={alertRef}
+        tone="danger"
+        data-slot="demo-account-alert"
+        title="공개 데모 계정은 바꿀 수 없습니다"
+        meta={<SupportInfo code="DEMO_ACCOUNT_PROTECTED" status={403} />}
+      >
+        {protectedMessage}
+      </InlineAlert>
     ) : failure === "signed-out" ? (
       <InlineAlert
         ref={alertRef}
@@ -184,6 +213,11 @@ export function PasswordForm() {
         새 비밀번호를 정하면 업무 화면으로 이동합니다. 그전에는 이 화면만 쓸 수 있습니다.
       </InlineAlert>
       {alert}
+      {alreadyChanged && (
+        <InlineAlert tone="success" data-slot="already-changed-notice" title="비밀번호는 이미 바뀌었습니다">
+          앞서 보낸 요청이 처리됐습니다. 업무 화면으로 이동합니다.
+        </InlineAlert>
+      )}
       <Field id={ids.current} label="현재 비밀번호(임시)" error={errors.current} errorId={ids.currentError}>
         <PasswordInput
           id={ids.current}

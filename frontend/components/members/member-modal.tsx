@@ -171,6 +171,9 @@ export function PendingAlert({ action, sentAt, requestId, canRecheck, checking, 
 
 // 한 쓰기의 결과 알림 한 벌. 400의 칸 오류와 409 아이디 중복은 호출한 대화상자가 칸에 연결하므로 여기서 그리지 않는다.
 // 포커스는 알림으로 간다(알림이 새로 생기면).
+// 서버가 이 구성원은 바꿀 수 없다고 한 이유 셋. 알림은 서버의 제목과 문구를 그대로 보이고 대화상자는 주 버튼을 거둔다(돌아가기만 남는다).
+export const blockedCodes = ["CANNOT_CHANGE_SELF", "MEMBER_SHARED_ACCOUNT", "DEMO_ACCOUNT_PROTECTED"];
+
 export function WriteAlerts({ write, label, hrefToList, onRecheck, onResubmit, skip, selfProtect = false }: {
   write: UseWrite;
   label: string;
@@ -219,12 +222,12 @@ export function WriteAlerts({ write, label, hrefToList, onRecheck, onResubmit, s
         />
       )}
       {settled && (kind === "rejected" || kind === "business-conflict") && !skipped && (
-        selfProtect && problem?.code === "CANNOT_CHANGE_SELF" ? (
+        selfProtect && problem && blockedCodes.includes(problem.code) ? (
           <InlineAlert
             ref={alertRef}
             tone="danger"
-            data-slot="cannot-change-self-alert"
-            title={problem.title ?? "본인 계정은 바꿀 수 없습니다"}
+            data-slot="member-blocked-alert"
+            title={problem.title ?? "바꿀 수 없는 구성원입니다"}
             meta={<RequestMeta requestId={outcome?.requestId} code={problem.code} status={problem.status} />}
           >
             {problem.detail}

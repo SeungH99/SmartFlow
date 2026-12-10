@@ -29,7 +29,7 @@ import {
   usernameTakenMessage,
 } from "@/lib/members";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
-import { footerClasses, ModalFrame, WriteAlerts } from "./member-modal";
+import { blockedCodes, footerClasses, ModalFrame, WriteAlerts } from "./member-modal";
 
 // ERP-S12의 대화상자들 (SB-ERP-S12-1440-password, -1440-deactivate, -390, SB-09-1 입력 폐기, SB-09-2·SB-09-4 쓰기 결과, Decisions 158, 159).
 //   AddDialog      구성원 추가. 아이디, 이름, 역할(라디오), 부서(선택). 열면 포커스는 아이디 칸이다. 서버의 409 아이디 중복은 아이디 칸 오류다.
@@ -44,7 +44,18 @@ export type MemberResult =
   | { kind: "changed"; member: MemberRow | null }
   | { kind: "reset"; secret: MemberSecret; member: MemberRow }
   // 404: 다른 곳에서 사라진 구성원이다. 화면이 목록을 다시 읽는다.
-  | { kind: "missing"; member: MemberRow };
+  | { kind: "missing"; member: MemberRow }
+  // 2xx인데 본문을 읽을 수 없다: 처리됐을 수 있다. 대화상자가 알리고 화면이 목록을 다시 읽는다.
+  | { kind: "unreadable" };
+
+// 본문을 읽지 못한 성공(추가와 비밀번호 재설정). 임시 비밀번호는 다시 볼 수 없으므로 목록에서 확인하고 필요하면 새로 만든다.
+function UnreadableAlert({ action }: { action: string }) {
+  return (
+    <InlineAlert tone="warning" data-slot="member-unreadable-alert" title="서버의 응답을 읽지 못했습니다">
+      {action}이 처리됐는지 알 수 없어 목록을 다시 읽었습니다. 목록에서 확인하고, 임시 비밀번호가 필요하면 [비밀번호 재설정]으로 새로 만드세요.
+    </InlineAlert>
+  );
+}
 
 type CommonProps = { open: boolean; onOpenChange: (open: boolean) => void; onCloseAutoFocus: (event: Event) => void };
 
@@ -122,6 +133,7 @@ export function AddDialog({ open, onOpenChange, onCloseAutoFocus, onResult }: Co
   const [serverErrors, setServerErrors] = useState<AddErrors | null>(null);
   const [usernameTaken, setUsernameTaken] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
+  const [unreadable, setUnreadable] = useState(false);
   const validation = useValidationFeedback();
   const write = useWrite({ action: "member-create" });
   const state = write.state;
@@ -157,7 +169,12 @@ export function AddDialog({ open, onOpenChange, onCloseAutoFocus, onResult }: Co
     const kind = result.classification.kind;
     if (kind === "success") {
       const secret = parseMemberSecret(result.data);
-      if (secret) onResult({ kind: "added", secret });
+      if (secret) {
+        onResult({ kind: "added", secret });
+      } else {
+        setUnreadable(true);
+        onResult({ kind: "unreadable" });
+      }
       return;
     }
     if (kind === "invalid-input") {
@@ -238,11 +255,12 @@ export function AddDialog({ open, onOpenChange, onCloseAutoFocus, onResult }: Co
         footer={
           <>
             <Button type="button" onClick={requestClose} aria-disabled={sending || undefined} className={feet.secondary}>취소</Button>
-            <Button type="submit" variant="primary" loading={sendingFirst} loadingLabel="추가 중" disabled={unconfirmed || elsewhere} className={feet.primary}>추가</Button>
+            <Button type="submit" variant="primary" loading={sendingFirst} loadingLabel="추가 중" disabled={unconfirmed || elsewhere || unreadable} className={feet.primary}>추가</Button>
           </>
         }
       >
         {alerts}
+        {unreadable && <UnreadableAlert action="구성원 추가" />}
         {otherErrors && (
           <InlineAlert tone="danger" data-slot="member-input-alert" title="입력을 확인하세요">{serverErrors!.other.join(" ")}</InlineAlert>
         )}
@@ -384,7 +402,7 @@ export function RoleDialog({ member, open, onOpenChange, onCloseAutoFocus, onRes
   const sendingFirst = sending && state.phase !== "recheck";
   const unconfirmed = state.status === "unconfirmed" || (sending && state.phase === "recheck");
   const locked = write.locked || gone;
-  const selfBlocked = state.outcome?.problem?.code === "CANNOT_CHANGE_SELF" && state.status === "settled";
+  const selfBlocked = blockedCodes.includes(state.outcome?.problem?.code ?? "") && state.status === "settled";
   const feet = footerClasses(narrow);
 
   function handle(result: WriteOutcome | null) {
@@ -513,6 +531,7 @@ export function ConfirmDialog({ action, member, open, onOpenChange, onCloseAutoF
   const narrow = useNarrow();
   const copy = confirmCopy[action];
   const [gone, setGone] = useState(false);
+  const [unreadable, setUnreadable] = useState(false);
   const update = useWrite({ action: "member-update", target: member.userId });
   const reset = useWrite({ action: "member-reset-password", target: member.userId });
   const write = action === "reset" ? reset : update;
@@ -520,7 +539,7 @@ export function ConfirmDialog({ action, member, open, onOpenChange, onCloseAutoF
   const sending = state.status === "sending";
   const sendingFirst = sending && state.phase !== "recheck";
   const unconfirmed = state.status === "unconfirmed" || (sending && state.phase === "recheck");
-  const selfBlocked = state.outcome?.problem?.code === "CANNOT_CHANGE_SELF" && state.status === "settled";
+  const selfBlocked = blockedCodes.includes(state.outcome?.problem?.code ?? "") && state.status === "settled";
   const cancel = useRef<HTMLButtonElement>(null);
   const feet = footerClasses(narrow);
   const label = memberLabel(member);
@@ -531,7 +550,12 @@ export function ConfirmDialog({ action, member, open, onOpenChange, onCloseAutoF
     if (kind === "success") {
       if (action === "reset") {
         const secret = parseMemberSecret(result.data);
-        if (secret) onResult({ kind: "reset", secret, member });
+        if (secret) {
+          onResult({ kind: "reset", secret, member });
+        } else {
+          setUnreadable(true);
+          onResult({ kind: "unreadable" });
+        }
       } else {
         onResult({ kind: "changed", member: parseMemberRow(result.data) });
       }
@@ -542,7 +566,7 @@ export function ConfirmDialog({ action, member, open, onOpenChange, onCloseAutoF
   }
 
   async function attempt() {
-    if (write.locked || gone) return;
+    if (write.locked || gone || unreadable) return;
     handle(action === "reset" ? await reset.submit({}) : await update.submit({ is_active: action === "activate" }));
   }
 
@@ -572,7 +596,7 @@ export function ConfirmDialog({ action, member, open, onOpenChange, onCloseAutoF
               variant={copy.danger ? "danger" : "primary"}
               loading={sendingFirst}
               loadingLabel={copy.busy}
-              disabled={unconfirmed || gone}
+              disabled={unconfirmed || gone || unreadable}
               onClick={() => void attempt()}
               className={feet.primary}
             >
@@ -595,6 +619,7 @@ export function ConfirmDialog({ action, member, open, onOpenChange, onCloseAutoF
           다른 곳에서 바뀐 구성원입니다. 목록을 다시 불러왔습니다. 이 창을 닫으세요.
         </InlineAlert>
       )}
+      {unreadable && <UnreadableAlert action={copy.label} />}
     </ModalFrame>
   );
 }
@@ -712,6 +737,8 @@ export function ManageSheet({ member, open, onOpenChange, onCloseAutoFocus, onPi
     >
       {member.isSelf ? (
         <p className="text-body text-muted">본인 계정은 역할과 상태를 바꿀 수 없습니다</p>
+      ) : member.isProtected ? (
+        <p className="text-body text-muted">공개 데모 계정은 바꿀 수 없습니다. 새 구성원을 추가해서 해 보세요.</p>
       ) : (
         <ul className="flex flex-col gap-2">
           {entries.map((entry) => (

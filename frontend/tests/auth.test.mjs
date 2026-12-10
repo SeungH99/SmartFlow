@@ -230,6 +230,9 @@ test("changePassword sends both passwords once, and maps each answer to a fixed 
     assert.deepEqual(await send(reply(400, { code: "INVALID_INPUT", errors: [] })), { kind: "unavailable" });
     assert.deepEqual(await send(reply(403, { code: "AUTH_REQUIRED" })), { kind: "signed-out" });
     assert.deepEqual(await send(reply(403, { code: "CSRF_FAILED" })), { kind: "csrf" });
+    assert.deepEqual(await send(reply(403, { code: "DEMO_ACCOUNT_PROTECTED", detail: "공개 데모 계정은 바꿀 수 없습니다." })), {
+      kind: "protected", message: "공개 데모 계정은 바꿀 수 없습니다.",
+    });
     assert.deepEqual(await send(reply(500, { code: "INTERNAL_ERROR" })), { kind: "unavailable" });
     assert.deepEqual(await send((response) => response.destroy()), { kind: "unavailable" });
   } finally {

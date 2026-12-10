@@ -13,8 +13,9 @@ from django.db.models.functions import Lower
 from rest_framework import exceptions
 from rest_framework.exceptions import NotFound
 
-from config.api_exceptions import CannotChangeSelf, MembershipInactive
+from config.api_exceptions import CannotChangeSelf, DemoAccountProtected, MemberSharedAccount, MembershipInactive
 from idempotency.service import DeterministicConflict
+from organizations.demo_accounts import is_demo_member
 from organizations.models import Membership, Organization, Role, User
 from organizations.passwords import make_temporary_password
 
@@ -45,7 +46,9 @@ def lock_admin(organization_id, actor_user_id):
 
 def username_taken(username):
     # 다른 조직의 사용자도 센다(아이디는 시스템 전체에서 유일하다). 대소문자만 다른 아이디도 같은 사람으로 본다.
-    return User.objects.alias(lowered=Lower("username")).filter(lowered=username.lower()).exists()
+    # 전각 문자 같은 호환 표기는 NFKC로 먼저 맞춘다(User.normalize_username, create_user가 저장 때 쓰는 것과 같다).
+    normalized = User.normalize_username(username)
+    return User.objects.alias(lowered=Lower("username")).filter(lowered=normalized.lower()).exists()
 
 
 def create_member(organization_id, actor_user_id, values):
@@ -55,6 +58,7 @@ def create_member(organization_id, actor_user_id, values):
     그 사람의 비밀번호를 모르는 채 다른 조직의 계정을 끌어오는 길이 되기 때문이다).
     """
     lock_admin(organization_id, actor_user_id)
+    values = {**values, "username": User.normalize_username(values["username"])}
     if username_taken(values["username"]):
         raise DeterministicConflict("USERNAME_ALREADY_EXISTS")
 
@@ -84,7 +88,10 @@ def change_member(organization_id, actor_user_id, user_id, changes):
     """
     lock_admin(organization_id, actor_user_id)
     member = (
-        Membership.objects.select_for_update(no_key=True).filter(org_id=organization_id, user_id=user_id).first()
+        Membership.objects.select_for_update(no_key=True)
+        .select_related("user")
+        .filter(org_id=organization_id, user_id=user_id)
+        .first()
     )
     if member is None:
         raise NotFound()
@@ -92,6 +99,8 @@ def change_member(organization_id, actor_user_id, user_id, changes):
     update_fields = [field for field in ("role", "is_active") if field in changes and changes[field] != getattr(member, field)]
     if update_fields and member.user_id == actor_user_id:
         raise CannotChangeSelf()
+    if update_fields and is_demo_member(organization_id, member.user.username):
+        raise DemoAccountProtected()
     for field in update_fields:
         setattr(member, field, changes[field])
     if update_fields:
@@ -105,11 +114,16 @@ def reset_password(organization_id, actor_user_id, user_id):
     비밀번호가 바뀌므로 그 사용자의 기존 세션은 모두 끊긴다(Django의 세션 인증 해시). 다른 조직의 같은 사용자도 마찬가지다.
     """
     lock_admin(organization_id, actor_user_id)
-    member = Membership.objects.filter(org_id=organization_id, user_id=user_id).first()
+    member = Membership.objects.select_related("user").filter(org_id=organization_id, user_id=user_id).first()
     if member is None:
         raise NotFound()
     if member.user_id == actor_user_id:
         raise CannotChangeSelf()
+    if is_demo_member(organization_id, member.user.username):
+        raise DemoAccountProtected()
+    # 비밀번호는 계정 하나의 것이라 다른 조직에도 속한 사람의 비밀번호를 이 조직의 관리자가 바꾸면 그 사람의 다른 조직 접근을 넘겨받게 된다.
+    if Membership.objects.filter(user_id=user_id).exclude(org_id=organization_id).exists():
+        raise MemberSharedAccount()
 
     user = User.objects.select_for_update().get(pk=user_id)
     password = make_temporary_password()

@@ -8,8 +8,9 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from config.api_exceptions import InvalidInput
+from config.api_exceptions import DemoAccountProtected, InvalidInput
 from config.problems import problem_response
+from organizations.demo_accounts import is_demo_username
 from organizations.models import Membership, User
 from organizations.passwords import new_password_error
 from organizations.serializers import LoginSerializer, PasswordChangeSerializer
@@ -82,6 +83,9 @@ def change_password(request):
 
     임시 비밀번호 사용자가 막힌 API 중 유일하게 쓸 수 있는 쓰기다(config.middleware의 허용 목록).
     """
+    # 공개 데모 계정의 비밀번호는 모두가 같이 쓴다. 방문자가 바꾸면 다음 초기화까지 모두가 못 들어간다.
+    if is_demo_username(request.user.username):
+        raise DemoAccountProtected()
     serializer = PasswordChangeSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     current = serializer.validated_data["current_password"]

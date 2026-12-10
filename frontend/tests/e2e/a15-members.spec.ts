@@ -23,6 +23,10 @@ test("관리자가 구성원을 추가하고 임시 비밀번호로 로그인한
   const nav = admin.getByRole("navigation", { name: "업무 메뉴" }).first();
   await expect(nav.getByRole("link", { name: "구성원" })).toHaveAttribute("aria-current", "page");
   await expect(admin.locator("tr[data-member-username='admin-a']")).toContainText("본인 계정은 역할과 상태를 바꿀 수 없습니다");
+  // 공개 데모 계정은 모두가 함께 쓰므로 버튼 대신 이유만 있다(서버도 403 DEMO_ACCOUNT_PROTECTED로 막는다).
+  const demoRow = admin.locator("tr[data-member-username='sales-a']");
+  await expect(demoRow).toContainText("공개 데모 계정은 바꿀 수 없습니다");
+  await expect(demoRow.getByRole("button")).toHaveCount(0);
 
   // ---- 추가: 빈 칸은 보내지 않고, 이미 있는 아이디는 칸 오류, 보내면 임시 비밀번호가 한 번 보인다 ----
   const add = admin.getByRole("button", { name: "구성원 추가" });

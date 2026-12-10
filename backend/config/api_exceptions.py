@@ -20,6 +20,14 @@ class CannotChangeSelf(exceptions.PermissionDenied):
     """자기 자신의 역할, 상태, 비밀번호는 바꾸지 못한다(1.0 기능 5, 403 CANNOT_CHANGE_SELF)."""
 
 
+class MemberSharedAccount(exceptions.PermissionDenied):
+    """비밀번호를 바꾸려는 사용자가 다른 조직에도 속해 있다(403 MEMBER_SHARED_ACCOUNT). 계정은 조직 하나의 것이 아니다."""
+
+
+class DemoAccountProtected(exceptions.PermissionDenied):
+    """모두가 쓰는 공개 데모 계정(seed_demo의 DEMO_ACCOUNTS)이라 바꿀 수 없다(403 DEMO_ACCOUNT_PROTECTED)."""
+
+
 class InvalidInput(exceptions.APIException):
     """쿼리나 본문 검증 실패. errors는 [{field, message}] 목록이다.
 
@@ -50,6 +58,10 @@ def handle_exception(exc, context):
         return problem_response(request, "INVALID_INPUT", errors=exc.errors, extra=exc.extra)
     if isinstance(exc, CsrfFailed):
         return problem_response(request, "CSRF_FAILED")
+    if isinstance(exc, MemberSharedAccount):
+        return problem_response(request, "MEMBER_SHARED_ACCOUNT")
+    if isinstance(exc, DemoAccountProtected):
+        return problem_response(request, "DEMO_ACCOUNT_PROTECTED")
     if isinstance(exc, CannotChangeSelf):
         return problem_response(request, "CANNOT_CHANGE_SELF")
     if isinstance(exc, MembershipInactive):

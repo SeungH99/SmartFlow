@@ -105,8 +105,31 @@ describe("ERP-S13 비밀번호 변경", () => {
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/login"));
   });
 
+  test("a wrong current password after a lost answer: the session no longer needs a change, so it says the password is already changed and goes to the first screen", async () => {
+    const user = userEvent.setup();
+    auth.changePassword.mockResolvedValueOnce({ kind: "unavailable" });
+    render(<PasswordForm />);
+    await fill(user, { current: "k7Qd-3mXv-9Rtc", next: "Fresh-Pass-5921", confirm: "Fresh-Pass-5921" });
+    await user.click(submit());
+    await screen.findByText("변경 결과를 확인하지 못했습니다");
+
+    // 서버에서는 바뀌었다: 같은 입력을 다시 보내면 옛 임시 비밀번호가 틀렸다는 답이 오고, 세션은 변경 대기가 아니다.
+    auth.changePassword.mockResolvedValueOnce({ kind: "wrong-current" });
+    await user.click(submit());
+
+    expect(await screen.findByText("비밀번호는 이미 바뀌었습니다")).toBeTruthy();
+    expect(screen.queryByText("현재 비밀번호가 맞지 않습니다")).toBeNull();
+    expect(screen.getByText("앞서 보낸 요청이 처리됐습니다. 업무 화면으로 이동합니다.")).toBeTruthy();
+    expect(current().readOnly).toBe(true);
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/o/org-1/orders"), { timeout: 3000 });
+  });
+
   test("a wrong current password is a danger alert with the server's request id and a field error, the focus goes to the alert and the input is kept", async () => {
     const user = userEvent.setup();
+    // 세션은 아직 변경 대기이므로 정말 틀린 것이다.
+    auth.readSession.mockResolvedValue({
+      status: "active", userId: "5", displayName: "윤민지", mustChangePassword: true, organizations, inactiveOrganizationIds: [],
+    });
     auth.changePassword.mockResolvedValue({ kind: "wrong-current", requestId: "req-7" });
     render(<PasswordForm />);
     await fill(user, { current: "wrong", next: "Fresh-Pass-5921", confirm: "Fresh-Pass-5921" });
@@ -128,6 +151,22 @@ describe("ERP-S13 비밀번호 변경", () => {
     await user.type(current(), "x");
     expect(screen.queryByText("현재 비밀번호를 다시 입력하세요")).toBeNull();
     expect(submit().hasAttribute("disabled")).toBe(false);
+  });
+
+  test("a public demo account is told it cannot change its password, with the server's words", async () => {
+    const user = userEvent.setup();
+    auth.changePassword.mockResolvedValue({ kind: "protected", message: "모두가 함께 쓰는 공개 데모 계정이라 바꿀 수 없습니다." });
+    render(<PasswordForm />);
+    await fill(user, { current: "k7Qd-3mXv-9Rtc", next: "Fresh-Pass-5921", confirm: "Fresh-Pass-5921" });
+    await user.click(submit());
+    const alert = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>("[data-slot=demo-account-alert]");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("공개 데모 계정은 바꿀 수 없습니다");
+    expect(alert.textContent).toContain("모두가 함께 쓰는 공개 데모 계정이라 바꿀 수 없습니다.");
+    expect(alert.textContent).toContain("DEMO_ACCOUNT_PROTECTED");
   });
 
   test("a new password the server refuses shows the server's sentence on the new password field", async () => {

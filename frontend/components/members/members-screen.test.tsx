@@ -19,17 +19,18 @@ const orgId = "org-1";
 const userId = "11";
 
 // ---- fixtures ---------------------------------------------------------------------------------------------------
-const junha: MemberRow = { userId: "11", username: "junha.lee", name: "이하준", role: "ADMIN", department: "경영지원", isActive: true, isSelf: true };
-const seoyeon: MemberRow = { userId: "12", username: "seoyeon.kim", name: "김서연", role: "SALES", department: "영업팀", isActive: true, isSelf: false };
-const jiho: MemberRow = { userId: "13", username: "jiho.han", name: "한지호", role: "WAREHOUSE", department: "", isActive: false, isSelf: false };
-const rows = [junha, seoyeon, jiho];
+const junha: MemberRow = { userId: "11", username: "junha.lee", name: "이하준", role: "ADMIN", department: "경영지원", isActive: true, isSelf: true, isProtected: false };
+const seoyeon: MemberRow = { userId: "12", username: "seoyeon.kim", name: "김서연", role: "SALES", department: "영업팀", isActive: true, isSelf: false, isProtected: false };
+const jiho: MemberRow = { userId: "13", username: "jiho.han", name: "한지호", role: "WAREHOUSE", department: "", isActive: false, isSelf: false, isProtected: false };
+const demo: MemberRow = { userId: "15", username: "sales-a", name: "박도윤", role: "SALES", department: "", isActive: true, isSelf: false, isProtected: true };
+const rows = [junha, seoyeon, jiho, demo];
 
 const pageOf = (results: MemberRow[], count = results.length): Page<MemberRow> => ({ count, nextCursor: null, previousCursor: null, results });
 const rawRow = (row: MemberRow) => ({
-  user_id: row.userId, username: row.username, name: row.name, role: row.role, department: row.department, is_active: row.isActive, is_self: row.isSelf,
+  user_id: row.userId, username: row.username, name: row.name, role: row.role, department: row.department, is_active: row.isActive, is_self: row.isSelf, is_protected: row.isProtected,
 });
 const rawPage = (page: Page<MemberRow>) => ({ count: page.count, next_cursor: page.nextCursor, previous_cursor: page.previousCursor, results: page.results.map(rawRow) });
-const minji = rawRow({ userId: "14", username: "minji.yoon", name: "윤민지", role: "SALES", department: "영업팀", isActive: true, isSelf: false });
+const minji = rawRow({ userId: "14", username: "minji.yoon", name: "윤민지", role: "SALES", department: "영업팀", isActive: true, isSelf: false, isProtected: false });
 const TEMP = "k7Qd-3mXv-9Rtc";
 
 const ok = (data: unknown, status = 200): ApiResult => ({ kind: "success", status, data }) as ApiResult;
@@ -122,8 +123,8 @@ describe("list", () => {
     expect(row.getByText("영업팀", { selector: "td" })).toBeTruthy();
     expect(row.getByText("사용")).toBeTruthy();
     expect(within(rowOf("jiho.han")).getByText("비활성")).toBeTruthy();
-    expect(document.querySelector("[data-slot=pagination]")!.textContent).toContain("총 3명");
-    expect(document.querySelector("[data-slot=list-status]")!.textContent).toContain("3명 · 12-10 09:30 기준");
+    expect(document.querySelector("[data-slot=pagination]")!.textContent).toContain("총 4명");
+    expect(document.querySelector("[data-slot=list-status]")!.textContent).toContain("4명 · 12-10 09:30 기준");
   });
 
   test("an active row has the three buttons, an inactive row only 「사용으로 바꾸기」, and the own row a sentence instead of buttons", () => {
@@ -139,6 +140,15 @@ describe("list", () => {
     expect(own.getByText("(나)")).toBeTruthy();
     // 본인 이름은 바꿀 것이 없어 링크가 아니다.
     expect(own.queryByRole("link", { name: "이하준" })).toBeNull();
+  });
+
+  test("a public demo account has no buttons, only the reason, and its name is not a link on a wide screen", () => {
+    screenFor();
+    const row = within(rowOf("sales-a"));
+    expect(row.queryAllByRole("button")).toEqual([]);
+    expect(row.getByText("공개 데모 계정은 바꿀 수 없습니다")).toBeTruthy();
+    expect(row.queryByRole("link", { name: "박도윤" })).toBeNull();
+    expect(row.getByText("박도윤")).toBeTruthy();
   });
 
   test("the page head holds the one accent button [구성원 추가]", () => {
@@ -317,6 +327,27 @@ describe("add", () => {
     expect(second.idempotencyKey).toBe(first.idempotencyKey);
   });
 
+  test("a 201 whose body cannot be read says the result is unknown, reads the list again and keeps [추가] off", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok({ oops: true }, 201));
+    await openAdd(user);
+    await fillAdd(user, { username: "minji.yoon", name: "윤민지", role: "영업 담당" });
+    await user.click(within(dialogNamed("구성원 추가")).getByRole("button", { name: "추가" }));
+
+    const alert = await waitFor(() => {
+      const node = alertOf("member-unreadable-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("서버의 응답을 읽지 못했습니다");
+    expect(alert.textContent).toContain("[비밀번호 재설정]");
+    expect(within(dialogNamed("구성원 추가")).getByRole("button", { name: "추가" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "임시 비밀번호가 만들어졌습니다" })).toBeNull();
+    await waitFor(() => expect(listPaths().length).toBeGreaterThan(0));
+    expect(sent()).toHaveLength(1);
+  });
+
   test("closing with input asks before discarding", async () => {
     const user = userEvent.setup();
     screenFor();
@@ -385,7 +416,7 @@ describe("role change", () => {
     await user.click(within(dialog).getByRole("button", { name: "역할 바꾸기" }));
 
     const alert = await waitFor(() => {
-      const node = alertOf("cannot-change-self-alert");
+      const node = alertOf("member-blocked-alert");
       expect(node).not.toBeNull();
       return node!;
     });
@@ -456,7 +487,7 @@ describe("confirmations", () => {
     await user.click(within(rowOf("seoyeon.kim")).getByRole("button", { name: "김서연 비활성" }));
     const ask = await screen.findByRole("alertdialog");
     await user.click(within(ask).getByRole("button", { name: "비활성으로 바꾸기" }));
-    await waitFor(() => expect(alertOf("cannot-change-self-alert")).not.toBeNull());
+    await waitFor(() => expect(alertOf("member-blocked-alert")).not.toBeNull());
     expect(within(ask).queryByRole("button", { name: "비활성으로 바꾸기" })).toBeNull();
     expect(within(ask).getByRole("button", { name: "돌아가기" })).toBeTruthy();
   });
@@ -488,6 +519,59 @@ describe("confirmations", () => {
     await user.click(within(secret).getByRole("button", { name: "닫기" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.body.textContent).not.toContain(TEMP);
+  });
+
+  test("403 MEMBER_SHARED_ACCOUNT on a reset shows the server's explanation and only [돌아가기]; nothing is shown as a password", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(
+      problem(403, "MEMBER_SHARED_ACCOUNT", {
+        title: "다른 조직에도 속한 계정입니다",
+        detail: "이 계정은 다른 조직에도 속해 있어 비밀번호를 한 조직의 관리자가 바꿀 수 없습니다.",
+      }),
+    );
+    await user.click(within(rowOf("seoyeon.kim")).getByRole("button", { name: "김서연 비밀번호 재설정" }));
+    const ask = await screen.findByRole("alertdialog");
+    await user.click(within(ask).getByRole("button", { name: "다시 만들기" }));
+    const alert = await waitFor(() => {
+      const node = alertOf("member-blocked-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("다른 조직에도 속한 계정입니다");
+    expect(alert.textContent).toContain("한 조직의 관리자가 바꿀 수 없습니다");
+    expect(alert.textContent).toContain("MEMBER_SHARED_ACCOUNT");
+    expect(within(ask).queryByRole("button", { name: "다시 만들기" })).toBeNull();
+    expect(within(ask).getByRole("button", { name: "돌아가기" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "임시 비밀번호가 만들어졌습니다" })).toBeNull();
+  });
+
+  test("403 DEMO_ACCOUNT_PROTECTED from a stale screen shows the same explanation", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(
+      problem(403, "DEMO_ACCOUNT_PROTECTED", { title: "공개 데모 계정은 바꿀 수 없습니다", detail: "새 구성원을 추가해서 해 보세요." }),
+    );
+    await user.click(within(rowOf("seoyeon.kim")).getByRole("button", { name: "김서연 비활성" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "비활성으로 바꾸기" }));
+    const alert = await waitFor(() => {
+      const node = alertOf("member-blocked-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("DEMO_ACCOUNT_PROTECTED");
+  });
+
+  test("a reset whose 200 body cannot be read says so and reads the list again", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok({ nothing: "useful" }));
+    await user.click(within(rowOf("seoyeon.kim")).getByRole("button", { name: "김서연 비밀번호 재설정" }));
+    const ask = await screen.findByRole("alertdialog");
+    await user.click(within(ask).getByRole("button", { name: "다시 만들기" }));
+    await waitFor(() => expect(alertOf("member-unreadable-alert")).not.toBeNull());
+    expect(within(ask).getByRole("button", { name: "다시 만들기" }).hasAttribute("disabled")).toBe(true);
+    await waitFor(() => expect(listPaths().length).toBeGreaterThan(0));
   });
 
   test("a request with no answer on a confirmation locks it and offers [결과 확인] once with the same key", async () => {
@@ -523,6 +607,16 @@ describe("390px", () => {
     const ask = await screen.findByRole("dialog", { name: "김서연(seoyeon.kim) 님을 비활성으로 바꿀까요?" });
     expect(ask.getAttribute("data-slot")).toBe("member-confirm-dialog");
     expect(ask.getAttribute("data-side")).toBe("bottom");
+  });
+
+  test("a public demo account's sheet explains it and offers no action", async () => {
+    narrowViewport();
+    const user = userEvent.setup();
+    screenFor();
+    await user.click(within(rowOf("sales-a")).getByRole("link", { name: "박도윤" }));
+    const sheet = await screen.findByRole("dialog", { name: "박도윤(sales-a)" });
+    expect(within(sheet).getByText("공개 데모 계정은 바꿀 수 없습니다. 새 구성원을 추가해서 해 보세요.")).toBeTruthy();
+    expect(within(sheet).getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual(["닫기"]);
   });
 
   test("the own row's sheet says the account cannot be changed and offers no action", async () => {

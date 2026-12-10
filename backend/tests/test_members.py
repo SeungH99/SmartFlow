@@ -32,7 +32,7 @@ pytestmark = pytest.mark.django_db
 
 BASE_A = f"/api/v1/organizations/{ORG_A_ID}/members/"
 BASE_B = f"/api/v1/organizations/{ORG_B_ID}/members/"
-ROW_KEYS = {"user_id", "username", "name", "role", "department", "is_active", "is_self"}
+ROW_KEYS = {"user_id", "username", "name", "role", "department", "is_active", "is_self", "is_protected"}
 TEMP_PASSWORD = re.compile(r"^[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}$")
 NEW_PASSWORD = "Fresh-Pass-5921-xy"
 NEW_MEMBER = {"username": "minji.yoon", "name": "윤민지", "role": "SALES", "department": "영업팀"}
@@ -58,10 +58,15 @@ def uid(username):
     return User.objects.get(username=username).id
 
 
-def make_admin(username="admin-a2", org_id=ORG_A_ID):
-    user = User.objects.create_user(username=username, password=PASSWORD, first_name="두번째 관리자")
-    Membership.objects.create(org_id=org_id, user=user, role=Role.ADMIN)
+def make_member(username, role=Role.SALES, org_id=ORG_A_ID, name="구성원"):
+    """공개 데모 계정이 아닌 구성원. 데모 계정은 구성원 쓰기가 막혀 있어(DEMO_ACCOUNT_PROTECTED) 바꾸는 시험은 이 사람을 쓴다."""
+    user = User.objects.filter(username=username).first() or User.objects.create_user(username=username, password=PASSWORD, first_name=name)
+    Membership.objects.create(org_id=org_id, user=user, role=role)
     return user
+
+
+def make_admin(username="admin.two", org_id=ORG_A_ID):
+    return make_member(username, Role.ADMIN, org_id, name="다른 관리자")
 
 
 def fresh_client(username):
@@ -112,10 +117,11 @@ def test_list_paginates_with_cursors_newest_first(admin):
 
 
 def test_inactive_members_stay_in_the_list(admin):
+    make_member("ex.sales")
     browser, token = admin
-    assert edit(browser, token, uid("sales-a"), {"is_active": False}).status_code == 200
+    assert edit(browser, token, uid("ex.sales"), {"is_active": False}).status_code == 200
     rows = {row["username"]: row for row in browser.get(BASE_A).json()["results"]}
-    assert rows["sales-a"]["is_active"] is False
+    assert rows["ex.sales"]["is_active"] is False
 
 
 # ---------- 추가와 임시 비밀번호 ----------
@@ -375,8 +381,10 @@ def test_unknown_or_malformed_user_ids_are_404(admin):
 
 
 def test_a_user_in_two_organizations_is_changed_only_in_the_requested_one(browser, seeded):
+    make_member("dual.user")
+    make_member("dual.user", Role.WAREHOUSE, ORG_B_ID)
     token = sign_in(browser, "admin-a")
-    multi = uid("multi")
+    multi = uid("dual.user")
 
     assert edit(browser, token, multi, {"role": "WAREHOUSE", "is_active": False}).status_code == 200
 
@@ -389,12 +397,13 @@ def test_a_user_in_two_organizations_is_changed_only_in_the_requested_one(browse
 
 
 def test_role_change_takes_effect_on_the_very_next_request_of_a_logged_in_session(admin, evidence):
+    make_member("ex.warehouse", Role.WAREHOUSE)
     browser, token = admin
-    target, target_token = fresh_client("warehouse-a")
+    target, target_token = fresh_client("ex.warehouse")
     receipts = f"/api/v1/organizations/{ORG_A_ID}/receipts/"
     assert target.get(f"/api/v1/organizations/{ORG_A_ID}/stock-balances/").status_code == 200
 
-    response = edit(browser, token, uid("warehouse-a"), {"role": "SALES"})
+    response = edit(browser, token, uid("ex.warehouse"), {"role": "SALES"})
 
     assert response.status_code == 200
     body = response.json()
@@ -413,13 +422,15 @@ def test_role_change_takes_effect_on_the_very_next_request_of_a_logged_in_sessio
 
 
 def test_deactivation_blocks_only_that_organization_from_the_next_request_and_keeps_the_session(browser, seeded, evidence):
+    make_member("dual.user")
+    make_member("dual.user", Role.WAREHOUSE, ORG_B_ID)
     admin_token = sign_in(browser, "admin-a")
-    target, _ = fresh_client("multi")
+    target, _ = fresh_client("dual.user")
     orders_a = f"/api/v1/organizations/{ORG_A_ID}/orders/"
     orders_b = f"/api/v1/organizations/{ORG_B_ID}/orders/"
     assert target.get(orders_a).status_code == 200
 
-    response = edit(browser, admin_token, uid("multi"), {"is_active": False})
+    response = edit(browser, admin_token, uid("dual.user"), {"is_active": False})
 
     assert response.status_code == 200 and response.json()["is_active"] is False
     blocked = assert_problem(target.get(orders_a), 403, "MEMBERSHIP_INACTIVE")
@@ -431,7 +442,7 @@ def test_deactivation_blocks_only_that_organization_from_the_next_request_and_ke
     assert session.json()["inactive_organization_ids"] == [ORG_A_ID]
     assert target.get(orders_b).status_code == 200
     # 구성원 이력(원장 등)은 지우지 않는다: 소속 행이 남는다.
-    assert Membership.objects.filter(org_id=ORG_A_ID, user__username="multi", is_active=False).exists()
+    assert Membership.objects.filter(org_id=ORG_A_ID, user__username="dual.user", is_active=False).exists()
     evidence(
         "A15",
         "비활성은 그 조직의 소속만 끄고 다음 요청부터 403 MEMBERSHIP_INACTIVE이며 세션과 다른 조직의 접근은 그대로다",
@@ -441,13 +452,14 @@ def test_deactivation_blocks_only_that_organization_from_the_next_request_and_ke
 
 
 def test_reactivation_restores_access_with_the_same_session(browser, seeded):
+    make_member("ex.sales")
     admin_token = sign_in(browser, "admin-a")
-    target, _ = fresh_client("sales-a")
+    target, _ = fresh_client("ex.sales")
     orders = f"/api/v1/organizations/{ORG_A_ID}/orders/"
-    edit(browser, admin_token, uid("sales-a"), {"is_active": False})
+    edit(browser, admin_token, uid("ex.sales"), {"is_active": False})
     assert_problem(target.get(orders), 403, "MEMBERSHIP_INACTIVE")
 
-    response = edit(browser, admin_token, uid("sales-a"), {"is_active": True})
+    response = edit(browser, admin_token, uid("ex.sales"), {"is_active": True})
 
     assert response.status_code == 200 and response.json()["is_active"] is True
     assert target.get(orders).status_code == 200
@@ -455,9 +467,9 @@ def test_reactivation_restores_access_with_the_same_session(browser, seeded):
 
 def test_inactive_admin_loses_the_members_api_at_once(browser, seeded):
     first_token = sign_in(browser, "admin-a")
-    make_admin()
-    second, second_token = fresh_client("admin-a2")
-    assert edit(browser, first_token, uid("admin-a2"), {"is_active": False}).status_code == 200
+    make_admin("admin.two")
+    second, second_token = fresh_client("admin.two")
+    assert edit(browser, first_token, uid("admin.two"), {"is_active": False}).status_code == 200
     assert_problem(second.get(BASE_A), 403, "MEMBERSHIP_INACTIVE")
     assert_problem(add(second, second_token), 403, "MEMBERSHIP_INACTIVE")
 
@@ -476,22 +488,24 @@ def test_inactive_admin_loses_the_members_api_at_once(browser, seeded):
     ],
 )
 def test_change_rejects_bad_bodies(admin, body, fields):
+    make_member("ex.sales")
     browser, token = admin
-    problem = assert_problem(edit(browser, token, uid("sales-a"), body), 400, "INVALID_INPUT")
+    problem = assert_problem(edit(browser, token, uid("ex.sales"), body), 400, "INVALID_INPUT")
     assert sorted(error["field"] for error in problem["errors"]) == sorted(fields)
-    assert Membership.objects.get(org_id=ORG_A_ID, user__username="sales-a").role == "SALES"
+    assert Membership.objects.get(org_id=ORG_A_ID, user__username="ex.sales").role == "SALES"
 
 
 def test_change_replays_with_the_same_key_and_rejects_a_different_body(admin):
+    make_member("ex.sales")
     browser, token = admin
     key = new_key()
-    first = edit(browser, token, uid("sales-a"), {"role": "WAREHOUSE"}, key=key)
-    Membership.objects.filter(org_id=ORG_A_ID, user__username="sales-a").update(role="SALES")
-    replay = edit(browser, token, uid("sales-a"), {"role": "WAREHOUSE"}, key=key)
+    first = edit(browser, token, uid("ex.sales"), {"role": "WAREHOUSE"}, key=key)
+    Membership.objects.filter(org_id=ORG_A_ID, user__username="ex.sales").update(role="SALES")
+    replay = edit(browser, token, uid("ex.sales"), {"role": "WAREHOUSE"}, key=key)
     assert first.status_code == replay.status_code == 200 and first.json() == replay.json()
     # 재생은 다시 쓰지 않는다.
-    assert Membership.objects.get(org_id=ORG_A_ID, user__username="sales-a").role == "SALES"
-    assert_problem(edit(browser, token, uid("sales-a"), {"role": "ADMIN"}, key=key), 409, "IDEMPOTENCY_KEY_CONFLICT")
+    assert Membership.objects.get(org_id=ORG_A_ID, user__username="ex.sales").role == "SALES"
+    assert_problem(edit(browser, token, uid("ex.sales"), {"role": "ADMIN"}, key=key), 409, "IDEMPOTENCY_KEY_CONFLICT")
 
 
 # ---------- 자기 자신과 마지막 관리자 ----------
@@ -534,11 +548,12 @@ def test_self_role_status_and_password_cannot_be_changed(admin, evidence):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("change", [{"role": "SALES"}, {"is_active": False}], ids=["demote", "deactivate"])
 def test_two_admins_removing_each_other_at_once_leave_exactly_one_admin(browser, seeded, change, evidence):
-    make_admin()
-    first, first_token = fresh_client("admin-a")
-    second, second_token = fresh_client("admin-a2")
+    make_admin("admin.one")
+    make_admin("admin.two")
+    first, first_token = fresh_client("admin.one")
+    second, second_token = fresh_client("admin.two")
     clients = [thread_client(first), thread_client(second)]
-    first_id, second_id = uid("admin-a"), uid("admin-a2")
+    first_id, second_id = uid("admin.one"), uid("admin.two")
 
     responses = run_in_threads(
         [
@@ -551,7 +566,9 @@ def test_two_admins_removing_each_other_at_once_leave_exactly_one_admin(browser,
     assert codes == [200, 403]
     loser = next(response for response in responses if response.status_code == 403)
     assert loser.json()["code"] in ("ROLE_REQUIRED", "MEMBERSHIP_INACTIVE")
-    active_admins = Membership.objects.filter(org_id=ORG_A_ID, role=Role.ADMIN, is_active=True).count()
+    active_admins = Membership.objects.filter(
+        org_id=ORG_A_ID, role=Role.ADMIN, is_active=True, user__username__in=["admin.one", "admin.two"]
+    ).count()
     assert active_admins == 1
     if "role" in change:
         evidence(
@@ -564,11 +581,11 @@ def test_two_admins_removing_each_other_at_once_leave_exactly_one_admin(browser,
 
 @pytest.mark.django_db(transaction=True)
 def test_an_admin_removed_while_adding_cannot_add_afterwards(browser, seeded):
-    make_admin()
+    make_admin("admin.two")
     first, first_token = fresh_client("admin-a")
-    second, second_token = fresh_client("admin-a2")
+    second, second_token = fresh_client("admin.two")
     # 첫 관리자가 두 번째 관리자를 내린 뒤, 두 번째 관리자의 이미 열린 세션이 추가를 시도한다.
-    assert edit(first, first_token, uid("admin-a2"), {"role": "SALES"}).status_code == 200
+    assert edit(first, first_token, uid("admin.two"), {"role": "SALES"}).status_code == 200
     assert_problem(add(second, second_token), 403, "ROLE_REQUIRED")
     assert not User.objects.filter(username="minji.yoon").exists()
 
@@ -577,24 +594,25 @@ def test_an_admin_removed_while_adding_cannot_add_afterwards(browser, seeded):
 
 
 def test_reset_makes_a_new_temporary_password_ends_the_sessions_and_requires_a_change(browser, seeded, evidence):
+    make_member("ex.sales")
     admin_token = sign_in(browser, "admin-a")
-    target, _ = fresh_client("sales-a")
+    target, _ = fresh_client("ex.sales")
     assert target.get(f"/api/v1/organizations/{ORG_A_ID}/orders/").status_code == 200
 
-    response = reset(browser, admin_token, uid("sales-a"))
+    response = reset(browser, admin_token, uid("ex.sales"))
 
     assert response.status_code == 200
     body = response.json()
     assert set(body) == ROW_KEYS | {"temporary_password"}
     password = body["temporary_password"]
-    assert TEMP_PASSWORD.match(password) and body["username"] == "sales-a"
-    user = User.objects.get(username="sales-a")
+    assert TEMP_PASSWORD.match(password) and body["username"] == "ex.sales"
+    user = User.objects.get(username="ex.sales")
     assert user.check_password(password) and not user.check_password(PASSWORD) and user.must_change_password is True
     # 이미 로그인해 있던 세션은 끊기고, 새 임시 비밀번호로 들어오면 비밀번호를 바꿔야 한다.
     assert_problem(target.get(f"/api/v1/organizations/{ORG_A_ID}/orders/"), 403, "AUTH_REQUIRED")
-    assert login(Client(enforce_csrf_checks=True), "sales-a", PASSWORD).status_code == 403
+    assert login(Client(enforce_csrf_checks=True), "ex.sales", PASSWORD).status_code == 403
     again = Client(enforce_csrf_checks=True)
-    assert login(again, "sales-a", password).json()["must_change_password"] is True
+    assert login(again, "ex.sales", password).json()["must_change_password"] is True
     assert_problem(again.get(f"/api/v1/organizations/{ORG_A_ID}/orders/"), 403, "PASSWORD_CHANGE_REQUIRED")
     evidence(
         "A15",
@@ -607,23 +625,151 @@ def test_reset_makes_a_new_temporary_password_ends_the_sessions_and_requires_a_c
 
 
 def test_reset_replays_without_a_second_password_and_without_rotating(admin):
+    make_member("ex.sales")
     browser, token = admin
     key = new_key()
-    first = reset(browser, token, uid("sales-a"), key=key)
-    stored_hash = User.objects.get(username="sales-a").password
+    first = reset(browser, token, uid("ex.sales"), key=key)
+    stored_hash = User.objects.get(username="ex.sales").password
 
-    replay = reset(browser, token, uid("sales-a"), key=key)
+    replay = reset(browser, token, uid("ex.sales"), key=key)
 
     assert replay.status_code == 200
     assert replay.json() == {**first.json(), "temporary_password": None}
-    assert User.objects.get(username="sales-a").password == stored_hash
+    assert User.objects.get(username="ex.sales").password == stored_hash
     # 새 키는 새 비밀번호다.
-    second = reset(browser, token, uid("sales-a"))
+    second = reset(browser, token, uid("ex.sales"))
     assert second.json()["temporary_password"] != first.json()["temporary_password"]
     assert all(record.response_body["temporary_password"] is None for record in IdempotencyRecord.objects.all())
 
 
 def test_reset_works_for_an_inactive_member(admin):
+    make_member("ex.sales")
     browser, token = admin
-    edit(browser, token, uid("sales-a"), {"is_active": False})
-    assert reset(browser, token, uid("sales-a")).status_code == 200
+    edit(browser, token, uid("ex.sales"), {"is_active": False})
+    assert reset(browser, token, uid("ex.sales")).status_code == 200
+
+
+# ---------- 여러 조직에 속한 계정, 공개 데모 계정, 아이디 정규화 ----------
+
+
+def test_reset_is_refused_for_an_account_that_also_belongs_to_another_organization(browser, seeded, evidence):
+    # 비밀번호는 계정 하나의 것이다. 한 조직의 관리자가 바꾸면 그 사람의 다른 조직 접근을 넘겨받는다(계정 탈취).
+    token = sign_in(browser, "admin-a")
+    make_member("dual.user")
+    make_member("dual.user", Role.WAREHOUSE, ORG_B_ID)
+    before = User.objects.get(username="dual.user").password
+    key = new_key()
+
+    response = reset(browser, token, uid("dual.user"), key=key)
+
+    problem = assert_problem(response, 403, "MEMBER_SHARED_ACCOUNT")
+    assert set(problem) == PROBLEM_KEYS
+    user = User.objects.get(username="dual.user")
+    assert user.password == before and user.must_change_password is False
+    assert not IdempotencyRecord.objects.filter(key=key).exists()
+    # 역할 변경과 비활성은 이 조직의 소속만 바꾸므로 된다.
+    assert edit(browser, token, uid("dual.user"), {"role": "WAREHOUSE"}).status_code == 200
+    # 다른 조직의 소속이 비활성이어도(소속이 남아 있으면) 같은 계정이다.
+    Membership.objects.filter(org_id=ORG_B_ID, user=user).update(is_active=False)
+    assert_problem(reset(browser, token, uid("dual.user")), 403, "MEMBER_SHARED_ACCOUNT")
+    # 이 조직에만 속한 사람은 그대로 된다.
+    make_member("only.here")
+    assert reset(browser, token, uid("only.here")).status_code == 200
+    evidence(
+        "A15",
+        "다른 조직에도 속한 계정의 비밀번호 재설정은 403 MEMBER_SHARED_ACCOUNT이고 비밀번호가 바뀌지 않는다(계정 탈취 방지)",
+        "403 MEMBER_SHARED_ACCOUNT, 비밀번호 불변, 키 저장 안 함, 이 조직에만 속한 사람은 200",
+        f"{response.status_code} {problem['code']}, 비밀번호 {'불변' if user.password == before else '변함'}, 키 저장 안 함, 이 조직에만 속한 사람은 200",
+    )
+
+
+@pytest.mark.parametrize("target", ["sales-a", "warehouse-a", "multi"])
+def test_public_demo_accounts_cannot_be_changed_or_reset_by_a_demo_admin(browser, seeded, target, evidence):
+    token = sign_in(browser, "admin-a")
+    user = User.objects.get(username=target)
+    membership = Membership.objects.get(org_id=ORG_A_ID, user=user)
+    before = (user.password, user.must_change_password, membership.role, membership.is_active)
+
+    responses = [
+        edit(browser, token, user.id, {"role": "ADMIN"}),
+        edit(browser, token, user.id, {"is_active": False}),
+        reset(browser, token, user.id),
+    ]
+
+    for response in responses:
+        problem = assert_problem(response, 403, "DEMO_ACCOUNT_PROTECTED")
+        assert set(problem) == PROBLEM_KEYS
+        assert "공개 데모 계정" in problem["title"]
+    user.refresh_from_db()
+    membership.refresh_from_db()
+    assert (user.password, user.must_change_password, membership.role, membership.is_active) == before
+    # 값이 그대로인 요청은 막지 않는다(아무것도 바꾸지 않는다).
+    assert edit(browser, token, user.id, {"role": membership.role}).status_code == 200
+    if target == "sales-a":
+        evidence(
+            "A15",
+            "공개 데모 계정은 데모 관리자도 역할 변경, 비활성, 비밀번호 재설정을 할 수 없다(403 DEMO_ACCOUNT_PROTECTED)",
+            "403 403 403 DEMO_ACCOUNT_PROTECTED, 역할 사용 비밀번호 변경 대기 모두 불변",
+            "{} DEMO_ACCOUNT_PROTECTED, 역할 사용 비밀번호 변경 대기 모두 {}".format(
+                " ".join(str(response.status_code) for response in responses),
+                "불변" if (user.password, user.must_change_password, membership.role, membership.is_active) == before else "변함",
+            ),
+        )
+
+
+def test_the_list_marks_demo_accounts_protected_and_new_members_not(browser, seeded):
+    token = sign_in(browser, "admin-a")
+    add(browser, token)
+    rows = {row["username"]: row for row in browser.get(BASE_A).json()["results"]}
+    assert {name for name, row in rows.items() if row["is_protected"]} == {"admin-a", "sales-a", "warehouse-a", "multi"}
+    assert rows["minji.yoon"]["is_protected"] is False
+
+
+def test_a_demo_username_in_a_non_demo_organization_is_not_protected(browser, seeded):
+    # 보호는 데모 조직의 데모 계정에만 건다. 다른 조직에서 같은 이름의 계정을 따로 만들 수 없으므로(아이디는 유일) 조직 판정만 본다.
+    from organizations.demo_accounts import is_demo_member
+
+    assert is_demo_member(uuid_of(ORG_A_ID), "sales-a") is True
+    assert is_demo_member(uuid_of(ORG_B_ID), "multi") is True
+    assert is_demo_member(uuid_of("c1000000-0000-4000-8000-000000000003"), "sales-a") is False
+    assert is_demo_member(uuid_of(ORG_A_ID), "newbie") is False
+
+
+def uuid_of(value):
+    import uuid
+
+    return uuid.UUID(value)
+
+
+@pytest.mark.parametrize("username", ["ＡＤＭＩＮ-A", "Ａdmin-a", "ｓａｌｅｓ-ａ"])
+def test_fullwidth_lookalike_usernames_are_normalized_before_the_uniqueness_check(admin, username, evidence):
+    browser, token = admin
+    before = User.objects.count()
+
+    response = add(browser, token, {**NEW_MEMBER, "username": username})
+
+    assert_problem(response, 409, "USERNAME_ALREADY_EXISTS")
+    assert User.objects.count() == before
+    if username.startswith("ＡＤＭＩＮ"):
+        evidence(
+            "A15",
+            "전각 글자로 쓴 아이디(ＡＤＭＩＮ-A)는 NFKC로 맞춘 뒤 중복을 확인해 409 USERNAME_ALREADY_EXISTS다",
+            "409 USERNAME_ALREADY_EXISTS, 사용자 수 불변",
+            f"{response.status_code} USERNAME_ALREADY_EXISTS, 사용자 수 {'불변' if User.objects.count() == before else '변함'}",
+        )
+
+
+def test_a_fullwidth_username_that_is_free_is_stored_normalized(admin):
+    browser, token = admin
+    response = add(browser, token, {**NEW_MEMBER, "username": "ＭＩＮＪＩ.Ｙ"})
+    assert response.status_code == 201
+    assert response.json()["username"] == "MINJI.Y"
+    assert User.objects.filter(username="MINJI.Y").exists()
+
+
+@pytest.mark.parametrize("username", ["민지", "minji윤", "a b", "ｍ인지"])
+def test_usernames_are_ascii_only_on_the_server(admin, username):
+    browser, token = admin
+    problem = assert_problem(add(browser, token, {**NEW_MEMBER, "username": username}), 400, "INVALID_INPUT")
+    assert [error["field"] for error in problem["errors"]] == ["/username"]
+    assert "영문, 숫자" in problem["errors"][0]["message"]

@@ -177,7 +177,7 @@ export function MembersScreen({ initialState, initial }: Props) {
   function onAction(member: MemberRow, action: MemberAction, from: HTMLElement | null) {
     if (action.kind === "manage") {
       // 이름 링크: 넓은 화면은 역할 변경 대화상자를, 좁은 화면과 본인 행은 관리 시트를 연다.
-      if (narrow || member.isSelf) open({ kind: "manage", member }, from);
+      if (narrow || member.isSelf || member.isProtected) open({ kind: "manage", member }, from);
       else open({ kind: "role", member }, from);
     } else if (action.kind === "role") {
       open({ kind: "role", member }, from);
@@ -218,6 +218,9 @@ export function MembersScreen({ initialState, initial }: Props) {
       }
       refreshList(false);
       setDialogOpen(false);
+    } else if (result.kind === "unreadable") {
+      // 처리됐을 수 있다: 대화상자가 알리고 목록은 새로 읽는다(추가했다면 맨 위에 보이도록 첫 쪽으로).
+      refreshList(true);
     } else {
       // 다른 곳에서 사라진 구성원이다. 대화상자는 그 사실을 알리며 열어 두고 목록만 새로 읽는다.
       refreshList(false);

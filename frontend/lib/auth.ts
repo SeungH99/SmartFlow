@@ -166,6 +166,8 @@ export type PasswordChangeResult =
   // 새 비밀번호가 규칙에 맞지 않는다(400 INVALID_INPUT). message는 서버의 문구다.
   | { kind: "invalid"; message: string; requestId?: string }
   | { kind: "signed-out" }
+  // 공개 데모 계정은 비밀번호를 바꿀 수 없다(403 DEMO_ACCOUNT_PROTECTED). message는 서버의 문구다.
+  | { kind: "protected"; message: string }
   | { kind: "csrf" }
   // 보내지 못했다(CSRF를 받지 못함). 바뀌지 않았다.
   | { kind: "not-sent" }
@@ -186,5 +188,8 @@ export async function changePassword(currentPassword: string, newPassword: strin
   }
   if (status === 403 && code === "AUTH_REQUIRED") return { kind: "signed-out" };
   if (status === 403 && code === "CSRF_FAILED") return { kind: "csrf" };
+  if (status === 403 && code === "DEMO_ACCOUNT_PROTECTED") {
+    return { kind: "protected", message: result.problem.detail ?? "공개 데모 계정은 바꿀 수 없습니다." };
+  }
   return { kind: "unavailable", ...meta };
 }

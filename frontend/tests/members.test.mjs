@@ -4,7 +4,7 @@ import { parseMemberPage, parseMemberRow, parseMemberSecret } from "../lib/erp.t
 import { isValidUsername, memberLabel, memberLeaveSummary, memberListSchema, membersListHref, membersListPath, roleOptions } from "../lib/members.ts";
 import { initialListState } from "../lib/list-query.ts";
 
-const raw = { user_id: "12", username: "seoyeon.kim", name: "김서연", role: "SALES", department: "영업팀", is_active: true, is_self: false };
+const raw = { user_id: "12", username: "seoyeon.kim", name: "김서연", role: "SALES", department: "영업팀", is_active: true, is_self: false, is_protected: false };
 
 test("the list path is the organization's members, 50 rows, nothing else", () => {
   assert.equal(membersListPath("org 1", initialListState(memberListSchema)), "/api/v1/organizations/org%201/members/?page_size=50");
@@ -13,11 +13,11 @@ test("the list path is the organization's members, 50 rows, nothing else", () =>
 
 test("a member row is all-or-nothing: every field has its shape", () => {
   assert.deepEqual(parseMemberRow(raw), {
-    userId: "12", username: "seoyeon.kim", name: "김서연", role: "SALES", department: "영업팀", isActive: true, isSelf: false,
+    userId: "12", username: "seoyeon.kim", name: "김서연", role: "SALES", department: "영업팀", isActive: true, isSelf: false, isProtected: false,
   });
   for (const change of [
     { user_id: 12 }, { user_id: "x1" }, { user_id: "" }, { username: "" }, { name: "" }, { role: "OWNER" }, { role: undefined },
-    { department: null }, { is_active: "yes" }, { is_self: undefined },
+    { department: null }, { is_active: "yes" }, { is_self: undefined }, { is_protected: undefined }, { is_protected: "no" },
   ]) {
     assert.equal(parseMemberRow({ ...raw, ...change }), null, JSON.stringify(change));
   }

@@ -77,7 +77,7 @@ function MemberRowView({ member, href, onAction }: { member: MemberRow; href: st
     <TableRow data-member-username={member.username} className="max-md:relative">
       <TableCell className="max-w-0 truncate max-md:w-full max-md:overflow-hidden max-md:py-2 md:w-48">
         {/* 본인은 바꿀 것이 없어 링크가 아니다. 좁은 화면에서는 본인 행도 시트를 열어 이유를 보인다. */}
-        {member.isSelf && !narrow ? (
+        {(member.isSelf || member.isProtected) && !narrow ? (
           <>
             <span title={member.name} className="inline-block max-w-full truncate align-bottom text-strong">{member.name}</span>
             <span className="ml-1 text-caption text-muted">(나)</span>
@@ -114,6 +114,8 @@ function MemberRowView({ member, href, onAction }: { member: MemberRow; href: st
       <TableCell className="text-right max-md:hidden">
         {member.isSelf ? (
           <span className="text-caption text-muted">본인 계정은 역할과 상태를 바꿀 수 없습니다</span>
+        ) : member.isProtected ? (
+          <span className="text-caption text-muted">공개 데모 계정은 바꿀 수 없습니다</span>
         ) : member.isActive ? (
           <span className="inline-flex flex-wrap justify-end gap-1">
             <Button variant="ghost" size="sm" aria-label={`${member.name} 역할 변경`} onClick={press({ kind: "role" })}>역할 변경</Button>

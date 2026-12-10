@@ -66,6 +66,8 @@ export type MemberRow = {
   department: string;
   isActive: boolean;
   isSelf: boolean;
+  // A public demo account (everyone shares it): the server refuses to change it, so the screen shows a sentence instead of buttons.
+  isProtected: boolean;
 };
 
 // The body of a member add and of a password reset: the row and the temporary password, which the server sends exactly once.
@@ -217,7 +219,7 @@ const memberRoles: readonly string[] = ["ADMIN", "SALES", "WAREHOUSE"];
 export function parseMemberRow(data: unknown): MemberRow | null {
   if (!isRecord(data) || !isText(data.user_id) || !/^[0-9]+$/.test(data.user_id) || !isText(data.username) || !isText(data.name) ||
       typeof data.role !== "string" || !memberRoles.includes(data.role) || typeof data.department !== "string" ||
-      typeof data.is_active !== "boolean" || typeof data.is_self !== "boolean") {
+      typeof data.is_active !== "boolean" || typeof data.is_self !== "boolean" || typeof data.is_protected !== "boolean") {
     return null;
   }
   return {
@@ -228,6 +230,7 @@ export function parseMemberRow(data: unknown): MemberRow | null {
     department: data.department,
     isActive: data.is_active,
     isSelf: data.is_self,
+    isProtected: data.is_protected,
   };
 }
 

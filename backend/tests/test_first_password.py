@@ -6,7 +6,7 @@ CSRF 발급, 로그인, 상태 확인 외의 모든 API가 403 PASSWORD_CHANGE_R
 
 import pytest
 
-from organizations.models import User
+from organizations.models import Membership, Role, User
 
 from test_auth import (  # noqa: F401
     AUTH,
@@ -28,7 +28,15 @@ ORDERS_URL = f"/api/v1/organizations/{ORG_A_ID}/orders/"
 NEW_PASSWORD = "Fresh-Pass-5921-xy"
 
 
-def flag(username="sales-a", value=True):
+@pytest.fixture(autouse=True)
+def ordinary_user(seeded):
+    """공개 데모 계정이 아닌 영업 담당. 데모 계정은 비밀번호를 바꿀 수 없어(DEMO_ACCOUNT_PROTECTED) 이 시험은 이 사람을 쓴다."""
+    user = User.objects.create_user(username="newbie.sales", password=PASSWORD, first_name="신입")
+    Membership.objects.create(org_id=ORG_A_ID, user=user, role=Role.SALES)
+    return user
+
+
+def flag(username="newbie.sales", value=True):
     User.objects.filter(username=username).update(must_change_password=value)
 
 
@@ -38,9 +46,9 @@ def change(client, token, current, new):
 
 @pytest.fixture
 def flagged(browser, seeded):
-    """임시 비밀번호가 발급된 상태로 로그인한 영업 담당(sales-a)."""
+    """임시 비밀번호가 발급된 상태로 로그인한 영업 담당(newbie.sales)."""
     flag()
-    assert login(browser, "sales-a").status_code == 200
+    assert login(browser, "newbie.sales").status_code == 200
     return browser, csrf(browser)
 
 
@@ -56,9 +64,9 @@ def test_session_and_login_report_the_flag(browser, seeded, evidence):
     assert plain.json()["must_change_password"] is False
     assert browser.get(f"{AUTH}session/").json()["must_change_password"] is False
 
-    flag("sales-a")
+    flag("newbie.sales")
     other = type(browser)(enforce_csrf_checks=True)
-    forced = login(other, "sales-a")
+    forced = login(other, "newbie.sales")
     assert forced.status_code == 200
     assert forced.json()["must_change_password"] is True
     assert other.get(f"{AUTH}session/").json()["must_change_password"] is True
@@ -104,7 +112,7 @@ def test_flagged_user_can_log_out(flagged):
 
 
 def test_a_user_without_the_flag_is_unaffected(browser, seeded):
-    assert login(browser, "sales-a").status_code == 200
+    assert login(browser, "newbie.sales").status_code == 200
     assert browser.get(ORDERS_URL).status_code == 200
 
 
@@ -115,7 +123,7 @@ def test_change_clears_the_flag_keeps_the_session_and_opens_the_api(flagged, evi
     response = change(browser, token, PASSWORD, NEW_PASSWORD)
 
     assert response.status_code == 204
-    user = User.objects.get(username="sales-a")
+    user = User.objects.get(username="newbie.sales")
     assert user.must_change_password is False
     assert user.check_password(NEW_PASSWORD) and not user.check_password(PASSWORD)
     # 같은 세션이 살아 있고 막혔던 API가 열린다.
@@ -123,8 +131,8 @@ def test_change_clears_the_flag_keeps_the_session_and_opens_the_api(flagged, evi
     assert browser.get(ORDERS_URL).status_code == 200
     # 새 비밀번호로 새로 로그인할 수 있고 옛 비밀번호는 안 된다.
     fresh = type(browser)(enforce_csrf_checks=True)
-    assert login(fresh, "sales-a", PASSWORD).status_code == 403
-    assert login(fresh, "sales-a", NEW_PASSWORD).status_code == 200
+    assert login(fresh, "newbie.sales", PASSWORD).status_code == 403
+    assert login(fresh, "newbie.sales", NEW_PASSWORD).status_code == 200
     evidence(
         "A15",
         "비밀번호를 바꾸면 플래그가 꺼지고 같은 세션으로 막혔던 API가 열리며 옛 비밀번호는 쓸 수 없다",
@@ -133,19 +141,19 @@ def test_change_clears_the_flag_keeps_the_session_and_opens_the_api(flagged, evi
             response.status_code,
             "꺼짐" if not user.must_change_password else "켜짐",
             browser.get(ORDERS_URL).status_code,
-            login(type(browser)(enforce_csrf_checks=True), "sales-a", PASSWORD).status_code,
+            login(type(browser)(enforce_csrf_checks=True), "newbie.sales", PASSWORD).status_code,
         ),
     )
 
 
 def test_wrong_current_password_is_a_400_with_its_own_code_and_changes_nothing(flagged):
     browser, token = flagged
-    before = User.objects.get(username="sales-a").password
+    before = User.objects.get(username="newbie.sales").password
 
     problem = assert_problem(change(browser, token, "not-the-password", NEW_PASSWORD), 400, "INVALID_CURRENT_PASSWORD")
 
     assert set(problem) == PROBLEM_KEYS
-    user = User.objects.get(username="sales-a")
+    user = User.objects.get(username="newbie.sales")
     assert user.password == before and user.must_change_password is True
 
 
@@ -166,13 +174,13 @@ def test_new_password_must_pass_the_django_validators(flagged, new_password, fra
 
     assert [error["field"] for error in problem["errors"]] == ["/new_password"]
     assert fragment in problem["errors"][0]["message"]
-    user = User.objects.get(username="sales-a")
+    user = User.objects.get(username="newbie.sales")
     assert user.check_password(PASSWORD) and user.must_change_password is True
 
 
 def test_new_password_similar_to_the_username_is_rejected(flagged):
     browser, token = flagged
-    problem = assert_problem(change(browser, token, PASSWORD, "Sales-a1234"), 400, "INVALID_INPUT")
+    problem = assert_problem(change(browser, token, PASSWORD, "Newbie.sales1234"), 400, "INVALID_INPUT")
     assert problem["errors"][0]["field"] == "/new_password"
 
 
@@ -192,7 +200,7 @@ def test_body_must_be_exactly_the_two_strings(flagged, body):
     browser, token = flagged
     problem = assert_problem(send(browser, token, "post", PASSWORD_URL, body), 400, "INVALID_INPUT")
     assert problem["errors"]
-    assert User.objects.get(username="sales-a").must_change_password is True
+    assert User.objects.get(username="newbie.sales").must_change_password is True
 
 
 def test_change_needs_csrf_and_a_session(flagged, browser):
@@ -205,14 +213,38 @@ def test_change_needs_csrf_and_a_session(flagged, browser):
         headers={"Origin": "http://testserver"},
     )
     assert_problem(response, 403, "CSRF_FAILED")
-    assert User.objects.get(username="sales-a").check_password(PASSWORD)
+    assert User.objects.get(username="newbie.sales").check_password(PASSWORD)
 
     anonymous = type(flagged_browser)(enforce_csrf_checks=True)
     assert_problem(change(anonymous, csrf(anonymous), PASSWORD, NEW_PASSWORD), 403, "AUTH_REQUIRED")
 
 
 def test_a_user_who_was_never_flagged_can_change_the_password_too(browser, seeded):
-    assert login(browser, "admin-a").status_code == 200
+    assert login(browser, "newbie.sales").status_code == 200
     token = csrf(browser)
     assert change(browser, token, PASSWORD, NEW_PASSWORD).status_code == 204
     assert browser.get(ORDERS_URL).status_code == 200
+
+
+@pytest.mark.parametrize("username", ["admin-a", "sales-a", "warehouse-a", "admin-b", "multi", "no-org"])
+def test_public_demo_accounts_cannot_change_their_shared_password(browser, seeded, username, evidence):
+    # 데모 비밀번호는 모두가 같이 쓴다. 방문자가 바꾸면 다음 초기화까지 모두가 못 들어간다.
+    assert login(browser, username).status_code == 200
+    token = csrf(browser)
+    before = User.objects.get(username=username).password
+
+    response = change(browser, token, PASSWORD, NEW_PASSWORD)
+
+    problem = assert_problem(response, 403, "DEMO_ACCOUNT_PROTECTED")
+    assert set(problem) == PROBLEM_KEYS
+    assert User.objects.get(username=username).password == before
+    # 틀린 현재 비밀번호나 나쁜 본문도 같은 403이다(본문을 읽기 전에 막는다).
+    assert_problem(change(browser, token, "wrong", "x"), 403, "DEMO_ACCOUNT_PROTECTED")
+    assert login(type(browser)(enforce_csrf_checks=True), username, PASSWORD).status_code == 200
+    if username == "admin-a":
+        evidence(
+            "A15",
+            "공개 데모 계정은 비밀번호 변경 API가 403 DEMO_ACCOUNT_PROTECTED이고 비밀번호가 그대로라 공개 로그인이 유지된다",
+            "403 DEMO_ACCOUNT_PROTECTED, 비밀번호 불변, 같은 비밀번호로 로그인 200",
+            f"{response.status_code} {problem['code']}, 비밀번호 불변, 같은 비밀번호로 로그인 200",
+        )
