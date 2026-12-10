@@ -337,7 +337,7 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
 
   async function sendRewrite() {
     latest.current.onStart();
-    await afterRewrite(await rewriteWrite.submit(rewriteRequestBody(latest.current.order.lines)));
+    await afterRewrite(await rewriteWrite.submit(rewriteRequestBody(latest.current.order.lines, latest.current.order.customer)));
   }
 
   const rewriteOutcome = rewriteWrite.state.outcome;

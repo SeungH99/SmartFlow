@@ -30,7 +30,7 @@ import { useNarrow } from "@/components/use-narrow";
 import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import { apiFetch, type Problem } from "@/lib/api";
 import { ordersPath } from "@/lib/auth";
-import { parseOrderDetail, parseStockBalancePage, type OrderDetail as Order } from "@/lib/erp";
+import { parseOrderDetail, parseStockBalancePage, type CustomerRef, type OrderDetail as Order } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import { readFailureCause, referenceSearchPath } from "@/lib/inventory";
 import {
@@ -66,6 +66,7 @@ import {
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { LinesEditor, type LinesEditorHandle } from "./lines-editor";
+import { OrderCustomerField, OrderCustomerLine } from "./order-customer-field";
 import { DraftSavedAlert } from "./draft-saved-alert";
 import { OrderHistory, orderHistoryKey } from "./order-history";
 import { useArrivalToast } from "./arrival-toast";
@@ -237,6 +238,12 @@ function OrderView({
   const [lines, setLines] = useState<DraftLine[]>(() => linesFromOrder(order.lines));
   const linesRef = useRef(lines);
   linesRef.current = lines;
+  // 1.0 기능 4: the customer the draft will be saved with (the saved order's own until the person picks or clears one).
+  const [customer, setCustomer] = useState<CustomerRef | null>(order.customer);
+  const customerRef = useRef(customer);
+  customerRef.current = customer;
+  // The customer id of the order as it was last seeded: a pick or a clear that differs from it is an unsaved edit.
+  const baseCustomerId = useRef(order.customer?.id ?? null);
   // The version the edits are based on: the saved order they were read from (a conflict drops the edits and takes the latest).
   const baseVersion = useRef(order.version);
   const reseedNext = useRef(false);
@@ -261,6 +268,8 @@ function OrderView({
 
   function seed(from: Order) {
     setLines(linesFromOrder(from.lines, references));
+    setCustomer(from.customer);
+    baseCustomerId.current = from.customer?.id ?? null;
     baseVersion.current = from.version;
     reseedNext.current = false;
     resetMarks();
@@ -269,13 +278,19 @@ function OrderView({
   // The saved order moved (a save, a confirm, another tab) and nothing is edited: take it. Edits are never replaced by a read.
   useEffect(() => {
     if (!editable) return;
-    if (reseedNext.current || (order.version !== baseVersion.current && !isDraftChanged(linesRef.current))) seed(order);
+    if (
+      reseedNext.current ||
+      (order.version !== baseVersion.current && !isDraftChanged(linesRef.current) && (customerRef.current?.id ?? null) === baseCustomerId.current)
+    ) {
+      seed(order);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order]);
 
   // The reference numbers read after the lines were made: put them on the saved lines. An added line keeps the number its search gave.
   const editorLines = lines.map((line) => (references[line.productId] !== undefined ? { ...line, available: references[line.productId] } : line));
-  const dirty = editable && isDraftChanged(lines);
+  const customerChanged = editable && (customer?.id ?? null) !== (order.customer?.id ?? null);
+  const dirty = editable && (isDraftChanged(lines) || customerChanged);
   const shownCount = activeLines(lines).length;
 
   function editedLine(key: string) {
@@ -677,7 +692,7 @@ function OrderView({
       return;
     }
     validation.clear();
-    const body = updateRequestBody(lines, baseVersion.current);
+    const body = updateRequestBody(lines, baseVersion.current, customer?.id ?? null);
     if (!body) return;
     await afterSave(await update.submit(body));
   }
@@ -1084,6 +1099,7 @@ function OrderView({
             }}
             aria-busy={updateSending || undefined}
           >
+            <OrderCustomerField value={customer} onPick={setCustomer} onClear={() => setCustomer(null)} locked={editorLocked} />
             <LinesEditor
               ref={editor}
               lines={editorLines}
@@ -1100,7 +1116,10 @@ function OrderView({
             <ValidationLive announcement={validation.announcement} />
           </form>
         ) : (
-          <ReadOnlyLines order={order} narrow={narrow} />
+          <>
+            <OrderCustomerLine customer={order.customer} />
+            <ReadOnlyLines order={order} narrow={narrow} />
+          </>
         )}
       </div>
 

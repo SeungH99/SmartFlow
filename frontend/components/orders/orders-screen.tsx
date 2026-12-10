@@ -78,6 +78,7 @@ const statusOptions = [
 const wideColumns = [
   { header: "주문 번호", width: 112 },
   { header: "상태", width: 64 },
+  { header: "거래처", width: 120 },
   { header: "품목", width: 200 },
   { header: "총 수량", width: 40, align: "right" as const },
   { header: "최종 변경", width: 88 },
@@ -302,7 +303,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
       <FilterBar
         search={{
           label: "주문 검색",
-          placeholder: "주문 번호 또는 SKU",
+          placeholder: "주문 번호, SKU, 거래처",
           mode: "debounce",
           value: list.search,
           onSubmit: (search) => commit(withFilterChange(list, { search })),

@@ -337,3 +337,13 @@ test("arrival toast: the next screen takes it once, and only for the same person
   assert.equal(takeArrivalToast(storage, { userId: "u-1", orgId, now: 1_000_500 }), null);
   assert.equal(rewriteToastMessage, "같은 품목으로 새 초안을 만들었습니다");
 });
+
+// 1.0 기능 4: 다시 작성은 거래처도 복사하지만 사용 안 함이 된 거래처는 붙이지 않는다.
+test("the rewrite body copies the customer unless it was switched off or there is none", async () => {
+  const { rewriteRequestBody } = await import("../lib/orders.ts");
+  const lines = [{ product: { id: "p-1" }, quantity: 3 }];
+  assert.deepEqual(rewriteRequestBody(lines), { lines: [{ product_id: "p-1", quantity: 3 }] });
+  assert.deepEqual(rewriteRequestBody(lines, null), { lines: [{ product_id: "p-1", quantity: 3 }] });
+  assert.deepEqual(rewriteRequestBody(lines, { id: "c-1", isActive: true }), { lines: [{ product_id: "p-1", quantity: 3 }], customer_id: "c-1" });
+  assert.deepEqual(rewriteRequestBody(lines, { id: "c-1", isActive: false }), { lines: [{ product_id: "p-1", quantity: 3 }] });
+});

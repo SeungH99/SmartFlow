@@ -19,7 +19,7 @@ import {
   type InputProblem,
 } from "@/components/write-alerts";
 import { ordersPath } from "@/lib/auth";
-import { parseOrderDetail } from "@/lib/erp";
+import { parseOrderDetail, type CustomerRef } from "@/lib/erp";
 import {
   clientLineErrors,
   draftRequestBody,
@@ -35,6 +35,7 @@ import { draftDoneHref, draftLeaveSummary, ordersListHref, saveDraftFlash } from
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { browserWriteStore } from "@/lib/write-store";
 import { LinesEditor, ReferenceHelp, type LinesEditorHandle } from "./lines-editor";
+import { OrderCustomerField } from "./order-customer-field";
 import { PendingDraftAlert } from "./pending-draft-alert";
 
 // ERP-S06 주문 초안 작성 (화면정의서 ERP-S06, SB-ERP-S06-1440-empty, -1440-limit and -390, SB-09-1 입력 폐기, SB-09-2 and SB-09-4 쓰기 결과,
@@ -65,6 +66,8 @@ export function DraftForm() {
 
   // ---- the input ---------------------------------------------------------------------------------------------------
   const [lines, setLines] = useState<DraftLine[]>([]);
+  // 1.0 기능 4: the customer is optional. Without one the request carries no customer_id.
+  const [customer, setCustomer] = useState<CustomerRef | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
   const [server, setServer] = useState<ServerLineProblems | null>(null);
@@ -212,7 +215,7 @@ export function DraftForm() {
     validation.clear();
     const body = draftRequestBody(lines);
     if (!body) return;
-    handle(await write.submit(body));
+    handle(await write.submit(customer ? { ...body, customer_id: customer.id } : body));
   }
 
   function submit(event: FormEvent) {
@@ -237,7 +240,7 @@ export function DraftForm() {
   }
 
   // A stored request waits for its check: leaving loses nothing the person typed that the request does not hold.
-  const dirty = lines.length > 0 && !unconfirmed;
+  const dirty = (lines.length > 0 || customer !== null) && !unconfirmed;
   const status = state.status;
 
   // The summary: the server's problems after a 400; the screen's own checks once two or more are in view.
@@ -344,6 +347,7 @@ export function DraftForm() {
         )}
 
         <form id={formId} noValidate onSubmit={submit} aria-busy={sendingFirst || href !== null || undefined}>
+          <OrderCustomerField value={customer} onPick={setCustomer} onClear={() => setCustomer(null)} locked={locked} />
           <LinesEditor
             ref={editor}
             lines={lines}

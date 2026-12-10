@@ -88,12 +88,16 @@ export function excessRowCount(lines: readonly DraftLine[]): number {
 
 // The body of PATCH orders/{id}/: the version that was read and the complete list of lines, in the order entered, or null while a
 // quantity is not valid or no line is left.
+// `customerId` is the order's customer after the edit (1.0 기능 4): a string, or null for none. Left out (undefined) the key is not sent and the
+// server keeps the customer.
 export function updateRequestBody(
   lines: readonly DraftLine[],
   version: number,
-): { version: number; lines: { product_id: string; quantity: number }[] } | null {
+  customerId?: string | null,
+): { version: number; lines: { product_id: string; quantity: number }[]; customer_id?: string | null } | null {
   const body = draftRequestBody(activeLines(lines));
-  return body ? { version, lines: body.lines } : null;
+  if (!body) return null;
+  return customerId === undefined ? { version, lines: body.lines } : { version, lines: body.lines, customer_id: customerId };
 }
 
 // ERP-S07 409 INSUFFICIENT_STOCK: the shortages the server named, by the key of the line of that SKU. The numbers are the server's.

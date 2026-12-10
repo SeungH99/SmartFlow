@@ -13,9 +13,10 @@ import { formatCount } from "@/lib/format";
 import type { OrderSummary } from "@/lib/erp";
 import { itemSummary, orderDetailHref } from "@/lib/orders";
 
-// ERP-S05 table (DESIGN DataTable, SB S05 sheets). From 768px: 주문 번호 (link, mono, 200px) / 상태 (160px) / 품목 (the rest,
+// ERP-S05 table (DESIGN DataTable, SB S05 sheets). From 768px: 주문 번호 (link, mono, 200px) / 상태 (160px) / 거래처 (180px, one line with
+// the whole name in title; 「-」 in text-muted with the hidden words 「거래처 없음」 when the order has none, SB-ERP-S05-1440-customer 4·5번) / 품목 (the rest,
 // the first line's name and 「외 n」, cut with an ellipsis and the whole text in title) / 총 수량 (num, 96px) / 최종 변경.
-// Below 768px the same row is two lines in three columns: 주문 번호 over 「품목 요약 · 수량」, 상태 over 최종 변경, and a
+// Below 768px the same row is two lines in three columns: 주문 번호 over 「거래처 · 품목 요약 · 수량」 (SB-ERP-S05-390-customer 3번, 「거래처 없음」 when none), 상태 over 최종 변경, and a
 // chevron column (head 「상세」 for screen readers). The text that has a second place at 390px is drawn twice and CSS shows
 // one of them (display: none leaves the other out of the reading order too).
 // Until the detail page exists (availableRoutes.orderDetail) the number is plain text: visible and selectable, no link, no chevron.
@@ -48,6 +49,7 @@ export function OrdersTable({ rows, orgId, onOpenOrder, selectionHead, selection
             <span className="max-md:hidden">상태</span>
             <span className="md:hidden">상태 · 최종 변경</span>
           </TableHead>
+          <TableHead className="w-45 max-md:hidden">거래처</TableHead>
           <TableHead className="max-md:hidden">품목</TableHead>
           <TableHead className="num w-24 max-md:hidden">총 수량</TableHead>
           <TableHead className="w-px max-md:hidden">최종 변경</TableHead>
@@ -90,6 +92,7 @@ type OrderRowProps = {
 export function OrderRow({ order, orgId, onOpenOrder, selection, selected = false }: OrderRowProps) {
   const summary = itemSummary(order.firstProductName, order.lineCount);
   const linked = availableRoutes.orderDetail;
+  const customerName = order.customer?.name ?? null;
   return (
     <TableRow data-order-no={order.orderNo} data-selected={selected || undefined} className="group/row data-selected:bg-surface-3 max-md:relative">
       {selection !== undefined && <TableCell className="w-11 px-1 max-md:hidden">{selection}</TableCell>}
@@ -111,13 +114,23 @@ export function OrderRow({ order, orgId, onOpenOrder, selection, selected = fals
           </span>
         )}
         <span className="flex min-w-0 text-caption leading-4 text-muted md:hidden">
-          <span className="truncate" title={summary}>{summary}</span>
+          <span className="truncate" title={`${customerName ?? "거래처 없음"} · ${summary}`}>
+            {`${customerName ?? "거래처 없음"} · ${summary}`}
+          </span>
           <span className="shrink-0 whitespace-pre">{` · ${formatCount(order.totalQuantity)}개`}</span>
         </span>
       </TableCell>
       <TableCell className="md:w-40 max-md:w-px max-md:py-2">
         <StatusBadge status={order.status} />
         <KoreaTime value={order.updatedAt} style="list" className="block pt-1 text-caption leading-4 text-muted md:hidden" />
+      </TableCell>
+      <TableCell className="w-45 max-w-45 truncate text-default max-md:hidden" title={customerName ?? undefined}>
+        {customerName ?? (
+          <span className="text-muted">
+            <span aria-hidden="true">-</span>
+            <span className="sr-only">거래처 없음</span>
+          </span>
+        )}
       </TableCell>
       <TableCell className="max-w-0 truncate text-default max-md:hidden" title={summary || undefined}>
         {summary}

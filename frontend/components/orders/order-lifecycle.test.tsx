@@ -695,6 +695,28 @@ describe("다시 작성", () => {
     expect(sent()).toHaveLength(1);
   });
 
+  test("the customer of the cancelled order goes to the new draft, unless it was switched off since (then the draft has none)", async () => {
+    const user = userEvent.setup();
+    current = cancelledBody({ customer: { id: "c-1", name: "해든유통(가상)", is_active: true } });
+    api.apiWrite.mockImplementation(async () => ok(draftBody({ id: "o-2", order_no: "SO-2026-001290", version: 1 }), 201));
+    const first = render(tree("SALES"));
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "다시 작성" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(sent()[0].body).toMatchObject({ customer_id: "c-1" });
+    first.unmount();
+
+    sessionStorage.clear();
+    api.apiWrite.mockClear();
+    assign.mockClear();
+    current = cancelledBody({ customer: { id: "c-3", name: "우리집 인테리어(가상)", is_active: false } });
+    render(tree("SALES"));
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "다시 작성" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(sent()[0].body).not.toHaveProperty("customer_id");
+  });
+
   test("a failed create keeps the cancelled order as it is and tells the result (503: nothing was made)", async () => {
     current = cancelledBody();
     const user = userEvent.setup();
