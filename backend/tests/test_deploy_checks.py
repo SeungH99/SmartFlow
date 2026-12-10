@@ -66,7 +66,7 @@ def test_dockerfile_prod_stage_copies_every_project_app():
     result = run_python(code)
     assert result.returncode == 0, result.stderr
     project_apps = [app for app in result.stdout.split() if (BACKEND_DIR / app / "__init__.py").is_file()]
-    assert {"organizations", "catalog", "inventory", "sales", "idempotency"} <= set(project_apps)
+    assert {"organizations", "catalog", "customers", "members", "inventory", "sales", "idempotency"} <= set(project_apps)
 
     dockerfile = (BACKEND_DIR / "Dockerfile").read_text(encoding="utf-8")
     prod = dockerfile.split("AS prod", 1)[1]
