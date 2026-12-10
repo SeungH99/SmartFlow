@@ -48,6 +48,9 @@ export type StockBalance = {
   reserved: number;
   available: number;
   updatedAt: string;
+  // false: the product is switched off. Only a read that asks for include_inactive can return such a row (the order page's
+  // reference read). A body without the field is an active product.
+  isActive: boolean;
 };
 
 export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE";
@@ -160,7 +163,9 @@ export function parseStockBalance(data: unknown): StockBalance | null {
       !isTimestamp(data.updated_at)) {
     return null;
   }
-  return { product, onHand: data.on_hand, reserved: data.reserved, available: data.available, updatedAt: data.updated_at };
+  const isActive = data.is_active ?? true;
+  if (typeof isActive !== "boolean") return null;
+  return { product, onHand: data.on_hand, reserved: data.reserved, available: data.available, updatedAt: data.updated_at, isActive };
 }
 
 function parseMovementSource(data: unknown): MovementSource | null {

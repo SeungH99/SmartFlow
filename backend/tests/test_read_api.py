@@ -229,7 +229,7 @@ def test_balances_have_exact_fields_available_and_utc_z_time(browser, seeded):
     data = browser.get(BASE_A + "stock-balances/", {"sku": "MUG"}).json()
     assert data["count"] == 1
     row = data["results"][0]
-    assert set(row) == {"product", "on_hand", "reserved", "available", "updated_at"}
+    assert set(row) == {"product", "on_hand", "reserved", "available", "updated_at", "is_active"}
     assert row["product"] == {
         "id": str(product_of(ORG_A_ID, "MUG-350-CR").id),
         "sku": "MUG-350-CR",

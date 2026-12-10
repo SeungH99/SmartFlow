@@ -135,6 +135,9 @@ test("이력이 있는 상품은 SKU가 잠기고 삭제할 수 없으며, 사�
     // 영업 담당이 초안을 확정하려 하면 막힌다: 알림과 품목 행의 문구, 초안은 그대로다.
     const salesPage = await pageAs("sales");
     await salesPage.goto(`${orgBase}/orders/${draft.id}`);
+    // 확정하기 전에도 품목 행이 사용 안 함이라고 말하고, 판매 가능 (참고) 숫자는 사라지지 않는다.
+    await expect(salesPage.getByText("사용 안 함 상품입니다. 행을 지우거나 다른 상품으로 바꾸세요.")).toBeVisible();
+    await expect(salesPage.getByRole("textbox", { name: `1행 ${product.sku} 수량` })).toHaveValue("2");
     await salesPage.getByRole("button", { name: "주문 확정" }).click();
     const alert = salesPage.getByRole("alert").filter({ hasText: "사용 안 함 상품이 있어 확정하지 못했습니다 (1개 품목)" });
     await expect(alert).toBeVisible();

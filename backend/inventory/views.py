@@ -21,7 +21,7 @@ STOCK_STATES = ("AVAILABLE", "OUT_OF_STOCK")
 class StockBalanceList(OrganizationScopedMixin, ListAPIView):
     """재고 잔고 목록. SKU 선택 모달(Decisions 147)도 이 목록을 읽는다.
 
-    쿼리: sku(SKU 접두), q(SKU 접두 또는 상품 이름 부분 일치, 대소문자 무시), stock_state(AVAILABLE 판매 가능 1 이상,
+    쿼리: include_inactive(1 또는 true면 사용 안 함 상품도 담는다. 주문 상세의 참고 수량 읽기만 쓴다), sku(SKU 접두), q(SKU 접두 또는 상품 이름 부분 일치, 대소문자 무시), stock_state(AVAILABLE 판매 가능 1 이상,
     OUT_OF_STOCK 0, 없으면 전체), cursor, page_size. 응답에 as_of(이 쪽을 읽은 서버 시각)가 더해진다.
     모든 상품은 잔고 행을 가진다(없으면 입고가 STORAGE_INTEGRITY_ERROR). 그래서 이 목록이 사용 중인 상품 전체다(사용 안 함 상품은 빠진다).
     """
@@ -45,7 +45,12 @@ class StockBalanceList(OrganizationScopedMixin, ListAPIView):
             )
 
         # 사용 안 함 상품(1.0 기능 2)은 기본 목록과 SKU 선택 모달에서 빠진다. 상품 화면이 따로 보여 준다.
-        queryset = StockBalance.objects.filter(org_id=self.organization_id, product__is_active=True)
+        include_inactive = params.get("include_inactive")
+        if include_inactive is not None and include_inactive not in ("1", "true"):
+            raise InvalidInput([{"field": "/include_inactive", "message": "1 또는 true를 입력하세요."}])
+        queryset = StockBalance.objects.filter(org_id=self.organization_id)
+        if include_inactive is None:
+            queryset = queryset.filter(product__is_active=True)
         prefix = read_sku_prefix(params)
         if prefix:
             queryset = queryset.filter(product__sku__startswith=prefix)

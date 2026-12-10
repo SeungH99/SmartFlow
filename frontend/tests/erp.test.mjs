@@ -126,7 +126,9 @@ function everyBreakIsRejected(parse, valid, label, optional = []) {
 // Value: protects=a number the server did not send is never drawn; fails_when=a parser skips a
 // field or accepts another type; no_claim=the real backend (the shapes are copied from it).
 test("a response with every field of the documented shape parses, and any missing or mistyped field makes it unknown", () => {
+  // is_active only comes with the order page's read that includes inactive products: a body without it is an active product.
   everyBreakIsRejected(parseStockBalancePage, balancePage, "stock balances");
+  everyBreakIsRejected(parseStockBalancePage, { ...balancePage, results: [{ ...balancePage.results[0], is_active: false }] }, "inactive stock balances", ["results.0.is_active"]);
   everyBreakIsRejected(parseStockMovementPage, movementPage, "stock movements");
   everyBreakIsRejected(parseReceipt, receipt, "receipt", ["receipt_no"]);
   everyBreakIsRejected(parseOrderPage, orderPage, "order list");
@@ -145,7 +147,7 @@ test("a product row of the product screen is a camel-cased copy and keeps the in
 test("parsed values are camel-cased copies of the documented fields", () => {
   assert.deepEqual(parseStockBalancePage(balancePage), {
     count: 1, nextCursor: null, previousCursor: null,
-    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z" }],
+    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z", isActive: true }],
   });
   const movements = parseStockMovementPage(movementPage);
   assert.equal(movements.nextCursor, "Ab-_9Zz0");

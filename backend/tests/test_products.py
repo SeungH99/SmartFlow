@@ -5,13 +5,17 @@
 동시성 테스트는 transaction=True와 별도 DB 연결(스레드)을 쓴다.
 """
 
+import threading
+import uuid
+
 import pytest
-from django.db import connection
+from django.db import connection, connections
 
 from catalog.models import Product
 from idempotency.models import IdempotencyRecord
 from inventory.models import StockBalance, StockMovement
 from order_helpers import make_order
+from organizations.models import Membership
 from sales.models import OrderStatus, SalesOrder
 
 from test_auth import (  # noqa: F401
@@ -26,7 +30,7 @@ from test_auth import (  # noqa: F401
 from test_order_cancel import cancel, confirmed
 from test_order_confirm import confirm, receive_direct, snapshot
 from test_order_write import MUG, PROBLEM_KEYS, TWL, Raw, create, send, update
-from test_receipts import ISO_Z, new_key, run_in_threads, sign_in, thread_client
+from test_receipts import ISO_Z, new_key, other_connection, post, run_in_threads, sign_in, thread_client, wait_until_a_session_waits_on_a_lock
 
 pytestmark = pytest.mark.django_db
 
@@ -690,3 +694,137 @@ def test_every_product_has_a_creation_time_and_is_active_by_default(browser, see
             "WHERE table_name = 'catalog_product' AND column_name IN ('is_active', 'created_at')"
         )
         assert all(default is not None for _, default in cursor.fetchall())
+
+
+# ---------- 재고 잔고 목록의 사용 안 함 상품(주문 상세의 참고 수량) ----------
+
+STOCK_A = f"/api/v1/organizations/{ORG_A_ID}/stock-balances/"
+
+
+def test_stock_balances_can_include_inactive_products_on_request_and_say_which_are_inactive(admin):
+    browser, _ = admin
+    Product.objects.filter(org_id=ORG_A_ID, sku=BSK).update(is_active=False)
+
+    default = browser.get(STOCK_A).json()
+    assert default["count"] == 5 and all(row["is_active"] is True for row in default["results"])
+    included = browser.get(STOCK_A, {"include_inactive": "1", "sku": "BSK"}).json()
+    assert [(row["product"]["sku"], row["is_active"]) for row in included["results"]] == [(BSK, False)]
+    assert browser.get(STOCK_A, {"include_inactive": "true"}).json()["count"] == 6
+    assert browser.get(STOCK_A, {"sku": "BSK"}).json()["count"] == 0
+
+
+@pytest.mark.parametrize("value", ["0", "yes", ""])
+def test_include_inactive_accepts_only_1_or_true(admin, value):
+    browser, _ = admin
+    problem = assert_problem(browser.get(STOCK_A, {"include_inactive": value}), 400, "INVALID_INPUT")
+    assert problem["errors"][0]["field"] == "/include_inactive"
+
+
+# ---------- 삭제와 FK 삽입의 경합(리뷰 3) ----------
+
+
+def run_in_thread(job):
+    outcome = []
+    thread = threading.Thread(target=lambda: (outcome.append(job()), connections.close_all()))
+    thread.start()
+    return thread, outcome
+
+
+def finish(thread, holder, outcome):
+    holder.commit()
+    holder.close()
+    thread.join(timeout=15)
+    assert not thread.is_alive()
+    return outcome[0]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delete_waits_for_an_uncommitted_receipt_insert_and_then_refuses_instead_of_failing_on_the_foreign_key(browser, seeded, evidence):
+    token = sign_in(browser, "admin-a")
+    target = product_of(MUG)
+    user = Membership.objects.get(org_id=ORG_A_ID, user__username="admin-a").user
+    holder = other_connection()
+    # 다른 요청이 이 상품의 입고를 넣었지만 아직 커밋하지 않았다(FK 검사가 상품 행에 KEY SHARE를 쥔다).
+    holder.execute(
+        "INSERT INTO inventory_receipt (id, org_id, receipt_no, product_id, quantity, received_by_user_id) VALUES (%s, %s, 'RC-HOLD-1', %s, 1, %s)",
+        [uuid.uuid4(), ORG_A_ID, target.id, user.id],
+    )
+    client = thread_client(browser)
+    thread, outcome = run_in_thread(lambda: remove(client, token, target.id))
+    try:
+        wait_until_a_session_waits_on_a_lock()
+    finally:
+        response = finish(thread, holder, outcome)
+
+    problem = assert_problem(response, 409, "PRODUCT_HAS_HISTORY")
+    assert Product.objects.filter(id=target.id).exists()
+    evidence(
+        "A2b",
+        "커밋 전의 입고(FK 삽입)가 있는 상품의 삭제는 삽입이 끝나길 기다린 뒤 이력을 다시 보고 409 PRODUCT_HAS_HISTORY로 거절한다(500이 아니다)",
+        "409 PRODUCT_HAS_HISTORY, 상품 남음",
+        f"{response.status_code} {problem['code']}, 상품 {'남음' if Product.objects.filter(id=target.id).exists() else '없어짐'}",
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_receipt_after_a_delete_in_flight_is_a_plain_404_not_a_500(browser, seeded):
+    token = sign_in(browser, "admin-a")
+    target = product_of(MUG)
+    holder = other_connection()
+    # 삭제 요청이 상품과 잔고를 지웠지만 아직 커밋하지 않았다.
+    holder.execute("DELETE FROM inventory_stockbalance WHERE product_id = %s", [target.id])
+    holder.execute("DELETE FROM catalog_product WHERE id = %s", [target.id])
+    client = thread_client(browser)
+    url = f"/api/v1/organizations/{ORG_A_ID}/receipts/"
+    thread, outcome = run_in_thread(lambda: post(client, token, url, {"product_id": str(target.id), "quantity": 3}, new_key()))
+    try:
+        wait_until_a_session_waits_on_a_lock()
+    finally:
+        response = finish(thread, holder, outcome)
+
+    assert_problem(response, 404, "NOT_FOUND")
+    assert not Product.objects.filter(id=target.id).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_draft_after_a_delete_in_flight_is_a_plain_404_not_a_500(browser, seeded):
+    token = sign_in(browser, "admin-a")
+    target = product_of(MUG)
+    holder = other_connection()
+    holder.execute("DELETE FROM inventory_stockbalance WHERE product_id = %s", [target.id])
+    holder.execute("DELETE FROM catalog_product WHERE id = %s", [target.id])
+    client = thread_client(browser)
+    thread, outcome = run_in_thread(lambda: send(client, token, "post", f"/api/v1/organizations/{ORG_A_ID}/orders/", {"lines": [{"product_id": str(target.id), "quantity": 1}]}, new_key()))
+    try:
+        wait_until_a_session_waits_on_a_lock()
+    finally:
+        response = finish(thread, holder, outcome)
+
+    assert_problem(response, 404, "NOT_FOUND")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("round_", range(3))
+def test_delete_racing_a_receipt_or_a_draft_ends_in_200_or_409_never_500(browser, seeded, round_):
+    token = sign_in(browser, "admin-a")
+    target = product_of(MUG)
+    clients = [thread_client(browser) for _ in range(3)]
+    url = f"/api/v1/organizations/{ORG_A_ID}/"
+
+    deleted, received, drafted = run_in_threads(
+        [
+            lambda: remove(clients[0], token, target.id),
+            lambda: post(clients[1], token, url + "receipts/", {"product_id": str(target.id), "quantity": 2}, new_key()),
+            lambda: send(clients[2], token, "post", url + "orders/", {"lines": [{"product_id": str(target.id), "quantity": 1}]}, new_key()),
+        ]
+    )
+
+    assert deleted.status_code in (200, 409) and received.status_code in (201, 404) and drafted.status_code in (201, 404)
+    gone = not Product.objects.filter(id=target.id).exists()
+    # 지워졌으면 입고와 초안은 모두 404였고, 남았으면 삭제는 409이고 이력이 있다.
+    if gone:
+        assert deleted.status_code == 200
+    else:
+        assert deleted.status_code == 409
+        assert_problem(deleted, 409, "PRODUCT_HAS_HISTORY")
+    assert (received.status_code == 201) or (drafted.status_code == 201) or gone

@@ -37,6 +37,7 @@ import {
   skuMaxLength,
 } from "@/lib/products";
 import { useWrite, type UseWrite, type WriteOutcome } from "@/lib/use-write";
+import { browserWriteStore } from "@/lib/write-store";
 
 // ERP-S10 상품 등록·수정 (SB-ERP-S10-1440-create, -edit, -390, SB-09-1 입력 폐기, SB-09-2·SB-09-4 쓰기 결과, Decisions 155, 159).
 //
@@ -55,8 +56,13 @@ import { useWrite, type UseWrite, type WriteOutcome } from "@/lib/use-write";
 export type ProductResult =
   | { kind: "created"; product: ProductRow | null }
   | { kind: "updated"; product: ProductRow | null }
-  | { kind: "toggled"; product: ProductRow | null }
-  | { kind: "deleted"; product: ProductRow };
+  // active: the state that was asked for (the server's row may be unreadable; the screen then draws what was asked).
+  | { kind: "toggled"; product: ProductRow | null; active: boolean }
+  | { kind: "deleted"; product: ProductRow }
+  // 404: the product is gone (deleted elsewhere). The screen reads the list again.
+  | { kind: "missing"; product: ProductRow };
+
+type Action = "created" | "updated" | "toggled" | "deleted";
 
 type Props = {
   mode: "create" | "edit";
@@ -167,7 +173,7 @@ function PendingProductAlert({ action, sentAt, requestId, canRecheck, checking, 
 }
 
 export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFocus, onResult }: Props) {
-  const { organization } = useShell();
+  const { organization, userId } = useShell();
   const orgId = organization.id;
   const narrow = useNarrow();
   const ids = { sku: useId(), skuHelp: useId(), skuError: useId(), name: useId(), nameError: useId(), status: useId() };
@@ -188,11 +194,32 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   const create = useWrite({ action: "product-create" });
   const update = useWrite({ action: "product-update", target: product?.id ?? "none" });
   const remove = useWrite({ action: "product-delete", target: product?.id ?? "none" });
-  // 지금 화면이 말하는 쓰기. 가장 나중에 보낸 것의 결과가 알림이 된다.
-  const lastAction = useRef<"created" | "updated" | "toggled" | "deleted">(mode === "create" ? "created" : "updated");
+  // 지금 화면이 말하는 쓰기. 가장 나중에 보낸 것의 결과가 알림이 된다. 아직 보내지 않았다면 결과를 모르는 채 저장된 요청이 있는 쪽이다
+  // (등록은 대상이 없어 어느 상품의 대화상자에서도 보인다).
   const [lastUsed, setLastUsed] = useState<"create" | "update" | "delete">(mode === "create" ? "create" : "update");
-  const write: UseWrite = lastUsed === "create" ? create : lastUsed === "delete" ? remove : update;
-  const label = lastUsed === "create" ? "상품 등록" : lastUsed === "delete" ? "상품 삭제" : "상품 수정";
+  const hooks = { create, update, delete: remove } as const;
+  const keys = ["create", "update", "delete"] as const;
+  const activeKey = [lastUsed, ...keys.filter((key) => key !== lastUsed)].find((key) => hooks[key].state.status !== "idle") ?? lastUsed;
+  const write: UseWrite = hooks[activeKey];
+  const label = activeKey === "create" ? "상품 등록" : activeKey === "delete" ? "상품 삭제" : "상품 수정";
+  const writeAction = { create: "product-create", update: "product-update", delete: "product-delete" } as const;
+  const writeTarget = activeKey === "create" ? "collection" : (product?.id ?? "none");
+
+  // 결과를 확인하거나 다시 보낼 요청이 무엇이었는지: 저장된 요청의 본문에서 읽는다(새로고침한 뒤에도 같다). 수정의 본문에 is_active가 있으면 상태 전환이다.
+  // 이 화면에서 방금 보낸 동작이 있으면 그것이 먼저다(결과가 정해진 뒤에는 저장된 요청이 지워져 있다).
+  const lastRequest = useRef<{ action: Action; active?: boolean } | null>(null);
+  function requestOf(): { action: Action; active?: boolean } {
+    const sent = lastRequest.current;
+    const sameHook = sent !== null && (activeKey === "create" ? sent.action === "created" : activeKey === "delete" ? sent.action === "deleted" : sent.action === "updated" || sent.action === "toggled");
+    if (sent && sameHook) return sent;
+    if (activeKey === "create") return { action: "created" };
+    if (activeKey === "delete") return { action: "deleted" };
+    const body = browserWriteStore().load({ userId, orgId, action: writeAction.update, target: writeTarget })?.body;
+    if (typeof body === "object" && body !== null && "is_active" in body && typeof (body as { is_active: unknown }).is_active === "boolean") {
+      return { action: "toggled", active: (body as { is_active: boolean }).is_active };
+    }
+    return { action: "updated" };
+  }
 
   const skuLocked = editing && (current?.hasHistory ?? false);
   const state = write.state;
@@ -205,6 +232,10 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   const unconfirmed = state.status === "unconfirmed" || checking;
   const elsewhere = state.status === "elsewhere";
   const anyLocked = create.locked || update.locked || remove.locked;
+  // 요청이 날아가는 중이다. 이때만 닫을 수 없다. 결과를 모르는 채 잠긴 것(unconfirmed)은 날아가는 요청이 없으므로 닫을 수 있다.
+  const anySending = create.state.status === "sending" || update.state.status === "sending" || remove.state.status === "sending";
+  // 서버가 이 상품은 없다고 했다(다른 곳에서 지웠다). 저장, 상태 전환, 삭제를 막는다.
+  const [gone, setGone] = useState(false);
   const lastPending = useRef(state.pending);
   if (state.pending) lastPending.current = state.pending;
   const pendingInfo = state.pending ?? lastPending.current;
@@ -221,9 +252,13 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   const nameError = serverErrors?.name ?? (submitted && isBlankName(name) ? requiredMessages.name : null);
 
   // 입력이 남아 있는지(닫기 전에 폐기 확인을 물을지): 등록은 무엇이든 적었으면, 수정은 저장하지 않은 바뀐 칸이 있으면.
-  const dirty = editing && current
-    ? changedFields({ sku: current.sku, name: current.name, hasHistory: current.hasHistory }, { sku, name }) !== null
-    : sku.trim() !== "" || name.trim() !== "";
+  // 결과를 모르는 요청이 저장돼 있으면 입력은 그 요청이 쥐고 있어 잃을 것이 없다(입고 화면의 DirtyGuard와 같다).
+  const holding = unconfirmed || create.state.status === "unconfirmed" || update.state.status === "unconfirmed" || remove.state.status === "unconfirmed";
+  const dirty = holding
+    ? false
+    : editing && current
+      ? changedFields({ sku: current.sku, name: current.name, hasHistory: current.hasHistory }, { sku, name }) !== null
+      : sku.trim() !== "" || name.trim() !== "";
 
   // 서버가 SKU 중복으로 거절하면 SKU 칸에도 오류를 건다(SB-ERP-S10-1440-create 409 그림). 입력을 고치면 사라진다.
   const skuFieldError = skuError ?? (skuTaken ? "이미 있는 SKU입니다" : null);
@@ -233,7 +268,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   }
 
   function requestClose() {
-    if (anyLocked || sending) return;
+    if (anySending) return;
     if (dirty) {
       setDiscardOpen(true);
       return;
@@ -241,7 +276,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
     onOpenChange(false);
   }
 
-  function handle(result: WriteOutcome | null, action: "created" | "updated" | "toggled" | "deleted") {
+  function handle(result: WriteOutcome | null, action: Action, active?: boolean) {
     if (!result) return;
     const resultKind = result.classification.kind;
     if (resultKind === "success") {
@@ -251,9 +286,21 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
         if (current) onResult({ kind: "deleted", product: current });
         return;
       }
-      if (action === "toggled" && row) setCurrent(row);
+      if (action === "toggled") {
+        // 서버의 행을 읽을 수 없으면 요청한 값을 그린다(배지와 버튼과 토스트가 어긋나지 않게).
+        if (row) setCurrent(row);
+        else if (current && active !== undefined) setCurrent({ ...current, isActive: active });
+        onResult({ kind: "toggled", product: row, active: active ?? row?.isActive ?? true });
+        return;
+      }
       if (action === "updated" && row) setCurrent(row);
-      onResult({ kind: action, product: row });
+      onResult({ kind: action, product: row } as ProductResult);
+      return;
+    }
+    if (resultKind === "access-denied" && result.problem?.status === 404 && current) {
+      // 이 상품은 이미 없다(다른 곳에서 지웠다). 목록을 다시 읽게 알린다.
+      setGone(true);
+      onResult({ kind: "missing", product: current });
       return;
     }
     if (resultKind === "invalid-input") {
@@ -288,7 +335,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
     validation.clear();
     if (mode === "create") {
       setLastUsed("create");
-      lastAction.current = "created";
+      lastRequest.current = { action: "created" };
       handle(await create.submit({ sku, name }), "created");
       return;
     }
@@ -300,7 +347,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
       return;
     }
     setLastUsed("update");
-    lastAction.current = "updated";
+    lastRequest.current = { action: "updated" };
     handle(await update.submit(body), "updated");
   }
 
@@ -308,8 +355,9 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
     if (!current || anyLocked) return;
     setServerErrors(null);
     setLastUsed("update");
-    lastAction.current = "toggled";
-    handle(await update.submit({ is_active: !current.isActive }), "toggled");
+    const active = !current.isActive;
+    lastRequest.current = { action: "toggled", active };
+    handle(await update.submit({ is_active: active }), "toggled", active);
   }
 
   async function confirmDelete() {
@@ -317,12 +365,21 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
     setDeleteOpen(false);
     setServerErrors(null);
     setLastUsed("delete");
-    lastAction.current = "deleted";
+    lastRequest.current = { action: "deleted" };
     handle(await remove.submit({}), "deleted");
   }
 
   async function recheck() {
-    handle(await write.recheck(), lastAction.current);
+    const { action, active } = requestOf();
+    handle(await write.recheck(), action, active);
+  }
+
+  // [다시 제출](보안 토큰이 거절됐다): 보내려던 그 동작을 다시 한다. 저장만 다시 하면 상태 전환이나 삭제가 사라진다.
+  function resubmit() {
+    const { action } = requestOf();
+    if (action === "toggled") void toggleActive();
+    else if (action === "deleted") void confirmDelete();
+    else void attempt();
   }
 
   function submit(event: FormEvent) {
@@ -345,7 +402,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
 
   const alerts = (
     <>
-      {state.status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={() => void attempt()} loading={false} />}
+      {state.status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={resubmit} loading={false} />}
       {state.status === "settled" && kind === "storage-busy" && <StorageBusyAlert alertRef={alertRef} label={label} requestId={outcome?.requestId} />}
       {state.status === "settled" && kind === "not-sent" && <NotSentAlert alertRef={alertRef} label={label} />}
       {(state.status === "settled" || state.status === "unconfirmed") && kind === "key-conflict" && (
@@ -365,7 +422,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
       {state.status === "settled" && kind === "invalid-input" && serverErrors && serverErrors.other.length > 0 && (
         <RejectedAlert alertRef={alertRef} detail={serverErrors.other.join(" ")} requestId={outcome?.requestId} code="INVALID_INPUT" status={400} />
       )}
-      {state.status === "settled" && kind === "access-denied" && (
+      {state.status === "settled" && kind === "access-denied" && problem?.status !== 404 && (
         <RejectedAlert
           alertRef={alertRef}
           detail="상품 등록과 수정은 관리자만 할 수 있습니다."
@@ -373,6 +430,17 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
           code={problem?.code}
           status={problem?.status}
         />
+      )}
+      {gone && (
+        <InlineAlert
+          ref={alertRef}
+          tone="warning"
+          data-slot="product-gone-alert"
+          title="이 상품은 이미 삭제되었습니다."
+          meta={<RequestMeta requestId={outcome?.requestId} code={problem?.code} status={problem?.status} />}
+        >
+          다른 곳에서 지운 상품입니다. 목록을 다시 불러왔습니다. 이 창을 닫으세요.
+        </InlineAlert>
       )}
       {unconfirmed && kind !== "key-conflict" && pendingInfo && (
         <PendingProductAlert
@@ -449,7 +517,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
               type="button"
               onClick={() => void toggleActive()}
               aria-describedby={`${ids.status}-help`}
-              disabled={anyLocked}
+              disabled={anyLocked || gone}
             >
               {current.isActive ? "사용 안 함으로 바꾸기" : "사용으로 바꾸기"}
             </Button>
@@ -463,13 +531,13 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   );
 
   const deleteButton = canDelete ? (
-    <Button type="button" variant="danger" onClick={() => setDeleteOpen(true)} disabled={anyLocked} className={narrow ? "w-full" : undefined}>
+    <Button type="button" variant="danger" onClick={() => setDeleteOpen(true)} disabled={anyLocked || gone} className={narrow ? "w-full" : undefined}>
       삭제
     </Button>
   ) : null;
 
   const cancelButton = (
-    <Button type="button" onClick={requestClose} aria-disabled={anyLocked || undefined} className={narrow ? "w-24 flex-none" : undefined}>
+    <Button type="button" onClick={requestClose} aria-disabled={anySending || undefined} className={narrow ? "w-24 flex-none" : undefined}>
       취소
     </Button>
   );
@@ -479,7 +547,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
       variant="primary"
       loading={sendingFirst}
       loadingLabel={primaryBusyLabel}
-      disabled={unconfirmed || elsewhere}
+      disabled={unconfirmed || elsewhere || gone}
       className={narrow ? "min-w-0 flex-1" : "min-w-24"}
     >
       {primaryLabel}
@@ -559,7 +627,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
             data-slot="product-dialog"
             onOpenAutoFocus={openFocus}
             onEscapeKeyDown={(event) => {
-              if (anyLocked) event.preventDefault();
+              if (anySending) event.preventDefault();
             }}
             onCloseAutoFocus={onCloseAutoFocus}
           >
@@ -570,7 +638,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
                     <SheetTitle>{title}</SheetTitle>
                     <SheetDescription className={mode === "edit" ? "mt-1 font-mono text-mono-sm" : "mt-1 text-caption"}>{description}</SheetDescription>
                   </div>
-                  <Button type="button" variant="ghost" size="icon" aria-label="닫기" aria-disabled={anyLocked || undefined} onClick={requestClose}>
+                  <Button type="button" variant="ghost" size="icon" aria-label="닫기" aria-disabled={anySending || undefined} onClick={requestClose}>
                     <Icon icon={X} />
                   </Button>
                 </header>
@@ -600,7 +668,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
           data-slot="product-dialog"
           onOpenAutoFocus={openFocus}
           onEscapeKeyDown={(event) => {
-            if (anyLocked) event.preventDefault();
+            if (anySending) event.preventDefault();
           }}
           onCloseAutoFocus={onCloseAutoFocus}
         >

@@ -12,6 +12,7 @@ import type { Page, ProductRow } from "@/lib/erp";
 import { parseListQuery } from "@/lib/list-query";
 import { productListSchema } from "@/lib/products";
 import { AuthRequiredContext, QueryProvider } from "@/lib/query";
+import { browserWriteStore } from "@/lib/write-store";
 import { watchShake } from "../../tests/shake-watch";
 import { ProductsScreen, type ProductsInitialRead } from "./products-screen";
 
@@ -539,5 +540,169 @@ describe("390px", () => {
     const sheet = await screen.findByRole("dialog", { name: "상품 수정" });
     expect(document.activeElement).toBe(skuBox());
     expect(within(sheet).getByRole("button", { name: "삭제" })).toBeTruthy();
+  });
+});
+
+// ---- 결과를 모르는 쓰기, 다시 제출, 사라진 상품 ---------------------------------------------------------------------------
+function storePending(action: string, target: string, body: unknown, method: "POST" | "PATCH" | "DELETE") {
+  browserWriteStore().save(
+    { userId, orgId, action, target },
+    {
+      key: "11111111-1111-4111-8111-111111111111",
+      method,
+      path: `/api/v1/organizations/${orgId}/products/${target === "collection" ? "" : `${target}/`}`,
+      body,
+      sentAt: Date.now() - 60_000,
+      recheckUsed: false,
+      leaveMarker: false,
+    },
+  );
+}
+
+describe("unconfirmed writes", () => {
+  test("a stored unconfirmed create (no target) shows its alert in an edit dialog and the dialog still closes", async () => {
+    const user = userEvent.setup();
+    storePending("product-create", "collection", { sku: "A-1", name: "상품" }, "POST");
+    screenFor();
+    await openEdit(user, towel);
+    const pending = await waitFor(() => {
+      const node = alertOf("pending-product-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(pending.textContent).toContain("상품 등록 결과를 아직 확인하지 못했습니다");
+    // Locked, but nothing is in the air: [취소] and Esc close it.
+    expect(nameBox().readOnly).toBe(true);
+    await user.click(within(dialog()).getByRole("button", { name: "취소" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  test("a stored unconfirmed delete of this product shows its alert and Esc closes without asking to discard", async () => {
+    const user = userEvent.setup();
+    storePending("product-delete", mug.id, {}, "DELETE");
+    screenFor();
+    await openEdit(user, mug);
+    const pending = await waitFor(() => {
+      const node = alertOf("pending-product-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(pending.textContent).toContain("상품 삭제 결과를 아직 확인하지 못했습니다");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  test("[결과 확인] of a stored status change resends it and reports the status change, not a rename", async () => {
+    const user = userEvent.setup();
+    storePending("product-update", mug.id, { is_active: false }, "PATCH");
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...mug, isActive: false })));
+    await openEdit(user, mug);
+    const pending = await waitFor(() => {
+      const node = alertOf("pending-product-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    await user.click(within(pending).getByRole("button", { name: "결과 확인" }));
+    expect(await screen.findByText("상품을 사용 안 함으로 바꿨습니다")).toBeTruthy();
+    expect(screen.queryByText("상품을 수정했습니다")).toBeNull();
+    expect(sent()[0]).toMatchObject({ method: "PATCH", body: { is_active: false }, idempotencyKey: "11111111-1111-4111-8111-111111111111" });
+    expect(within(dialog()).getByRole("button", { name: "사용으로 바꾸기" })).toBeTruthy();
+  });
+});
+
+describe("다시 제출", () => {
+  test("a failed security token on a status change is resent as the status change, not as a save", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, mug);
+    await user.type(nameBox(), "!");
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED")).mockResolvedValueOnce(ok(rawRow({ ...mug, isActive: false })));
+    await user.click(within(dialog()).getByRole("button", { name: "사용 안 함으로 바꾸기" }));
+    await user.click(await screen.findByRole("button", { name: /다시 제출/ }));
+
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent().map((call) => call.body)).toEqual([{ is_active: false }, { is_active: false }]);
+    expect(await screen.findByText("상품을 사용 안 함으로 바꿨습니다")).toBeTruthy();
+  });
+
+  test("a failed security token on a delete is resent as the delete", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, mug);
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED")).mockResolvedValueOnce(ok({ id: mug.id, sku: mug.sku }));
+    await user.click(within(dialog()).getByRole("button", { name: "삭제" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "삭제" }));
+    await user.click(await screen.findByRole("button", { name: /다시 제출/ }));
+
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent().map((call) => call.method)).toEqual(["DELETE", "DELETE"]);
+    expect(await screen.findByText("상품을 삭제했습니다")).toBeTruthy();
+  });
+
+  test("a failed security token on a save is resent as the save", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, towel);
+    await user.type(nameBox(), "!");
+    api.apiWrite.mockResolvedValueOnce(problem(403, "CSRF_FAILED")).mockResolvedValueOnce(ok(rawRow({ ...towel, name: `${towel.name}!` })));
+    await user.click(submitButton("저장"));
+    await user.click(await screen.findByRole("button", { name: /다시 제출/ }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent().map((call) => call.body)).toEqual([{ name: `${towel.name}!` }, { name: `${towel.name}!` }]);
+  });
+});
+
+describe("a product that is gone", () => {
+  test("404 on a write says it was already deleted (not the admin-only sentence), reads the list again and locks the actions", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(problem(404, "NOT_FOUND"));
+    await openEdit(user, mug);
+    await user.type(nameBox(), "!");
+    await user.click(submitButton("저장"));
+
+    const alert = await waitFor(() => {
+      const node = alertOf("product-gone-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("이 상품은 이미 삭제되었습니다.");
+    expect(within(dialog()).queryByText(/관리자만 할 수 있습니다/)).toBeNull();
+    await waitFor(() => expect(listPaths().length).toBeGreaterThan(0));
+    expect(within(dialog()).getByRole("button", { name: "저장" }).hasAttribute("disabled")).toBe(true);
+    expect(within(dialog()).getByRole("button", { name: "사용 안 함으로 바꾸기" }).hasAttribute("disabled")).toBe(true);
+    // The dialog still closes (the unsaved edit is not asked about: the product is gone).
+    await user.click(within(dialog()).getByRole("button", { name: "취소" }));
+    const ask = await screen.findByRole("alertdialog");
+    await user.click(within(ask).getByRole("button", { name: "입력 버리고 닫기" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+describe("an answer the screen cannot read", () => {
+  test("a status change whose body is not a product still flips the badge and the toast to the value that was asked", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok({}));
+    await openEdit(user, mug);
+    await user.click(within(dialog()).getByRole("button", { name: "사용 안 함으로 바꾸기" }));
+
+    expect(await within(dialog()).findByRole("button", { name: "사용으로 바꾸기" })).toBeTruthy();
+    const row = document.querySelector<HTMLElement>("[data-slot=product-status-row]")!;
+    expect(within(row).getByText("사용 안 함")).toBeTruthy();
+    expect(await screen.findByText("상품을 사용 안 함으로 바꿨습니다")).toBeTruthy();
+  });
+
+  test("turning it back on with an unreadable body says it is on", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok({}));
+    await openEdit(user, blanket);
+    await user.click(within(dialog()).getByRole("button", { name: "사용으로 바꾸기" }));
+    expect(await screen.findByText("상품을 사용으로 바꿨습니다")).toBeTruthy();
+    expect(await within(dialog()).findByRole("button", { name: "사용 안 함으로 바꾸기" })).toBeTruthy();
   });
 });

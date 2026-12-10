@@ -43,7 +43,16 @@ def order_state_conflict(order, expected_status, provided_version):
 def ensure_products_in_organization(organization_id, product_ids):
     """연결 상품이 모두 현재 조직에 있는지 확인한다. 하나라도 없으면(다른 조직 포함) 404."""
     unique_ids = set(product_ids)
-    found = Product.objects.filter(org_id=organization_id, id__in=unique_ids).count()
+    # 상품 행을 id 오름차순으로 잠가 읽는다(FOR NO KEY UPDATE). 같은 상품의 삭제(FOR UPDATE)와 겹치면 삭제가 끝난 뒤 404로 읽히고,
+    # 잠근 동안에는 삭제가 끼어들지 못해 품목 삽입이 FK 오류로 500이 되지 않는다. 잠금 순서: 조직 행 -> (주문 행) -> 상품 행 -> 잔고 행.
+    found = len(
+        list(
+            Product.objects.select_for_update(no_key=True)
+            .filter(org_id=organization_id, id__in=unique_ids)
+            .order_by("id")
+            .values_list("id", flat=True)
+        )
+    )
     if found != len(unique_ids):
         raise NotFound()
 
@@ -70,14 +79,13 @@ def next_order_no(organization_id, now):
 def create_order(organization_id, lines):
     """DRAFT 주문 한 건과 품목을 만든다. lines는 요청 순서의 (product_id, quantity) 목록이다.
 
-    - 연결 상품이 현재 조직에 없으면 404(다른 조직의 상품도 같다).
-    - Organization 행을 FOR NO KEY UPDATE로 잠그고 주문 번호를 만든다. FK 검사가 잡는 KEY SHARE와
+    - Organization 행을 FOR NO KEY UPDATE로 잠근 뒤 연결 상품을 잠가 확인한다. 현재 조직에 없으면 404(다른 조직의 상품도 같다).
+    - 같은 잠금으로 주문 번호를 만든다. FK 검사가 잡는 KEY SHARE와
       충돌하지 않으므로 같은 조직의 다른 쓰기를 막지 않는다.
     - 잠금을 얻은 뒤 시각을 한 번 읽어 created_at, updated_at에 같이 쓴다(R21).
     """
-    ensure_products_in_organization(organization_id, [product_id for product_id, _ in lines])
-
     Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+    ensure_products_in_organization(organization_id, [product_id for product_id, _ in lines])
     now = timezone.now()
     order = SalesOrder.objects.create(
         org_id=organization_id,

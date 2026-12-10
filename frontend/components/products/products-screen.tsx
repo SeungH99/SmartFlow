@@ -237,9 +237,12 @@ export function ProductsScreen({ initialState, initial }: Props) {
       toast("상품을 삭제했습니다");
       refreshList(false);
       setDialogOpen(false);
+    } else if (result.kind === "missing") {
+      // 다른 곳에서 지운 상품이다. 대화상자는 그 사실을 알리며 열어 두고 목록만 새로 읽는다.
+      refreshList(false);
     } else {
       // 사용 여부를 바꿨다. 대화상자는 열어 두고(이름을 더 고칠 수 있다) 목록만 새로 읽는다.
-      toast(result.product?.isActive === false ? "상품을 사용 안 함으로 바꿨습니다" : "상품을 사용으로 바꿨습니다");
+      toast(result.active ? "상품을 사용으로 바꿨습니다" : "상품을 사용 안 함으로 바꿨습니다");
       refreshList(false);
     }
   }

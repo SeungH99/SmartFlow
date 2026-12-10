@@ -52,9 +52,13 @@ def product_row(organization_id, product_id):
     return row
 
 
-def lock_product(organization_id, product_id):
-    """상품 행을 FOR NO KEY UPDATE로 잠근다(FK 검사의 KEY SHARE와 충돌하지 않는다). 현재 조직에 없으면 404."""
-    product = Product.objects.select_for_update(no_key=True).filter(org_id=organization_id, id=product_id).first()
+def lock_product(organization_id, product_id, *, no_key=True):
+    """상품 행을 잠근다. 현재 조직에 없으면 404.
+
+    기본은 FOR NO KEY UPDATE다(입고, 주문 품목 같은 FK 삽입의 KEY SHARE와 충돌하지 않는다). 삭제는 no_key=False(FOR UPDATE)로
+    잠가 아직 커밋하지 않은 FK 삽입이 끝나길 기다린 뒤 이력을 다시 본다(그러지 않으면 삭제가 FK 오류로 500이 된다).
+    """
+    product = Product.objects.select_for_update(no_key=no_key).filter(org_id=organization_id, id=product_id).first()
     if product is None:
         raise NotFound()
     return product
@@ -139,7 +143,8 @@ def delete_product(organization_id, product_id):
 
     돌려주는 값은 지운 상품의 (id, sku)다. 현재 조직에 없으면(다른 조직, 이미 지운 상품 포함) 404다.
     """
-    product = lock_product(organization_id, product_id)
+    # FOR UPDATE: 이 상품을 가리키는 입고, 주문 품목, 원장 삽입이 커밋 전이면 그것이 끝날 때까지 기다리고, 삭제가 먼저 잠그면 삽입이 기다린다.
+    product = lock_product(organization_id, product_id, no_key=False)
     balance = StockBalance.objects.select_for_update().filter(org_id=organization_id, product_id=product.id).first()
     if has_history(product) or (balance is not None and (balance.on_hand != 0 or balance.reserved != 0)):
         raise DeterministicConflict("PRODUCT_HAS_HISTORY")

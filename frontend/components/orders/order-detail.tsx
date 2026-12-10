@@ -32,7 +32,7 @@ import { apiFetch, type Problem } from "@/lib/api";
 import { ordersPath } from "@/lib/auth";
 import { parseOrderDetail, parseStockBalancePage, type OrderDetail as Order } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
-import { readFailureCause, skuSearchPath } from "@/lib/inventory";
+import { readFailureCause, referenceSearchPath } from "@/lib/inventory";
 import {
   clientLineErrors,
   isDraftChanged,
@@ -217,16 +217,19 @@ function OrderView({
     queries: (editable ? order.lines : []).map((line) => ({
       queryKey: queryKey(scope, "order-line-stock", line.product.id),
       queryFn: async ({ signal }: { signal: AbortSignal }) =>
-        unwrapRead(await apiFetch(skuSearchPath(orgId, line.product.sku), { signal }), parseStockBalancePage),
+        unwrapRead(await apiFetch(referenceSearchPath(orgId, line.product.sku), { signal }), parseStockBalancePage),
       // Read when the page opens (and by [재고 다시 읽기]), not again on a window focus.
       refetchOnMount: "always" as const,
       refetchOnWindowFocus: false,
     })),
   });
   const references: Record<string, number> = {};
+  // Products the reference read says are switched off: the line says so before any confirm (the server refuses it with PRODUCT_INACTIVE).
+  const switchedOff = new Set<string>();
   (editable ? order.lines : []).forEach((line, index) => {
     const found = refQueries[index]?.data?.results.find((balance) => balance.product.id === line.product.id);
     if (found) references[line.product.id] = found.available;
+    if (found && !found.isActive) switchedOff.add(line.product.id);
   });
   const [rereading, setRereading] = useState(false);
 
@@ -759,6 +762,12 @@ function OrderView({
   for (const key of inactiveKeys) {
     shortageErrors[key] = inactiveMessage;
     tinted.add(key);
+  }
+  for (const line of activeLines(lines)) {
+    if (switchedOff.has(line.productId) && shortageErrors[line.key] === undefined) {
+      shortageErrors[line.key] = inactiveMessage;
+      tinted.add(line.key);
+    }
   }
   const base = visibleLineErrors(lines, { submitted, touched, server });
   const errors = { list: base.list, rows: { ...base.rows, ...shortageErrors } };
