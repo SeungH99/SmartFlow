@@ -288,6 +288,17 @@ export function trendTitle(period: Period, money: boolean): string {
   return money ? `${unit} 매출과 매입` : `${unit} 출고 수량과 입고 수량`;
 }
 
+// The y axis: whole, round steps from 0 (1, 2, 2.5, 5 times a power of ten), four of them at most. Only where the gridlines sit is chosen
+// here; no value is changed. `top` covers the largest bucket value.
+export function niceAxis(max: number, steps = 4): { top: number; ticks: number[] } {
+  if (max <= 0) return { top: steps, ticks: Array.from({ length: steps + 1 }, (_, index) => index) };
+  const raw = max / steps;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = Math.max(1, ([1, 2, 2.5, 5, 10].find((factor) => factor * power >= raw) ?? 10) * power);
+  const count = Math.ceil(max / step);
+  return { top: count * step, ticks: Array.from({ length: count + 1 }, (_, index) => index * step) };
+}
+
 export function isQuiet(trend: Trend): boolean {
   return trend.buckets.every((bucket) => bucket.first === 0 && bucket.second === 0);
 }

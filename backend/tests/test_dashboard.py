@@ -119,7 +119,7 @@ def test_any_other_period_is_400(get, value, evidence):
     problem = assert_problem(response, 400, "INVALID_INPUT")
     assert problem["errors"][0]["field"] == "/period"
     if value == "7":
-        evidence("D-1", "대시보드 period가 30·90이 아니면 400 INVALID_INPUT", (400, "INVALID_INPUT"), (response.status_code, problem["code"]))
+        evidence("A18", "대시보드 period가 30·90이 아니면 400 INVALID_INPUT", (400, "INVALID_INPUT"), (response.status_code, problem["code"]))
 
 
 # ---------- 날짜 경계(Asia/Seoul) ----------
@@ -135,7 +135,7 @@ def test_kst_midnight_splits_two_shipments_seconds_apart_into_two_days(get, evid
     day9, day10 = bucket_of(body, "2026-12-09"), bucket_of(body, "2026-12-10")
     assert (day9["start"], day9["end"], day9["revenue"]) == ("2026-12-09", "2026-12-09", 10_000)
     assert (day10["start"], day10["end"], day10["revenue"]) == ("2026-12-10", "2026-12-10", 20_000)
-    evidence("D-2", "KST 자정 앞(14:59:59Z)과 뒤(15:00:00Z) 출고는 다른 날 구간이다", (10_000, 20_000), (day9["revenue"], day10["revenue"]))
+    evidence("A18", "KST 자정 앞(14:59:59Z)과 뒤(15:00:00Z) 출고는 다른 날 구간이다", (10_000, 20_000), (day9["revenue"], day10["revenue"]))
 
 
 def test_period_starts_at_kst_midnight_of_the_first_day(get):
@@ -185,7 +185,7 @@ def test_90_days_has_13_buckets_and_the_first_covers_6_days(get, evidence):
     spans = [(datetime.date.fromisoformat(b["end"]) - datetime.date.fromisoformat(b["start"])).days + 1 for b in buckets]
     assert spans == [6] + [7] * 12
     assert body["range"] == {"start": "2026-09-12", "end": "2026-12-10"}
-    evidence("D-3", "90일 추세는 13구간이고 첫 구간은 6일이다", (13, 6), (len(buckets), spans[0]))
+    evidence("A18", "90일 추세는 13구간이고 첫 구간은 6일이다", (13, 6), (len(buckets), spans[0]))
 
 
 def test_weekly_bucket_sums_the_days_inside_it(get):
@@ -215,7 +215,7 @@ def test_revenue_and_purchases_use_the_saved_prices_of_the_ledger(get, evidence)
     assert body["metrics"]["shipped_orders"]["value"] == 2
     day = bucket_of(body, "2026-12-08")
     assert (day["revenue"], day["purchases"]) == (111_500, 80_000)
-    evidence("D-4", "매출은 SHIP 이동 수량 x 저장된 판매 단가의 합이다", 111_500, body["metrics"]["revenue"]["value"])
+    evidence("A18", "매출은 SHIP 이동 수량 x 저장된 판매 단가의 합이다", 111_500, body["metrics"]["revenue"]["value"])
 
 
 def test_cancelled_and_only_confirmed_orders_are_not_revenue(get):
@@ -242,7 +242,7 @@ def test_rows_without_a_saved_price_are_left_out_and_counted(get, evidence):
     assert body["excluded"] == {"shipped": 2, "received": 1}
     # 단가 없는 출고도 출고 주문 수에는 들어간다(수량 사실이다). 금액만 뺀다.
     assert body["metrics"]["shipped_orders"]["value"] == 3
-    evidence("D-5", "단가가 없는 출고·입고는 합계에서 빼고 excluded로 센다", {"shipped": 2, "received": 1}, body["excluded"])
+    evidence("A18", "단가가 없는 출고·입고는 합계에서 빼고 excluded로 센다", {"shipped": 2, "received": 1}, body["excluded"])
 
 
 def test_excluded_counts_only_the_current_period(get):
@@ -346,7 +346,7 @@ def test_warehouse_response_has_no_money_key_anywhere(get, evidence):
     assert body["metrics"]["received_quantity"]["value"] == 10
     assert set(body["trend"]["buckets"][0]) == {"start", "end", "shipped_quantity", "received_quantity"}
     assert {(r["sku"], r["shipped_quantity"]) for r in body["top_products"]} == {(TWL, 10), (MUG, 4)}
-    evidence("D-6", "WAREHOUSE 응답에는 금액 키가 없다(서버가 뺀다)", [], sorted(keys & MONEY_KEYS))
+    evidence("A18", "WAREHOUSE 응답에는 금액 키가 없다(서버가 뺀다)", [], sorted(keys & MONEY_KEYS))
     # 단가 값(1000, 500)이 본문 어디에도 숫자로 나오지 않는다.
     numbers = {value for value in json.loads(response.content.decode()).values() if isinstance(value, int)}
     assert not {1000, 500} & numbers
@@ -391,7 +391,7 @@ def test_other_organizations_activity_never_mixes_in(get, evidence):
     assert body["areas"]["awaiting_ship"]["count"] == 0
     other = get("admin-b", url=URL_B).json()
     assert other["metrics"]["revenue"]["value"] == 10_000
-    evidence("D-7", "다른 조직의 거래는 대시보드 집계에 섞이지 않는다", (2000, 10_000), (body["metrics"]["revenue"]["value"], other["metrics"]["revenue"]["value"]))
+    evidence("A18", "다른 조직의 거래는 대시보드 집계에 섞이지 않는다", (2000, 10_000), (body["metrics"]["revenue"]["value"], other["metrics"]["revenue"]["value"]))
 
 
 # ---------- 빈 조직 ----------
@@ -492,7 +492,7 @@ def test_one_failing_section_is_reported_and_the_others_stay(get, monkeypatch, e
     assert problem["request_id"] == response.headers["X-Request-ID"]
     assert body["metrics"]["revenue"]["value"] == 1000
     assert body["areas"]["out_of_stock"]["count"] >= 0
-    evidence("D-8", "집계 한 영역이 실패해도 나머지는 그대로 오고 실패한 영역만 unavailable로 알린다", ("DASHBOARD_UNAVAILABLE", True), (problem["code"], body["metrics"]["revenue"]["value"] == 1000))
+    evidence("A18", "집계 한 영역이 실패해도 나머지는 그대로 오고 실패한 영역만 unavailable로 알린다", ("DASHBOARD_UNAVAILABLE", True), (problem["code"], body["metrics"]["revenue"]["value"] == 1000))
 
 
 def test_no_section_failure_means_no_unavailable_key(get):

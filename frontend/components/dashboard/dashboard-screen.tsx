@@ -183,7 +183,7 @@ export function DashboardScreen({ initialPeriod, initial }: Props) {
           )}
         </div>
         <TrendPanel data={data} money={money} narrow={narrow} onRetry={retry} retrying={query.isFetching} />
-        <TopPanel data={data} money={money} orgId={orgId} onRetry={retry} retrying={query.isFetching} />
+        <TopPanel data={data} money={money} orgId={orgId} narrow={narrow} onRetry={retry} retrying={query.isFetching} />
         {areaOrder(role).map((key) => (
           <TodoArea key={key} kind={key} data={data} orgId={orgId} onRetry={retry} retrying={query.isFetching} />
         ))}
@@ -364,7 +364,7 @@ function TrendPanel({ data, money, narrow, onRetry, retrying }: { data: Dashboar
   );
 }
 
-function TopPanel({ data, money, orgId, onRetry, retrying }: { data: Dashboard; money: boolean; orgId: string; onRetry: () => void; retrying: boolean }) {
+function TopPanel({ data, money, orgId, narrow, onRetry, retrying }: { data: Dashboard; money: boolean; orgId: string; narrow: boolean; onRetry: () => void; retrying: boolean }) {
   const block = data.topProducts;
   const title = money ? "상품별 매출 상위 5" : "상품별 출고 수량 상위 5";
   if (!block) return null;
@@ -376,7 +376,7 @@ function TopPanel({ data, money, orgId, onRetry, retrying }: { data: Dashboard; 
       ) : block.value.length === 0 ? (
         <p className="text-muted">이 기간에 출고가 없습니다.</p>
       ) : (
-        <TopBars rows={block.value} money={money} hrefFor={(row) => `${stockListPath(orgId)}?sku=${encodeURIComponent(row.sku)}`} />
+        <TopBars rows={block.value} money={money} narrow={narrow} hrefFor={(row) => `${stockListPath(orgId)}?sku=${encodeURIComponent(row.sku)}`} />
       )}
     </section>
   );
@@ -479,6 +479,7 @@ function OrderTable({ kind, rows, orgId }: { kind: "awaitingShip" | "drafts"; ro
           <TableHead className="max-md:hidden">품목 요약</TableHead>
           <TableHead className="num max-md:hidden">총 수량</TableHead>
           <TableHead className="w-35 max-md:hidden">{awaiting ? "확정 시각" : "최종 변경"}</TableHead>
+          {!awaiting && <TableHead className="w-px md:hidden">최종 변경</TableHead>}
         </TableRow>
       </TableHeader>
       <TableBody>

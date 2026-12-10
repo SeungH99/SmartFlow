@@ -11,9 +11,9 @@ test("A1: 입고 1 -> 초안 -> 확정 -> 출고, 재고 1/0/1 -> 1/1/0 -> 0/0/0
 
   // ---- 1. 창고 담당: 로그인 화면으로 들어와 입고 1을 등록한다 ----
   const warehouse = await pageAs("warehouse", { via: "ui" });
-  // 창고 계정은 확정 주문 필터가 걸린 주문 목록으로 들어온다(역할별 기본 화면).
-  await expect(warehouse).toHaveURL(/\/orders\?status=CONFIRMED/);
-  await expect(warehouse.getByRole("heading", { name: "주문", level: 1 })).toBeVisible();
+  // 모든 역할의 첫 화면은 대시보드다(1.0 기능 6, 역할별 착지를 대체했다).
+  await expect(warehouse).toHaveURL(/\/o\/[^/]+\/dashboard$/);
+  await expect(warehouse.getByRole("heading", { name: "대시보드", level: 1 })).toBeVisible();
 
   await warehouse.goto(`${orgBase}/receipts/new`);
   // SKU는 모달에서 고른다: 칸을 눌러 열고, SKU로 찾아 행을 누르면 닫히며 칸에 SKU와 이름이 남는다.

@@ -175,12 +175,13 @@ test("A5: 조직을 바꾸면 이전 조직의 데이터가 사라지고, 바꾸
   await page.getByRole("link", { name: "조직 전환, 현재 새봄유통" }).click();
   await expect(page).toHaveURL(/\/organizations/);
   await page.getByRole("button", { name: /한빛유통/ }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${orgBId}/orders`));
+  await expect(page).toHaveURL(new RegExp(`/o/${orgBId}/dashboard`));
   await expect(page.getByRole("link", { name: "조직 전환, 현재 한빛유통" })).toBeVisible();
 
   // 이제 늦은 응답을 놓는다. 새 조직 화면에는 조직 A의 주문도, 조직 이름도 나오지 않는다.
   await held.release();
-  await expect(page.getByRole("heading", { level: 1, name: "주문" })).toBeVisible();
+  // 새 조직의 첫 화면은 대시보드다(1.0 기능 6).
+  await expect(page.getByRole("heading", { level: 1, name: "대시보드" })).toBeVisible();
   await expect(page.getByText(draft.order_no)).toHaveCount(0);
   await expect(page.getByText("새봄유통")).toHaveCount(0);
 

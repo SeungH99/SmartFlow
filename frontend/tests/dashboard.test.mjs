@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bucketLabel, compareText, dashboardApiPath, excludedCaption, formatMetricValue, formatWonTick, isPeriodValue, parseDashboard, parsePeriod, rangeText, trendTitle } from "../lib/dashboard.ts";
+import { bucketLabel, compareText, niceAxis, dashboardApiPath, excludedCaption, formatMetricValue, formatWonTick, isPeriodValue, parseDashboard, parsePeriod, rangeText, trendTitle } from "../lib/dashboard.ts";
 
 const unavailable = { code: "DASHBOARD_UNAVAILABLE", status: 503, request_id: "req-1" };
 const metric = (value, previous, percent) => ({ value, previous, change_percent: percent });
@@ -119,4 +119,19 @@ test("the caption under the KPI row says what was left out for lack of a price",
   assert.equal(excludedCaption({ shipped: 3, received: 2 }), "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함. 단가가 없는 출고 3건·입고 2건은 빠졌습니다.");
   assert.equal(excludedCaption({ shipped: 0, received: 2 }), "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함. 단가가 없는 입고 2건은 빠졌습니다.");
   assert.equal(excludedCaption({ shipped: 0, received: 0 }), "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함.");
+});
+
+test("the y axis lands on round whole values from 0 and covers the largest value", () => {
+  assert.deepEqual(niceAxis(0), { top: 4, ticks: [0, 1, 2, 3, 4] });
+  assert.deepEqual(niceAxis(1), { top: 1, ticks: [0, 1] });
+  assert.deepEqual(niceAxis(12), { top: 15, ticks: [0, 5, 10, 15] });
+  assert.deepEqual(niceAxis(2036000), { top: 3000000, ticks: [0, 1000000, 2000000, 3000000] });
+  for (const max of [1, 2, 7, 12, 99, 1234, 706700, 971500, 23147300, 2_000_000_000]) {
+    const { top, ticks } = niceAxis(max);
+    assert.ok(top >= max, `${max}`);
+    assert.equal(ticks[0], 0);
+    assert.equal(ticks.at(-1), top);
+    assert.ok(ticks.every((tick) => Number.isInteger(tick)), `${max} whole ticks`);
+    assert.ok(ticks.length <= 6, `${max} at most five steps`);
+  }
 });

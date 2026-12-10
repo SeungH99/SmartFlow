@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis, type LineProps } from "recharts";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { bucketLabel, formatMetricValue, formatWonTick, shortDate, type TopProduct, type Trend, type TrendBucket } from "@/lib/dashboard";
+import { bucketLabel, formatMetricValue, formatWonTick, niceAxis, shortDate, type TopProduct, type Trend, type TrendBucket } from "@/lib/dashboard";
 import { formatCount } from "@/lib/format";
 import { formatWon } from "@/lib/money";
 
@@ -81,7 +81,7 @@ function endLabel(text: string, lastIndex: number, below: boolean) {
   return function EndLabel({ x, y, index }: { x?: number | string; y?: number | string; index?: number }) {
     if (index !== lastIndex || typeof x !== "number" || typeof y !== "number") return <g />;
     return (
-      <text x={x + 8} y={y + (below ? 14 : -6)} fill="var(--text-default)" fontSize={12}>
+      <text x={x + 10} y={y + (below ? 6 : -8)} fill="var(--text-default)" fontSize={12}>
         {text}
       </text>
     );
@@ -100,6 +100,8 @@ export function TrendChart({ trend, money, narrow, summary }: TrendChartProps) {
   const names = seriesNames(money);
   const data = useMemo(() => trend.buckets.map((bucket) => ({ ...bucket, label: shortDate(bucket.start) })), [trend]);
   const last = data[data.length - 1];
+  // 눈금이 둥근 값에 놓이게 위쪽 끝을 정한다(값은 바꾸지 않는다).
+  const axis = useMemo(() => niceAxis(Math.max(0, ...trend.buckets.map((bucket) => Math.max(bucket.first, bucket.second)))), [trend]);
   // 390px: x축 눈금은 3개(처음, 가운데, 끝). 넓은 화면은 Recharts가 겹치지 않게 고른다.
   const ticks = narrow ? [0, Math.floor((data.length - 1) / 2), data.length - 1].map((index) => data[index].label) : undefined;
   const height = narrow ? chartHeight.narrow : chartHeight.wide;
@@ -121,7 +123,8 @@ export function TrendChart({ trend, money, narrow, summary }: TrendChartProps) {
             />
             <YAxis
               width={narrow ? 44 : 56}
-              domain={[0, (max: number) => Math.max(max, 1)]}
+              domain={[0, axis.top]}
+              ticks={axis.ticks}
               allowDecimals={false}
               tickLine={false}
               axisLine={false}
@@ -198,18 +201,20 @@ export function TrendTable({ trend, money, narrow, label }: { trend: Trend; mone
   );
 }
 
-// 막대가 가장 큰 값일 때 트랙의 이 비율까지 닿는다. 값 라벨은 막대 끝 바로 옆에 놓인다.
-const longestBar = 0.8;
 
 type TopBarsProps = {
   rows: readonly TopProduct[];
   money: boolean;
   // 상품 이름이 가는 곳(재고 화면의 그 SKU).
   hrefFor: (row: TopProduct) => string;
+  // 막대가 가장 큰 값일 때 트랙의 0.8(좁은 화면은 0.55)까지 닿는다. 값 라벨은 막대 끝 바로 옆에 놓인다.
+  narrow?: boolean;
 };
 
-export function TopBars({ rows, money, hrefFor }: TopBarsProps) {
+export function TopBars({ rows, money, hrefFor, narrow = false }: TopBarsProps) {
   const largest = Math.max(1, ...rows.map((row) => row.value));
+  // 390px: 트랙이 좁아 값 라벨이 들어갈 자리를 더 남긴다.
+  const longestBar = narrow ? 0.55 : 0.8;
   return (
     <ol data-slot="top-bars" className="m-0 flex list-none flex-col gap-1 p-0">
       {rows.map((row) => {
