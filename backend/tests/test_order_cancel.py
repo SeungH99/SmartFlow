@@ -45,7 +45,7 @@ from test_receipts import ISO_Z, new_key, other_connection, run_in_threads, sign
 pytestmark = pytest.mark.django_db
 
 DETAIL_KEYS = {
-    "id", "order_no", "status", "version", "lines", "created_at", "updated_at",
+    "id", "order_no", "status", "version", "customer", "lines", "created_at", "updated_at",
     "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
 }  # fmt: skip
 

@@ -69,7 +69,7 @@ pytestmark = pytest.mark.django_db
 RECEIPTS_A = f"/api/v1/organizations/{ORG_A_ID}/receipts/"
 CUP = "CUP-200-WH"
 ORDER_KEYS = {
-    "id", "order_no", "status", "version", "lines", "created_at", "updated_at",
+    "id", "order_no", "status", "version", "customer", "lines", "created_at", "updated_at",
     "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
 }  # fmt: skip
 

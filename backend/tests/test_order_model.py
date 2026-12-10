@@ -41,6 +41,7 @@ NEW_FOREIGN_KEYS = {
     "stock_movement_org_product_order_line_fk",
     "sales_order_org_shipped_by_membership_fk",
     "sales_order_org_cancelled_by_membership_fk",
+    "sales_order_org_customer_fk",
     "order_line_org_order_fk",
     "order_line_org_product_fk",
 }
@@ -671,4 +672,20 @@ def test_sales_0002_reverse_removes_the_cancel_columns_and_the_old_state_check_c
     with connection.cursor() as cursor:
         columns = {c.name for c in connection.introspection.get_table_description(cursor, ORDER_TABLE)}
     assert {"cancelled_at", "cancelled_by_user_id", "cancel_note"} <= columns
+    assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sales_0003_reverse_removes_the_customer_column_and_its_composite_foreign_key():
+    try:
+        call_command("migrate", "sales", "0002", verbosity=0)
+        with connection.cursor() as cursor:
+            columns = {c.name for c in connection.introspection.get_table_description(cursor, ORDER_TABLE)}
+        assert "customer_id" not in columns
+        assert "sales_order_org_customer_fk" not in composite_foreign_keys()
+    finally:
+        call_command("migrate", verbosity=0)
+    with connection.cursor() as cursor:
+        columns = {c.name for c in connection.introspection.get_table_description(cursor, ORDER_TABLE)}
+    assert "customer_id" in columns
     assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS)

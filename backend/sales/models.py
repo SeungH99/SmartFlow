@@ -4,6 +4,7 @@ from django.db import models
 from django.db.models.functions import Now
 
 from catalog.models import Product
+from customers.models import Customer
 from organizations.models import Organization, User
 
 # 주문 한 건의 품목 수 상한과 품목 수량 상한(ERD 3절).
@@ -40,6 +41,9 @@ class SalesOrder(models.Model):
     cancelled_at = models.DateTimeField(null=True)
     cancelled_by_user = models.ForeignKey(User, null=True, on_delete=models.PROTECT, related_name="+")
     cancel_note = models.CharField(max_length=MAX_CANCEL_NOTE, null=True)
+    # 1.0 기능 4: 거래처는 선택 항목이다(NULL이면 거래처 없음). (org_id, customer_id) -> customers_customer (org_id, id) 복합 FK를
+    # 마이그레이션의 RunSQL이 걸어 다른 조직의 거래처를 DB가 막는다. 기본 NO ACTION이고 customer_id가 NULL이면 검사하지 않는다.
+    customer = models.ForeignKey(Customer, null=True, on_delete=models.PROTECT, related_name="+")
 
     class Meta:
         constraints = [

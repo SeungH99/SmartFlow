@@ -4,6 +4,7 @@ from rest_framework import serializers
 
 from catalog.serializers import ProductSerializer
 from config.serializer_fields import UtcDateTimeField
+from customers.serializers import CustomerRefSerializer
 from inventory.serializers import ActorSerializer
 from sales.models import OrderLine, SalesOrder
 
@@ -30,7 +31,7 @@ def order_detail_queryset(queryset=None):
     """
     if queryset is None:
         queryset = SalesOrder.objects.all()
-    return queryset.select_related("cancelled_by_user").prefetch_related(
+    return queryset.select_related("cancelled_by_user", "customer").prefetch_related(
         Prefetch("lines", queryset=OrderLine.objects.select_related("product").order_by("position", "id"))
     )
 
@@ -51,6 +52,8 @@ class OrderListSerializer(serializers.Serializer):
     order_no = serializers.CharField(read_only=True)
     status = serializers.CharField(read_only=True)
     updated_at = UtcDateTimeField(read_only=True)
+    # 1.0 기능 4: 거래처는 선택 항목이라 없으면 null이다. 입력은 select_related("customer")로 읽은 SalesOrder다.
+    customer = CustomerRefSerializer(read_only=True, allow_null=True)
     line_count = serializers.IntegerField(read_only=True)
     first_product_name = serializers.CharField(read_only=True, allow_null=True)
     total_quantity = serializers.IntegerField(read_only=True)
@@ -72,6 +75,7 @@ class OrderDetailSerializer(serializers.Serializer):
     order_no = serializers.CharField(read_only=True)
     status = serializers.CharField(read_only=True)
     version = serializers.IntegerField(read_only=True)
+    customer = CustomerRefSerializer(read_only=True, allow_null=True)
     lines = OrderLineSerializer(many=True, read_only=True)
     created_at = UtcDateTimeField(read_only=True)
     updated_at = UtcDateTimeField(read_only=True)

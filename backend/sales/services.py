@@ -17,6 +17,7 @@ from rest_framework.exceptions import NotFound
 from catalog import services as catalog_services
 from catalog.models import Product
 from config.api_exceptions import StorageIntegrityError
+from customers import services as customer_services
 from idempotency.service import DeterministicConflict
 from inventory import services as inventory_services
 from organizations.models import Organization
@@ -25,6 +26,9 @@ from sales.models import OrderLine, OrderStatus, SalesOrder
 ORDER_NO_PREFIX = "SO"
 ORDER_NO_DIGITS = 6
 MAX_ORDER_SEQUENCE = 999999
+
+# update_order의 customer_id 기본값: 본문에 customer_id가 없으면 거래처를 그대로 둔다(None은 거래처 없음으로 바꾼다).
+UNCHANGED = object()
 
 
 def order_state_conflict(order, expected_status, provided_version):
@@ -76,19 +80,22 @@ def next_order_no(organization_id, now):
     return f"{prefix}{sequence:0{ORDER_NO_DIGITS}d}"
 
 
-def create_order(organization_id, lines):
-    """DRAFT 주문 한 건과 품목을 만든다. lines는 요청 순서의 (product_id, quantity) 목록이다.
+def create_order(organization_id, lines, customer_id=None):
+    """DRAFT 주문 한 건과 품목을 만든다. lines는 요청 순서의 (product_id, quantity) 목록이고 customer_id는 선택 항목이다(1.0 기능 4).
 
-    - Organization 행을 FOR NO KEY UPDATE로 잠근 뒤 연결 상품을 잠가 확인한다. 현재 조직에 없으면 404(다른 조직의 상품도 같다).
+    - Organization 행을 FOR NO KEY UPDATE로 잠근 뒤 거래처(있으면)와 연결 상품을 잠가 확인한다. 현재 조직에 없으면 404(다른 조직의
+      거래처와 상품도 같다). 사용 안 함 거래처는 400(/customer_id)이다.
     - 같은 잠금으로 주문 번호를 만든다. FK 검사가 잡는 KEY SHARE와
       충돌하지 않으므로 같은 조직의 다른 쓰기를 막지 않는다.
     - 잠금을 얻은 뒤 시각을 한 번 읽어 created_at, updated_at에 같이 쓴다(R21).
     """
     Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+    customer_services.resolve_order_customer(organization_id, customer_id)
     ensure_products_in_organization(organization_id, [product_id for product_id, _ in lines])
     now = timezone.now()
     order = SalesOrder.objects.create(
         org_id=organization_id,
+        customer_id=customer_id,
         order_no=next_order_no(organization_id, now),
         status=OrderStatus.DRAFT,
         version=1,
@@ -102,8 +109,11 @@ def create_order(organization_id, lines):
     return order
 
 
-def update_order(organization_id, order_id, version, lines):
-    """DRAFT 주문의 품목을 요청 목록으로 완전히 바꾼다(R20).
+def update_order(organization_id, order_id, version, lines, customer_id=UNCHANGED):
+    """DRAFT 주문의 품목을 요청 목록으로 완전히 바꾼다(R20). customer_id를 주면 거래처도 바꾼다(None은 거래처 없음).
+
+    거래처는 상태와 버전 확인(409) 뒤, 연결 상품 확인(404) 앞에서 확인한다. 이미 붙어 있는 거래처는 사용 안 함이어도 그대로 둘 수 있고,
+    다른 거래처로 바꿀 때는 사용 중이어야 한다.
 
     같은 상품의 품목은 id를 유지하고 수량과 position만 바꾸고, 빠진 상품의 품목은 지우고 새 상품은 새 품목으로
     만든다. 성공하면 내용이 같아도 version을 1 올린다. 재고와 잔고는 건드리지 않는다.
@@ -112,6 +122,8 @@ def update_order(organization_id, order_id, version, lines):
     # R27: 상태와 버전(409, 저장됨)을 연결 상품 확인(404, 저장 안 됨)보다 먼저 판정한다.
     ensure_order_state(order, OrderStatus.DRAFT, version)
 
+    if customer_id is not UNCHANGED:
+        customer_services.resolve_order_customer(organization_id, customer_id, order.customer_id)
     ensure_products_in_organization(organization_id, [product_id for product_id, _ in lines])
     now = timezone.now()
 
@@ -131,9 +143,13 @@ def update_order(organization_id, order_id, version, lines):
             line.position = position
             line.save(update_fields=["quantity", "position"])
 
+    update_fields = ["version", "updated_at"]
+    if customer_id is not UNCHANGED and customer_id != order.customer_id:
+        order.customer_id = customer_id
+        update_fields.append("customer")
     order.version += 1
     order.updated_at = now
-    order.save(update_fields=["version", "updated_at"])
+    order.save(update_fields=update_fields)
     return order
 
 
