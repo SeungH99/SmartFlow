@@ -264,6 +264,7 @@ function OrderView({
   const reseedNext = useRef(false);
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
+  const [touchedPrices, setTouchedPrices] = useState<ReadonlySet<string>>(() => new Set());
   const [server, setServer] = useState<ServerLineProblems | null>(null);
   const [shortage, setShortage] = useState<ShortageState | null>(null);
   const [inactive, setInactive] = useState<InactiveState | null>(null);
@@ -276,6 +277,7 @@ function OrderView({
   function resetMarks() {
     setSubmitted(false);
     setTouched(new Set());
+    setTouchedPrices(new Set());
     setServer(null);
     setShortage(null);
     setInactive(null);
@@ -788,7 +790,7 @@ function OrderView({
   // problems while the person fixes the lines: it reads what is left when the number changes (the summary appears, grows or
   // shrinks), nothing for the press itself or for a new wording of the same number, and goes empty, silently, at zero.
   const localActive = submitted && !(server && updateKind === "invalid-input");
-  const localErrors = visibleLineErrors(lines, { submitted, touched, server });
+  const localErrors = visibleLineErrors(lines, { submitted, touched, touchedPrices, server });
   const localSentence = localActive ? lineProblemSentence(activeLines(lines), localErrors) : "";
   const localCount = localActive ? lineProblemList(activeLines(lines), localErrors).length : 0;
   useEffect(() => validation.sync(localSentence, localCount), [validation.sync, localSentence, localCount]);
@@ -838,7 +840,7 @@ function OrderView({
     priceNotes[key] = priceMessages.lineEmpty;
     tinted.add(key);
   }
-  const base = visibleLineErrors(lines, { submitted, touched, server });
+  const base = visibleLineErrors(lines, { submitted, touched, touchedPrices, server });
   const errors = { list: base.list, rows: { ...base.rows, ...shortageErrors }, prices: base.prices };
 
   const serverSummary: InputProblem[] =
@@ -1184,6 +1186,7 @@ function OrderView({
               locked={editorLocked}
               onEdit={editedLine}
               onLeave={(key) => setTouched((previous) => new Set(previous).add(key))}
+              onLeavePrice={(key) => setTouchedPrices((previous) => new Set(previous).add(key))}
               tracking
               head="own"
               tinted={tinted}

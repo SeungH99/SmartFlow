@@ -51,8 +51,9 @@ type HarnessProps = {
 function Harness({ initial = [], locked = false, submitted = false, onLines, tracking = false, head, tinted, serverTotal, priceNotes }: HarnessProps) {
   const [lines, setLines] = useState<DraftLine[]>(initial);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
+  const [touchedPrices, setTouchedPrices] = useState<ReadonlySet<string>>(() => new Set());
   const ref = useRef<LinesEditorHandle>(null);
-  const errors = visibleLineErrors(lines, { submitted, touched, server: null });
+  const errors = visibleLineErrors(lines, { submitted, touched, touchedPrices, server: null });
   return (
     <QueryProvider userId={userId} orgId={orgId}>
       <LinesEditor
@@ -65,6 +66,7 @@ function Harness({ initial = [], locked = false, submitted = false, onLines, tra
         errors={errors}
         locked={locked}
         onLeave={(key) => setTouched((previous) => new Set(previous).add(key))}
+        onLeavePrice={(key) => setTouchedPrices((previous) => new Set(previous).add(key))}
         tracking={tracking}
         head={head}
         tinted={tinted}
@@ -705,6 +707,26 @@ describe("unit price and amount", () => {
     expect(screen.queryByText("원 단위 정수로 0 이상 입력하세요.")).toBeNull();
     // 0 is a price: the amount is 0원.
     expect(screen.getByText("예상 0원")).toBeTruthy();
+  });
+
+  test("leaving the unit price does not show the quantity message of that row (the quantity field has not been visited)", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial={[line(1, "", 1240)]} />);
+    await user.type(priceOf(1), "8900");
+    await user.tab();
+    expect(priceOf(1).value).toBe("8,900");
+    expect(screen.queryByText("수량을 입력하세요.")).toBeNull();
+    expect(qtyOf(1).getAttribute("aria-invalid")).toBeNull();
+    // A wrong price still says so once the price field is left; the quantity stays quiet until it is left (or a save is tried).
+    await user.clear(priceOf(1));
+    await user.type(priceOf(1), "12.5");
+    await user.tab();
+    expect(await screen.findByText("원 단위 정수로 0 이상 입력하세요.")).toBeTruthy();
+    expect(screen.queryByText("수량을 입력하세요.")).toBeNull();
+    // Leaving the quantity with text shows its own message later; leaving it empty shows none.
+    await user.click(qtyOf(1));
+    await user.tab();
+    expect(screen.queryByText("수량을 입력하세요.")).toBeNull();
   });
 
   test("letters and minus signs are the keys the field keeps only to be told (cleaned like the quantity), and the unit is 「원」", async () => {

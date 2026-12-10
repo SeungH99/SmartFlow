@@ -396,7 +396,8 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     marks.mark([receipt.product.id]);
     setNotice("수량을 다시 읽었습니다");
     setFlash(null);
-    setSaved({ sku: receipt.product.sku, quantity: receipt.quantity, available });
+    // The amount is the server's (the receipt answer of the check); a replay from before prices has none.
+    setSaved({ sku: receipt.product.sku, quantity: receipt.quantity, available, ...(receipt.amount !== null ? { amount: receipt.amount } : {}) });
   }
 
   // The alert the person was sent to takes the focus (the hand-off) and so does the result of [결과 확인].

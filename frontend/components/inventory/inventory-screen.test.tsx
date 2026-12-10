@@ -725,6 +725,36 @@ describe("unconfirmed receipt", () => {
     expect(api.apiWrite).toHaveBeenCalledTimes(1);
   });
 
+  test("[결과 확인] of a receipt that has an amount tells the server's 「매입 금액」; a stored body from before prices (no unit_cost) is sent as it was and no amount is made up", async () => {
+    plant();
+    api.apiWrite.mockResolvedValue({ kind: "success", status: 200, data: { ...receiptBody, unit_cost: 1500, amount: 180000 } });
+    routes.balances = () => ok(rawPage(pageOf([balance(1, 1360, 40), rows[1], rows[2]])));
+    screenFor();
+    await userEvent.click(await screen.findByRole("button", { name: "결과 확인" }));
+    const alert = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>("[data-slot='receipt-saved-alert']");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).toContain("입고 120개를 저장했습니다. 판매 가능 1,320개 · 매입 금액 180,000원");
+    // The planted request is the old shape ({product_id, quantity}): the check resends it as it is (the server replays it).
+    expect(api.apiWrite.mock.calls[0][1]).toMatchObject({ body: { product_id: "p-1", quantity: 120 } });
+  });
+
+  test("[결과 확인] of a receipt replayed from before prices has no 「매입 금액」 in the alert", async () => {
+    plant();
+    api.apiWrite.mockResolvedValue({ kind: "success", status: 200, data: receiptBody });
+    routes.balances = () => ok(rawPage(pageOf([balance(1, 1360, 40), rows[1], rows[2]])));
+    screenFor();
+    await userEvent.click(await screen.findByRole("button", { name: "결과 확인" }));
+    const alert = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>("[data-slot='receipt-saved-alert']");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.textContent).not.toContain("매입 금액");
+  });
+
   test("still unconfirmed after the one check: the pending values stay and the button is gone", async () => {
     plant();
     api.apiWrite.mockResolvedValue(lost);

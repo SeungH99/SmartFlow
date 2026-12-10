@@ -150,8 +150,11 @@ test("the update request carries the version that was read and the lines still o
   const added = line(9, "5");
   assert.deepEqual(updateRequestBody([one, { ...two, removed: true }, added], 3), {
     version: 3,
-    lines: [{ product_id: "p-1", quantity: 360 }, { product_id: "p-9", quantity: 5 }],
+    // 1.0 기능 7: a save sends an empty price as an explicit null (a missing key keeps the saved price on the server).
+    lines: [{ product_id: "p-1", quantity: 360, unit_price: null }, { product_id: "p-9", quantity: 5, unit_price: null }],
   });
+  // A new draft leaves an empty price out.
+  assert.deepEqual(draftRequestBody([one, added]), { lines: [{ product_id: "p-1", quantity: 360 }, { product_id: "p-9", quantity: 5 }] });
   assert.deepEqual(activeLines([one, { ...two, removed: true }]).map((item) => item.key), [one.key]);
   // No line left, or a quantity that is not valid: no request.
   assert.equal(updateRequestBody([{ ...one, removed: true }], 3), null);

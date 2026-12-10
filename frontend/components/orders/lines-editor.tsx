@@ -90,6 +90,8 @@ type Props = {
   onEdit?: (key: string) => void;
   // The person left a quantity field that has text: its message may show from now on (visibleLineErrors).
   onLeave?: (key: string) => void;
+  // 1.0 기능 7: the person left a unit price field that has text. Apart from onLeave: the quantity message waits for the quantity field.
+  onLeavePrice?: (key: string) => void;
   // ERP-S07: show what changed against the saved version, keep deleted saved lines for [되살리기].
   tracking?: boolean;
   // "bar": the count lives in the fixed bottom bar below 768px (ERP-S06). "own": the head stays and carries the count (ERP-S07).
@@ -140,7 +142,7 @@ export function ReferenceHelp({ side = "bottom", className }: { side?: "top" | "
   );
 }
 
-export function LinesEditor({ lines, onChange, errors, serverTotal, priceNotes, locked = false, onEdit, onLeave, tracking = false, head = "bar", tinted, validation: shared, ref }: Props) {
+export function LinesEditor({ lines, onChange, errors, serverTotal, priceNotes, locked = false, onEdit, onLeave, onLeavePrice, tracking = false, head = "bar", tinted, validation: shared, ref }: Props) {
   const base = useId();
   const narrow = useNarrow();
   const ids = {
@@ -303,7 +305,7 @@ export function LinesEditor({ lines, onChange, errors, serverTotal, priceNotes, 
   function leavePrice(key: string) {
     const line = lines.find((candidate) => candidate.key === key);
     if (!line) return;
-    if (line.unitPriceText.trim() !== "") onLeave?.(key);
+    if (line.unitPriceText.trim() !== "") onLeavePrice?.(key);
     const formatted = formatPriceInput(line.unitPriceText);
     if (formatted !== line.unitPriceText) onChange(lines.map((candidate) => (candidate.key === key ? { ...candidate, unitPriceText: formatted } : candidate)));
   }

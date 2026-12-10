@@ -187,7 +187,8 @@ export class ApiClient {
       lines: lines.map(({ productId, quantity, unitPrice }) => ({
         product_id: productId,
         quantity,
-        ...(unitPrice === undefined || unitPrice === null ? {} : { unit_price: unitPrice }),
+        // 저장은 단가 키를 보내지 않으면 저장된 단가를 그대로 둔다. 지우려면 null을 명시한다.
+        ...(unitPrice === undefined ? {} : { unit_price: unitPrice }),
       })),
     };
     return this.write(`orders/${order.id}/`, body, "patch");

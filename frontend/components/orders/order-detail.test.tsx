@@ -330,7 +330,8 @@ describe("editing and saving", () => {
     expect(request.method).toBe("PATCH");
     expect(request.body).toEqual({
       version: 3,
-      lines: [{ product_id: "p-1", quantity: 400 }, { product_id: "p-3", quantity: 5 }],
+      // 1.0 기능 7: a line with no price sends an explicit null (a missing key keeps the saved price).
+      lines: [{ product_id: "p-1", quantity: 400, unit_price: null }, { product_id: "p-3", quantity: 5, unit_price: null }],
       // 1.0 기능 4: the save always carries the customer the screen shows (null: none), so the server's copy matches the screen.
       customer_id: null,
     });
@@ -358,7 +359,7 @@ describe("editing and saving", () => {
     api.apiWrite.mockResolvedValue(ok(orderBody({ version: 4, lines: [line(1, 120)] })));
     await user.click(saveButton());
     await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(1));
-    expect(sent()[0].body).toEqual({ version: 3, lines: [{ product_id: "p-1", quantity: 120 }], customer_id: null });
+    expect(sent()[0].body).toEqual({ version: 3, lines: [{ product_id: "p-1", quantity: 120, unit_price: null }], customer_id: null });
   });
 
   test("[되살리기] brings the saved quantity back and the focus goes to the quantity", async () => {
@@ -966,7 +967,7 @@ describe("the customer of the order", () => {
     await waitFor(() => expect(sent()).toHaveLength(1));
     expect(sent()[0].body).toEqual({
       version: 3,
-      lines: [{ product_id: "p-1", quantity: 120 }, { product_id: "p-3", quantity: 5 }],
+      lines: [{ product_id: "p-1", quantity: 120, unit_price: null }, { product_id: "p-3", quantity: 5, unit_price: null }],
       customer_id: "c-2",
     });
     await waitFor(() => expect(unsaved()).toBeNull());

@@ -80,6 +80,7 @@ export function DraftForm() {
   }
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
+  const [touchedPrices, setTouchedPrices] = useState<ReadonlySet<string>>(() => new Set());
   const [server, setServer] = useState<ServerLineProblems | null>(null);
 
   function changeLines(next: DraftLine[]) {
@@ -99,7 +100,7 @@ export function DraftForm() {
     });
   }
 
-  const errors = visibleLineErrors(lines, { submitted, touched, server });
+  const errors = visibleLineErrors(lines, { submitted, touched, touchedPrices, server });
 
   // ---- the write ---------------------------------------------------------------------------------------------------
   const write = useWrite({ action: "draft-create" });
@@ -384,6 +385,7 @@ export function DraftForm() {
             locked={locked}
             onEdit={editedLine}
             onLeave={(key) => setTouched((previous) => new Set(previous).add(key))}
+            onLeavePrice={(key) => setTouchedPrices((previous) => new Set(previous).add(key))}
             validation={validation}
           />
           <p role="status" aria-live="polite" className="sr-only">

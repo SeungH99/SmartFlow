@@ -164,14 +164,16 @@ export function updateRequestBody(
   version: number,
   customerId?: string | null,
 ): { version: number; lines: RequestLine[]; customer_id?: string | null } | null {
-  const body = draftRequestBody(activeLines(lines));
+  // A save sends an empty price as an explicit null: the server keeps the saved price of a line whose price key is absent (so a screen of an older bundle
+  // cannot wipe prices), and only a null clears it.
+  const body = draftRequestBody(activeLines(lines), { clearEmptyPrice: true });
   if (!body) return null;
   return customerId === undefined ? { version, lines: body.lines } : { version, lines: body.lines, customer_id: customerId };
 }
 
-// 1.0 기능 7: the unit price is in the request only for a line that has one (an empty price is no key: the server reads it as no price,
-// and a saved line whose price was cleared is cleared the same way, because a save replaces the lines).
-export type RequestLine = { product_id: string; quantity: number; unit_price?: number };
+// 1.0 기능 7: the unit price is in the request for a line that has one. An empty price is no key in a new draft (the server reads it as no price); in a
+// save of a saved draft it is an explicit null (draftRequestBody `clearEmptyPrice`): a missing key keeps the saved price and only null clears it.
+export type RequestLine = { product_id: string; quantity: number; unit_price?: number | null };
 
 // ERP-S07 409 INSUFFICIENT_STOCK: the shortages the server named, by the key of the line of that SKU. The numbers are the server's.
 export type Shortage = { sku: string; requestedQuantity: number; available: number };
@@ -235,13 +237,20 @@ export function clientLineErrors(lines: readonly DraftLine[]): LineErrors {
 }
 
 // The body of POST orders/ in the order of the lines, or null while a quantity or a price is not valid.
-export function draftRequestBody(lines: readonly DraftLine[]): { lines: RequestLine[] } | null {
+export function draftRequestBody(
+  lines: readonly DraftLine[],
+  options: { clearEmptyPrice?: boolean } = {},
+): { lines: RequestLine[] } | null {
   const body: RequestLine[] = [];
   for (const line of lines) {
     const check = lineQuantity(line);
     const price = linePrice(line);
     if (!check.ok || !price.ok) return null;
-    body.push({ product_id: line.productId, quantity: check.value, ...(price.value !== null ? { unit_price: price.value } : {}) });
+    body.push({
+      product_id: line.productId,
+      quantity: check.value,
+      ...(price.value !== null ? { unit_price: price.value } : options.clearEmptyPrice ? { unit_price: null } : {}),
+    });
   }
   return body.length === 0 ? null : { lines: body };
 }
@@ -303,7 +312,13 @@ export function serverLineProblems(
 // server's messages show always, and replace the client's for the same row.
 export function visibleLineErrors(
   lines: readonly DraftLine[],
-  options: { submitted: boolean; touched: ReadonlySet<string>; server: ServerLineProblems | null },
+  options: {
+    submitted: boolean;
+    touched: ReadonlySet<string>;
+    // 1.0 기능 7: the lines whose unit price the person has left. Separate from `touched` (the quantity), so leaving the price does not show a quantity message.
+    touchedPrices?: ReadonlySet<string>;
+    server: ServerLineProblems | null;
+  },
 ): LineErrors {
   const client = clientLineErrors(lines);
   const rows: Record<string, string> = {};
@@ -317,7 +332,7 @@ export function visibleLineErrors(
     const serverPrice = options.server?.prices?.[line.key];
     const clientPrice = client.prices?.[line.key];
     if (serverPrice !== undefined) prices[line.key] = serverPrice;
-    else if (clientPrice !== undefined && (options.submitted || options.touched.has(line.key))) prices[line.key] = clientPrice;
+    else if (clientPrice !== undefined && (options.submitted || options.touchedPrices?.has(line.key))) prices[line.key] = clientPrice;
   }
   return { list: options.server?.list ?? (options.submitted ? client.list : null), rows, prices };
 }
