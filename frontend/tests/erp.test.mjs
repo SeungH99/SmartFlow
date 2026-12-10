@@ -8,6 +8,7 @@ import {
   parseReceipt,
   parseShipBatch,
   parseSkuPickerPage,
+  parseStockAdjustment,
   parseStockBalancePage,
   parseStockMovementPage,
   stableStringify,
@@ -203,7 +204,7 @@ test("values the contract forbids are unknown: a non-integer or negative quantit
   for (const patch of [{ on_hand: 1.5 }, { reserved: -1 }, { available: null }, { updated_at: "yesterday" }, { updated_at: "" }]) {
     assert.equal(parseStockBalancePage(withRow(balancePage, patch)), null, JSON.stringify(patch));
   }
-  for (const patch of [{ type: "ADJUST" }, { on_hand_delta: 1.5 }, { source: null }, { source: { type: "TRANSFER" } }, { actor: null }, { source: { type: "RECEIPT", receipt_id: "r" } }]) {
+  for (const patch of [{ type: "TRANSFER" }, { on_hand_delta: 1.5 }, { source: null }, { source: { type: "TRANSFER" } }, { actor: null }, { source: { type: "RECEIPT", receipt_id: "r" } }]) {
     assert.equal(parseStockMovementPage(withRow(movementPage, patch)), null, JSON.stringify(patch));
   }
   for (const patch of [{ status: "ARCHIVED" }, { status: "confirmed" }, { line_count: -1 }, { first_product_name: 5 }]) {
@@ -242,6 +243,46 @@ test("a cancelled order detail carries the time, the person and the note; a body
   }
 });
 
+test("an ADJUST movement carries its reason and memo as the source; a bad reason or memo is refused", () => {
+  const adjust = { ...movementRow, type: "ADJUST", on_hand_delta: -6, reserved_delta: 0, source: { type: "ADJUST", reason: "COUNT_DIFF", note: "3층" } };
+  const page = parseStockMovementPage({ ...movementPage, results: [adjust] });
+  assert.equal(page.results[0].type, "ADJUST");
+  assert.equal(page.results[0].onHandDelta, -6);
+  assert.deepEqual(page.results[0].source, { type: "ADJUST", reason: "COUNT_DIFF", note: "3층" });
+  const noMemo = parseStockMovementPage({ ...movementPage, results: [{ ...adjust, source: { type: "ADJUST", reason: "OTHER", note: null } }] });
+  assert.deepEqual(noMemo.results[0].source, { type: "ADJUST", reason: "OTHER", note: null });
+  for (const source of [{ type: "ADJUST", reason: "SOMETHING", note: null }, { type: "ADJUST", note: null }, { type: "ADJUST", reason: "COUNT_DIFF", note: 5 }]) {
+    assert.equal(parseStockMovementPage({ ...movementPage, results: [{ ...adjust, source }] }), null, JSON.stringify(source));
+  }
+});
+
+const adjustmentBody = {
+  product,
+  reason: "COUNT_DIFF",
+  note: null,
+  delta: -6,
+  balance: { on_hand: 124, reserved: 20, available: 104 },
+  movement_id: "99999999-9999-4999-8999-999999999999",
+  created_at: "2026-12-10T00:42:00Z",
+};
+
+test("a stock adjustment response is read, and a body of another shape is refused", () => {
+  assert.deepEqual(parseStockAdjustment(adjustmentBody), {
+    product,
+    reason: "COUNT_DIFF",
+    note: null,
+    delta: -6,
+    balance: { onHand: 124, reserved: 20, available: 104 },
+    movementId: "99999999-9999-4999-8999-999999999999",
+    createdAt: "2026-12-10T00:42:00Z",
+  });
+  assert.equal(parseStockAdjustment({ ...adjustmentBody, note: "메모" }).note, "메모");
+  for (const patch of [{ reason: "x" }, { note: 5 }, { delta: 1.5 }, { delta: "1" }, { created_at: "x" }, { movement_id: "" }, { balance: { on_hand: -1, reserved: 0, available: 0 } }, { balance: null }, { product: null }]) {
+    assert.equal(parseStockAdjustment({ ...adjustmentBody, ...patch }), null, JSON.stringify(patch));
+  }
+  assert.equal(parseStockAdjustment(null), null);
+});
+
 test("a RELEASE movement is a known type and an unknown one is still refused", () => {
   const release = { ...orderMovementRow, type: "RELEASE", on_hand_delta: 0, reserved_delta: -3 };
   const page = parseStockMovementPage({ ...movementPage, results: [release] });
@@ -274,8 +315,8 @@ const table = [
     recheck: cell("invalid-input", true, false, true, "edit"), // D15
   },
   {
-    row: "409 INSUFFICIENT_STOCK and ORDER_STATE_CONFLICT",
-    results: [problem(409, "INSUFFICIENT_STOCK"), problem(409, "ORDER_STATE_CONFLICT")],
+    row: "409 INSUFFICIENT_STOCK, ORDER_STATE_CONFLICT and STOCK_CHANGED",
+    results: [problem(409, "INSUFFICIENT_STOCK"), problem(409, "ORDER_STATE_CONFLICT"), problem(409, "STOCK_CHANGED")],
     first: cell("business-conflict", true, false, true, "reread"),
     recheck: cell("business-conflict", true, false, true, "reread"),
   },
@@ -392,6 +433,7 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "product-create": ["상품 등록", "POST", "products/", "resend", false, "products"],
     "product-update": ["상품 수정", "PATCH", "products/o-1/", "resend", false, "products"],
     "product-delete": ["상품 삭제", "DELETE", "products/o-1/", "resend", false, "products"],
+    "stock-adjust": ["재고 조정", "POST", "stock-balances/o-1/adjust/", "resend", false, "stock"],
   });
   // D18: confirm is done at CONFIRMED or beyond, ship only at SHIPPED. An edit is never read.
   // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect.

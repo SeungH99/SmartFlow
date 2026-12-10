@@ -16,11 +16,12 @@ import { Skeleton, SkeletonGroup } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { BusyRegion } from "@/components/data/busy-region";
 import { apiFetch } from "@/lib/api";
-import { parseStockMovementPage, type StockBalance, type StockMovement } from "@/lib/erp";
+import { parseStockMovementPage, type StockAdjustment, type StockBalance, type StockMovement } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
-import { mergeMovements, movementTypeLabels, readFailureCause, stockMovementsPath } from "@/lib/inventory";
+import { adjustReasonLabels, mergeMovements, movementTypeLabels, readFailureCause, stockMovementsPath } from "@/lib/inventory";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { cn } from "@/lib/utils";
+import { AdjustDialog } from "./adjust-dialog";
 
 // ERP-S03 history panel (DESIGN HistoryPanel, SB S03 sheets). One body, two frames:
 //   docked  from 1024px: a column at the right of the page, 440px from 1280px and 360px from 1024px. It is not modal,
@@ -69,9 +70,16 @@ export type HistoryPanelProps = {
   onClose: () => void;
   // Called after the Sheet closed: put the focus back on the row's history button.
   onRestoreFocus: () => void;
+  // 1.0 기능 3: [재고 조정] at the head of the panel (ADMIN and WAREHOUSE only; the server checks the role again). `baseAt` is when the
+  // list was read from the server (the dialog's 기준 시각). `onAdjusted` tells the screen the server confirmed an adjustment.
+  canAdjust?: boolean;
+  baseAt?: number;
+  onAdjusted?: (adjustment: StockAdjustment | null, productId: string) => void;
+  // The server said the on-hand the dialog saw is old (409 STOCK_CHANGED): the screen sets the list and this panel to the server's numbers.
+  onStockChanged?: (productId: string, current: { onHand: number; reserved: number } | null) => void;
 };
 
-export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onClose, onRestoreFocus }: HistoryPanelProps) {
+export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onClose, onRestoreFocus, canAdjust = false, baseAt = 0, onAdjusted, onStockChanged }: HistoryPanelProps) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const docked = mode !== "sheet";
 
@@ -105,6 +113,10 @@ export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onCl
             narrow={false}
             title={<SheetTitle className="text-panel-title text-strong">재고 변경 이력</SheetTitle>}
             onClose={onClose}
+            canAdjust={canAdjust}
+            baseAt={baseAt}
+            onAdjusted={onAdjusted}
+            onStockChanged={onStockChanged}
           />
         </SheetContent>
       </Sheet>
@@ -136,6 +148,10 @@ export function HistoryPanel({ open, row, pending, orgId, mode, focusToken, onCl
           </h2>
         }
         onClose={onClose}
+        canAdjust={canAdjust}
+        baseAt={baseAt}
+        onAdjusted={onAdjusted}
+        onStockChanged={onStockChanged}
       />
     </aside>
   );
@@ -148,12 +164,19 @@ type PanelBodyProps = {
   narrow: boolean;
   title: ReactNode;
   onClose: () => void;
+  canAdjust: boolean;
+  baseAt: number;
+  onAdjusted?: (adjustment: StockAdjustment | null, productId: string) => void;
+  onStockChanged?: (productId: string, current: { onHand: number; reserved: number } | null) => void;
 };
 
-function PanelBody({ row, pending, orgId, narrow, title, onClose }: PanelBodyProps) {
+function PanelBody({ row, pending, orgId, narrow, title, onClose, canAdjust, baseAt, onAdjusted, onStockChanged }: PanelBodyProps) {
   const pad = narrow ? "p-4" : "p-6";
   const { product } = row;
   const history = useHistory(orgId, product.id);
+  // The adjust dialog: opened by [재고 조정], remade (token) each time it opens so it starts empty with the current server numbers.
+  const [adjust, setAdjust] = useState<{ open: boolean; token: number } | null>(null);
+  const adjustButton = useRef<HTMLButtonElement>(null);
   // The server says this product is not in this organization (or is gone): nothing about it is shown, not even the
   // SKU, name and numbers the list had (DESIGN HistoryPanel: 404 shows no object information).
   const hidden = history.error instanceof ReadError && history.error.problem?.status === 404;
@@ -169,10 +192,41 @@ function PanelBody({ row, pending, orgId, narrow, title, onClose }: PanelBodyPro
             </p>
           )}
         </div>
-        <Button variant="ghost" size="icon" aria-label="이력 패널 닫기" onClick={onClose}>
-          <Icon icon={X} />
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          {canAdjust && !hidden && (
+            <Button
+              ref={adjustButton}
+              size="sm"
+              data-slot="adjust-button"
+              onClick={() => setAdjust((current) => ({ open: true, token: (current?.token ?? 0) + 1 }))}
+            >
+              재고 조정
+            </Button>
+          )}
+          <Button variant="ghost" size="icon" aria-label="이력 패널 닫기" onClick={onClose}>
+            <Icon icon={X} />
+          </Button>
+        </div>
       </div>
+      {adjust && canAdjust && (
+        <AdjustDialog
+          key={adjust.token}
+          open={adjust.open}
+          onOpenChange={(next) => setAdjust((current) => (current ? { ...current, open: next } : current))}
+          row={row}
+          baseAt={baseAt}
+          onAdjusted={(adjustment) => {
+            setAdjust((current) => (current ? { ...current, open: false } : current));
+            onAdjusted?.(adjustment, product.id);
+          }}
+          onStockChanged={(current) => onStockChanged?.(product.id, current)}
+          onCloseAutoFocus={(event) => {
+            // The focus goes back to [재고 조정] (SB-ERP-S03-1440-adjust 2번).
+            event.preventDefault();
+            adjustButton.current?.focus();
+          }}
+        />
+      )}
       <div className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-auto", pad)}>
         {hidden ? (
           <div data-slot="history-not-found" className="grid gap-1">
@@ -183,7 +237,7 @@ function PanelBody({ row, pending, orgId, narrow, title, onClose }: PanelBodyPro
           <>
             <Summary row={row} pending={pending} />
             {/* A new product starts a new list: the key resets the loaded count and the focus bookkeeping. */}
-            <HistoryList key={product.id} history={history} orgId={orgId} narrow={narrow} />
+            <HistoryList key={product.id} history={history} orgId={orgId} narrow={narrow} canAdjust={canAdjust} />
           </>
         )}
       </div>
@@ -253,7 +307,7 @@ function useHistory(orgId: string, productId: string) {
 
 type History = ReturnType<typeof useHistory>;
 
-function HistoryList({ history, orgId, narrow }: { history: History; orgId: string; narrow: boolean }) {
+function HistoryList({ history, orgId, narrow, canAdjust }: { history: History; orgId: string; narrow: boolean; canAdjust: boolean }) {
   const toast = useToast();
 
   const rows = mergeMovements((history.data?.pages ?? []).map((page) => page.results));
@@ -364,7 +418,11 @@ function HistoryList({ history, orgId, narrow }: { history: History; orgId: stri
       {rows.length > 0 && !history.hasNextPage && loadedMore && (
         <p role="status" className="text-muted">모든 이력을 표시했습니다</p>
       )}
-      <p className="text-muted">수량을 잘못 입력했다면 관리자에게 알려 주세요.</p>
+      {/* ADMIN and WAREHOUSE have [재고 조정] (1.0 기능 3), so for them the line points there; the others still ask the administrator.
+          The adjust chapters do not redraw this line: the wording for the roles that can adjust is Claude's. */}
+      <p className="text-muted">
+        {canAdjust ? "수량이 실제와 다르면 [재고 조정]으로 맞추세요." : "수량을 잘못 입력했다면 관리자에게 알려 주세요."}
+      </p>
     </>
   );
 }
@@ -405,6 +463,7 @@ function Reference({ movement, orgId }: { movement: StockMovement; orgId: string
       </a>
     );
   }
+  if (source.type === "ADJUST") return <span className="text-default">{adjustReasonLabels[source.reason]}</span>;
   return source.receiptNo ? (
     <span className="font-mono text-mono-sm whitespace-nowrap text-default">{source.receiptNo}</span>
   ) : null;
@@ -421,7 +480,8 @@ function HistoryItem({
   narrow: boolean;
   itemRef: Ref<HTMLLIElement>;
 }) {
-  const hasReference = movement.source.type === "SALES_ORDER" || Boolean(movement.source.receiptNo);
+  const { source } = movement;
+  const hasReference = source.type === "SALES_ORDER" || source.type === "ADJUST" || Boolean(source.receiptNo);
   return (
     <li
       ref={itemRef}
@@ -443,6 +503,11 @@ function HistoryItem({
       <span className="col-span-full text-caption text-subtle">
         {movement.actor.displayName} · <KoreaTime value={movement.occurredAt} style="detail" />
       </span>
+      {source.type === "ADJUST" && source.note && (
+        <span data-slot="adjust-note" className="col-span-full break-words text-caption text-muted">
+          {`메모: ${source.note}`}
+        </span>
+      )}
     </li>
   );
 }

@@ -53,11 +53,16 @@ export type StockBalance = {
   isActive: boolean;
 };
 
-export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE";
+export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST";
+
+// 1.0 기능 3: the four reasons of a stock adjustment (the server's values; inventory.ts has the words).
+export type AdjustReason = "OPENING_STOCK" | "COUNT_DIFF" | "DAMAGE_LOSS" | "OTHER";
 
 export type MovementSource =
   | { type: "RECEIPT"; receiptId: string; receiptNo: string }
-  | { type: "SALES_ORDER"; orderId: string; orderLineId: string; orderNo: string };
+  | { type: "SALES_ORDER"; orderId: string; orderLineId: string; orderNo: string }
+  // An adjustment has no document: its reason and memo stand in for it. `note` is null when the person left the memo empty.
+  | { type: "ADJUST"; reason: AdjustReason; note: string | null };
 
 export type StockMovement = {
   id: string;
@@ -122,7 +127,12 @@ export type Page<T> = {
 };
 
 const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "SHIPPED", "CANCELLED"];
-const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE"];
+const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE", "ADJUST"];
+export const adjustReasons: readonly AdjustReason[] = ["OPENING_STOCK", "COUNT_DIFF", "DAMAGE_LOSS", "OTHER"];
+
+export function isAdjustReason(value: unknown): value is AdjustReason {
+  return typeof value === "string" && (adjustReasons as readonly string[]).includes(value);
+}
 
 export function isOrderStatus(value: unknown): value is OrderStatus {
   return typeof value === "string" && orderStatuses.includes(value);
@@ -178,6 +188,11 @@ function parseMovementSource(data: unknown): MovementSource | null {
     if (!isText(data.order_id) || !isText(data.order_line_id) || !isText(data.order_no)) return null;
     return { type: "SALES_ORDER", orderId: data.order_id, orderLineId: data.order_line_id, orderNo: data.order_no };
   }
+  if (data.type === "ADJUST") {
+    const note = data.note ?? null;
+    if (!isAdjustReason(data.reason) || (note !== null && typeof note !== "string")) return null;
+    return { type: "ADJUST", reason: data.reason, note };
+  }
   return null;
 }
 
@@ -200,6 +215,39 @@ export function parseStockMovement(data: unknown): StockMovement | null {
     actor: { userId: actor.user_id, displayName: actor.display_name },
     occurredAt: data.occurred_at,
     source,
+  };
+}
+
+// The 200 body of a stock adjustment: the balance the server holds after it and the movement it wrote.
+export type StockAdjustment = {
+  product: Product;
+  reason: AdjustReason;
+  note: string | null;
+  // The signed change of the on-hand quantity (the ADJUST movement's on_hand_delta).
+  delta: number;
+  balance: { onHand: number; reserved: number; available: number };
+  movementId: string;
+  createdAt: string;
+};
+
+export function parseStockAdjustment(data: unknown): StockAdjustment | null {
+  if (!isRecord(data) || !isText(data.movement_id)) return null;
+  const product = parseProduct(data.product);
+  const balance = data.balance;
+  const note = data.note ?? null;
+  if (!product || !isAdjustReason(data.reason) || (note !== null && typeof note !== "string") || !isInteger(data.delta) ||
+      !isTimestamp(data.created_at) || !isRecord(balance) || !isCount(balance.on_hand) || !isCount(balance.reserved) ||
+      !isCount(balance.available)) {
+    return null;
+  }
+  return {
+    product,
+    reason: data.reason,
+    note,
+    delta: data.delta,
+    balance: { onHand: balance.on_hand, reserved: balance.reserved, available: balance.available },
+    movementId: data.movement_id,
+    createdAt: data.created_at,
   };
 }
 
@@ -328,7 +376,7 @@ export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSumma
 
 export type WriteActionName =
   | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "rewrite"
-  | "product-create" | "product-update" | "product-delete";
+  | "product-create" | "product-update" | "product-delete" | "stock-adjust";
 
 // Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
 // (D16): the stock screen, the order list, or the order's own detail.
@@ -399,6 +447,12 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
   "product-delete": {
     label: "상품 삭제", method: "DELETE", path: (target) => `products/${encodeURIComponent(target)}/`, recheck: "resend",
     leaveMarker: false, conflictDestination: "products",
+  },
+  // 1.0 기능 3: 재고 조정. 대상은 상품 id다(상품마다 보류 요청이 따로다). 결과 확인은 같은 키로 다시 보낸다(서버가 키로 먼저 찾아 같은 응답을
+  // 준다. 그사이 입고가 있었다면 다시 보낸 요청은 STOCK_CHANGED가 아니라 저장된 첫 응답을 받는다).
+  "stock-adjust": {
+    label: "재고 조정", method: "POST", path: (target) => `stock-balances/${encodeURIComponent(target)}/adjust/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "stock",
   },
   ship: {
     label: "출고", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/ship/`,
@@ -500,7 +554,7 @@ function classifyFirst(result: ApiResult): Cell {
     case "problem": {
       const { problem } = result;
       if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit");
-      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT")) return settled("business-conflict", "reread");
+      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "STOCK_CHANGED")) return settled("business-conflict", "reread");
       // User decision 2026-12-08 (SB-09-2 number 4): the first send found the key taken by another body. The stored
       // request is dropped, the form is free with its input, and the next submit is a new request with a new key. This
       // replaces the open-items 75 row for the first send. The result check (below) keeps its own row.
@@ -535,7 +589,7 @@ function classifyRecheck(result: ApiResult): Cell {
     case "problem": {
       const { problem } = result;
       if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit"); // D15
-      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT")) return settled("business-conflict", "reread");
+      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "STOCK_CHANGED")) return settled("business-conflict", "reread");
       // D16: the original request is on the server with another body. Show where it can be seen.
       if (matches(problem, 409, "IDEMPOTENCY_KEY_CONFLICT")) {
         return { ...settled("key-conflict", "navigate"), leaveMarker: true };

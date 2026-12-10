@@ -8,7 +8,7 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
 from catalog.models import Product
-from inventory.models import MovementType, Receipt, StockMovement
+from inventory.models import MovementType, Receipt
 from organizations.models import Membership, Organization, Role, User
 
 BEFORE = "0002_stockmovement_order_line_fk"
@@ -56,9 +56,10 @@ def test_receipt_no_migration_fills_existing_rows_in_creation_order_per_org_and_
         product_a = Product.objects.create(org=org_a, sku="MIG-1", name="가상 상품 A")
         product_b = Product.objects.create(org=org_b, sku="MIG-1", name="가상 상품 B")
 
-        old_receipt = MigrationExecutor(connection).loader.project_state([("inventory", BEFORE)]).apps.get_model(
-            "inventory", "Receipt"
-        )
+        old_apps = MigrationExecutor(connection).loader.project_state([("inventory", BEFORE)]).apps
+        old_receipt = old_apps.get_model("inventory", "Receipt")
+        # 지금 모델에는 이 시점의 DB에 없는 열(inventory 0005의 사유와 메모)이 있으므로 이 시점의 모델로 원장 행을 만든다.
+        old_movement = old_apps.get_model("inventory", "StockMovement")
         # 생성 순서가 아니라 received_at 순서로 번호가 붙는지 보려고 일부러 섞어서 넣는다.
         plan = [
             ("a-2027", org_a, product_a, utc(2027, 1, 1, 0, 30)),
@@ -72,13 +73,13 @@ def test_receipt_no_migration_fills_existing_rows_in_creation_order_per_org_and_
                 org_id=org.id, product_id=product.id, quantity=1, received_by_user_id=user.id, received_at=at
             )
         # 원장이 입고를 참조하는 상태에서도 열 추가와 유일 제약 추가가 한 번에 되는지 본다.
-        StockMovement.objects.create(
-            org=org_a,
-            product=product_a,
+        old_movement.objects.create(
+            org_id=org_a.id,
+            product_id=product_a.id,
             type=MovementType.RECEIPT,
             on_hand_delta=1,
             reserved_delta=0,
-            actor_user=user,
+            actor_user_id=user.id,
             receipt_id=rows["a-2026-early"].id,
         )
 
@@ -98,7 +99,7 @@ def test_receipt_no_migration_fills_existing_rows_in_creation_order_per_org_and_
         assert "receipt_no" not in {column[0] for column in receipt_columns()}
         assert not any(name == "receipt_org_receipt_no_uniq" for name, _ in receipt_constraints())
         assert old_receipt.objects.count() == 4
-        assert StockMovement.objects.count() == 1
+        assert old_movement.objects.count() == 1
 
         # 다시 적용하면 같은 번호가 같은 순서로 다시 채워진다.
         call_command("migrate", "inventory", verbosity=0)

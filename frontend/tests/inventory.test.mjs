@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  adjustLeaveSummary,
+  adjustReasonLabels,
+  adjustReasonOptions,
+  belowReservedCode,
+  confirmedOrdersOfSkuHref,
   mergeMovements,
   movementTypeLabels,
   readFailureCause,
@@ -9,6 +14,7 @@ import {
   receiptFlashKey,
   receiptFlashTtlMs,
   receiptFormPath,
+  readCountedInput,
   receiptLeaveSummary,
   saveReceiptFlash,
   skuPickerPageSize,
@@ -63,7 +69,7 @@ test("history path: product_id and 20 rows, the cursor only when there is one, o
 });
 
 test("movement type words", () => {
-  assert.deepEqual(movementTypeLabels, { RECEIPT: "입고", RESERVE: "확정 예약", SHIP: "출고", RELEASE: "예약 해제" });
+  assert.deepEqual(movementTypeLabels, { RECEIPT: "입고", RESERVE: "확정 예약", SHIP: "출고", RELEASE: "예약 해제", ADJUST: "재고 조정" });
 });
 
 test("mergeMovements keeps the first of each id and the order", () => {
@@ -167,4 +173,37 @@ test("SKU picker read: stock balances with q and stock_state, 8 a page (Decision
   assert.equal(skuPickerPath(orgId, { q: " 머그 ", status: "available" }), `${base}&q=%EB%A8%B8%EA%B7%B8&stock_state=AVAILABLE`);
   assert.equal(skuPickerPath(orgId, { status: "out", cursor: "Ab-_9Zz" }), `${base}&stock_state=OUT_OF_STOCK&cursor=Ab-_9Zz`);
   assert.match(skuPickerPath(orgId, { q: "A&B=1" }), /q=A%26B%3D1$/);
+});
+
+test("the four adjustment reasons have their words, in the order of the radio group", () => {
+  assert.deepEqual(adjustReasonOptions, ["OPENING_STOCK", "COUNT_DIFF", "DAMAGE_LOSS", "OTHER"]);
+  assert.deepEqual(adjustReasonOptions.map((reason) => adjustReasonLabels[reason]), ["기초재고", "실사 차이", "파손·분실", "기타"]);
+});
+
+test("the counted quantity is read as digits only, with spaces and commas allowed, up to the storage limit", () => {
+  assert.deepEqual(readCountedInput(""), { kind: "empty" });
+  assert.deepEqual(readCountedInput("   "), { kind: "empty" });
+  assert.deepEqual(readCountedInput("124"), { kind: "ok", value: 124 });
+  assert.deepEqual(readCountedInput(" 1,594 "), { kind: "ok", value: 1594 });
+  assert.deepEqual(readCountedInput("0"), { kind: "ok", value: 0 });
+  assert.deepEqual(readCountedInput("007"), { kind: "ok", value: 7 });
+  assert.deepEqual(readCountedInput("2147483647"), { kind: "ok", value: 2147483647 });
+  for (const text of ["2147483648", "-6", "1.5", "12a", "1e3", "０１", "99999999999"]) {
+    assert.deepEqual(readCountedInput(text), { kind: "invalid" }, text);
+  }
+});
+
+test("the below-reserved case is told by the server's code, not by its sentence", () => {
+  assert.equal(belowReservedCode, "BELOW_RESERVED");
+});
+
+test("the link to a SKU's confirmed orders carries the status and the SKU as the search", () => {
+  assert.equal(confirmedOrdersOfSkuHref("org/1", "TWL-4080-GY"), "/o/org%2F1/orders?status=CONFIRMED&q=TWL-4080-GY");
+});
+
+test("the leave summary names what is typed", () => {
+  assert.equal(adjustLeaveSummary({ counted: "124", reason: "COUNT_DIFF", note: "" }), "입력 중인 재고 조정(실사 124개 · 실사 차이)");
+  assert.equal(adjustLeaveSummary({ counted: "", reason: "OTHER", note: "x" }), "입력 중인 재고 조정(기타)");
+  assert.equal(adjustLeaveSummary({ counted: "5", reason: null, note: "" }), "입력 중인 재고 조정(실사 5개)");
+  assert.equal(adjustLeaveSummary({ counted: "", reason: null, note: "메모" }), "재고 조정에 입력한 내용");
 });

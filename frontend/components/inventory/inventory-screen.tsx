@@ -16,8 +16,8 @@ import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { apiFetch, type Problem } from "@/lib/api";
-import { canRegisterReceipt } from "@/lib/auth";
-import { parseReceipt, parseStockBalancePage, type Page, type Receipt, type StockBalance } from "@/lib/erp";
+import { canAdjustStock, canRegisterReceipt } from "@/lib/auth";
+import { parseReceipt, parseStockBalancePage, type Page, type Receipt, type StockAdjustment, type StockBalance } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import {
   readFailureCause,
@@ -348,6 +348,40 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     }
   }
 
+  // The server confirmed a stock adjustment (1.0 기능 3): the row's numbers become the server's at once, the lists and the open history are
+  // read again behind it (the adjustment row is at the top of the history), the row is marked and the status line says so.
+  function confirmAdjustment(adjustment: StockAdjustment | null, adjustedId: string) {
+    if (adjustment) applyServerBalance(adjustedId, adjustment.balance);
+    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-balances") });
+    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-movements", adjustedId) });
+    marks.mark([adjustedId]);
+    toast("재고를 조정했습니다");
+  }
+
+  // The server's numbers for one product (a confirmed adjustment, or the current ones a 409 STOCK_CHANGED carried): every cached list and
+  // the open panel's own row take them at once. The panel keeps a snapshot of its row for when a re-read drops the row (a filter, a page),
+  // so the snapshot is set too: otherwise the next save would send the old on-hand and meet a second 409.
+  function applyServerBalance(productId: string, numbers: { onHand: number; reserved: number }) {
+    const { onHand, reserved } = numbers;
+    const available = onHand - reserved;
+    queryClient.setQueriesData<Page<StockBalance>>({ queryKey: queryKey(scope, "stock-balances") }, (old) =>
+      old
+        ? { ...old, results: old.results.map((row) => (row.product.id === productId ? { ...row, onHand, reserved, available } : row)) }
+        : old,
+    );
+    setPanel((current) =>
+      current && current.row.product.id === productId ? { ...current, row: { ...current.row, onHand, reserved, available } } : current,
+    );
+  }
+
+  // 409 STOCK_CHANGED: the dialog already shows the new numbers; the list and the panel follow, and both are read again behind it. Without
+  // the server's numbers (null) they are only read again.
+  function stockChanged(changedId: string, current: { onHand: number; reserved: number } | null) {
+    if (current) applyServerBalance(changedId, current);
+    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-balances") });
+    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-movements", changedId) });
+  }
+
   // The server confirmed the receipt: the two numbers become the confirmed ones at once, the lists are read again
   // behind it (not busy), the row is marked, and the status line says so.
   function confirmReceipt(receipt: Receipt) {
@@ -515,6 +549,10 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
           onRestoreFocus={() => {
             if (restore.current) focusHistoryButton(restore.current);
           }}
+          canAdjust={canAdjustStock(organization.role)}
+          baseAt={query.dataUpdatedAt}
+          onAdjusted={confirmAdjustment}
+          onStockChanged={stockChanged}
         />
       )}
     </div>

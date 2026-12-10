@@ -19,6 +19,7 @@ export const problemCodes = [
   "PRODUCT_HAS_RESERVATION",
   "PRODUCT_HAS_HISTORY",
   "PRODUCT_INACTIVE",
+  "STOCK_CHANGED",
   "STORAGE_BUSY",
   "STORAGE_INTEGRITY_ERROR",
   "INTERNAL_ERROR",
@@ -26,7 +27,8 @@ export const problemCodes = [
 
 export type ProblemCode = (typeof problemCodes)[number];
 
-export type FieldError = { field: string; message: string };
+// `code` is present only on an error the screen must tell by value, not by its sentence (1.0 기능 3: BELOW_RESERVED on /counted_quantity).
+export type FieldError = { field: string; message: string; code?: string };
 
 // One row of the INSUFFICIENT_STOCK shortage list (API spec section 6): the quantity asked for
 // and the quantity that was sellable when the server decided.
@@ -44,6 +46,10 @@ export type StateConflict = {
 // 409 PRODUCT_INACTIVE (1.0 기능 2, D3): the draft holds products that are switched off. `products` lists them (id and SKU).
 export type InactiveProduct = { id: string; sku: string };
 
+// 409 STOCK_CHANGED (1.0 기능 3, D6): the on-hand the screen saw (`expectedOnHand`) is not the server's now. The numbers are the
+// server's current ones and `asOf` is the time it read them (UTC ISO 8601).
+export type StockChange = { expectedOnHand: number; currentOnHand: number; currentReserved: number; asOf: string };
+
 // ship-batch reports one StateConflict per order that did not match, in `conflicts`.
 export type BatchConflict = StateConflict & { id: string };
 
@@ -60,7 +66,8 @@ type ProblemText = {
 // Extension fields are present only when the body carried them in the documented shape. A
 // field with a wrong shape is dropped as a whole and the problem itself is kept.
 export type Problem =
-  | (ProblemText & { code: "INVALID_INPUT"; errors: FieldError[] })
+  // `reservedQuantity`: the 400 BELOW_RESERVED of a stock adjustment says how many confirmed orders reserve (the server's number).
+  | (ProblemText & { code: "INVALID_INPUT"; errors: FieldError[]; reservedQuantity?: number })
   | (ProblemText & { code: "INSUFFICIENT_STOCK"; shortages?: Shortage[] })
   | (ProblemText & {
       code: "ORDER_STATE_CONFLICT";
@@ -70,10 +77,16 @@ export type Problem =
   // 409 PRODUCT_HAS_RESERVATION: confirmed orders still reserve `reservedQuantity` of the product (turning it off is refused).
   | (ProblemText & { code: "PRODUCT_HAS_RESERVATION"; reservedQuantity?: number })
   | (ProblemText & { code: "PRODUCT_INACTIVE"; products?: InactiveProduct[] })
+  | (ProblemText & { code: "STOCK_CHANGED"; stockChange?: StockChange })
   | (ProblemText & {
       code: Exclude<
         ProblemCode,
-        "INVALID_INPUT" | "INSUFFICIENT_STOCK" | "ORDER_STATE_CONFLICT" | "PRODUCT_HAS_RESERVATION" | "PRODUCT_INACTIVE"
+        | "INVALID_INPUT"
+        | "INSUFFICIENT_STOCK"
+        | "ORDER_STATE_CONFLICT"
+        | "PRODUCT_HAS_RESERVATION"
+        | "PRODUCT_INACTIVE"
+        | "STOCK_CHANGED"
       >;
     });
 
@@ -170,6 +183,14 @@ function parseBatchConflicts(value: unknown): BatchConflict[] | undefined {
   return rows;
 }
 
+function parseStockChange(body: Record<string, unknown>): StockChange | null {
+  const { expected_on_hand: expected, current_on_hand: current, current_reserved: reserved, as_of: asOf } = body;
+  if (!isCount(expected) || !isCount(current) || !isCount(reserved) || typeof asOf !== "string" || Number.isNaN(Date.parse(asOf))) {
+    return null;
+  }
+  return { expectedOnHand: expected, currentOnHand: current, currentReserved: reserved, asOf };
+}
+
 export function parseProblem(status: number, body: unknown): Problem | null {
   if (!isRecord(body) || !isProblemCode(body.code)) return null;
 
@@ -181,7 +202,13 @@ export function parseProblem(status: number, body: unknown): Problem | null {
 
   if (body.code === "INVALID_INPUT") {
     const errors = Array.isArray(body.errors) ? body.errors.filter(isFieldError) : [];
-    return { code: body.code, ...text, errors: errors.map(({ field, message }) => ({ field, message })) };
+    const parsed = errors.map(({ field, message, code }) => ({ field, message, ...(typeof code === "string" ? { code } : {}) }));
+    return {
+      code: body.code,
+      ...text,
+      errors: parsed,
+      ...(isCount(body.reserved_quantity) ? { reservedQuantity: body.reserved_quantity } : {}),
+    };
   }
   if (body.code === "INSUFFICIENT_STOCK") {
     const shortages = parseShortages(body.shortages);
@@ -205,6 +232,10 @@ export function parseProblem(status: number, body: unknown): Problem | null {
   if (body.code === "PRODUCT_INACTIVE") {
     const products = parseInactiveProducts(body.products);
     return products ? { code: body.code, ...text, products } : { code: body.code, ...text };
+  }
+  if (body.code === "STOCK_CHANGED") {
+    const stockChange = parseStockChange(body);
+    return stockChange ? { code: body.code, ...text, stockChange } : { code: body.code, ...text };
   }
   return { code: body.code, ...text };
 }

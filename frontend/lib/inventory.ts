@@ -2,7 +2,7 @@
 // Pure and erasable TypeScript: node --test imports it directly (relative imports with the .ts extension, no enum).
 
 import { historyPageSize, inventoryListSchema, toApiQuery, type ListState } from "./list-query.ts";
-import type { MovementType, StockMovement } from "./erp.ts";
+import type { AdjustReason, MovementType, StockMovement } from "./erp.ts";
 
 function base(orgId: string): string {
   return `/api/v1/organizations/${encodeURIComponent(orgId)}/`;
@@ -25,13 +25,24 @@ export function stockMovementsPath(orgId: string, productId: string, cursor: str
   return `${base(orgId)}stock-movements/?${query.toString()}`;
 }
 
-// DESIGN HistoryPanel: the change type is one of four words (the API value stays out of the screen).
+// DESIGN HistoryPanel: the change type is one of five words (the API value stays out of the screen).
 export const movementTypeLabels: Record<MovementType, string> = {
   RECEIPT: "입고",
   RESERVE: "확정 예약",
   SHIP: "출고",
   RELEASE: "예약 해제",
+  ADJUST: "재고 조정",
 };
+
+// 1.0 기능 3 (SB-ERP-S03-1440-adjust 5번): the four reasons, in the order of the radio group. A history row reads 「재고 조정 · 실사 차이」.
+export const adjustReasonLabels: Record<AdjustReason, string> = {
+  OPENING_STOCK: "기초재고",
+  COUNT_DIFF: "실사 차이",
+  DAMAGE_LOSS: "파손·분실",
+  OTHER: "기타",
+};
+
+export const adjustReasonOptions: readonly AdjustReason[] = ["OPENING_STOCK", "COUNT_DIFF", "DAMAGE_LOSS", "OTHER"];
 
 // Rows from several pages in order, each id once. The dedup is defensive only: cursor pages do not drift when new movements
 // arrive, so the same movement is not expected on two pages.
@@ -220,4 +231,48 @@ export function receiptLeaveSummary(sku: string | null, quantityText: string): s
   if (sku) return `입력 중인 입고(${sku})`;
   if (quantity) return `입력 중인 입고(수량 ${quantity}개)`;
   return "입고 등록에 입력한 내용";
+}
+
+// ---------------------------------------------------------------------------------------------
+// The stock adjustment dialog (ERP-S03, 1.0 기능 3: SB-ERP-S03-1440-adjust, -390-adjust).
+
+// The server's bounds (backend inventory.models.STOCK_LIMIT and MAX_ADJUST_NOTE).
+export const stockLimit = 2147483647;
+export const adjustNoteMaxLength = 200;
+
+// The counted quantity as the person typed it: digits, with spaces and thousands commas allowed. Nothing else is a number.
+export type CountedInput = { kind: "empty" } | { kind: "invalid" } | { kind: "ok"; value: number };
+
+export function readCountedInput(text: string): CountedInput {
+  const compact = text.replace(/[\s,]/gu, "");
+  if (compact === "") return { kind: "empty" };
+  if (!/^\d{1,10}$/u.test(compact)) return { kind: "invalid" };
+  const value = Number(compact);
+  return value > stockLimit ? { kind: "invalid" } : { kind: "ok", value };
+}
+
+export const adjustRequiredMessages = {
+  counted: "실사 수량을 입력하세요",
+  reason: "사유를 고르세요",
+  note: "사유가 기타이면 메모를 입력하세요",
+} as const;
+
+export const adjustInvalidMessage = "실사 수량은 0 이상의 정수로 입력하세요";
+
+// The `code` of the server's 400 on /counted_quantity when the count is below what confirmed orders reserve (1.0 계획 3-B). The screen shows
+// the link to the SKU's confirmed orders by this code, not by the sentence. Whether the count is below the reserved quantity, or the same as
+// the current one, is the server's decision: the numbers the screen holds can be old.
+export const belowReservedCode = "BELOW_RESERVED";
+
+// The SKU's confirmed orders: the order list with the confirmed filter and the SKU as the search (it matches an order number or an item SKU).
+export function confirmedOrdersOfSkuHref(orgId: string, sku: string): string {
+  const query = new URLSearchParams({ status: "CONFIRMED", q: sku });
+  return `/o/${encodeURIComponent(orgId)}/orders?${query.toString()}`;
+}
+
+// What is lost when the dialog closes with input in it (SB-09-1 입력 폐기 확인).
+export function adjustLeaveSummary(input: { counted: string; reason: AdjustReason | null; note: string }): string {
+  const counted = input.counted.trim();
+  const parts = [counted ? `실사 ${counted}개` : "", input.reason ? adjustReasonLabels[input.reason] : ""].filter(Boolean);
+  return parts.length > 0 ? `입력 중인 재고 조정(${parts.join(" · ")})` : "재고 조정에 입력한 내용";
 }
