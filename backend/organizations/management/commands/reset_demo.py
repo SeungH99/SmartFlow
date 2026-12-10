@@ -19,11 +19,13 @@ from django.db.models import Count
 from django.utils import timezone
 
 from catalog.models import Product, normalize_sku
+from customers.models import Customer
 from idempotency.models import IdempotencyRecord
 from inventory import services as inventory_services
 from inventory.models import Receipt, StockBalance, StockMovement
 from organizations.management.commands.seed_demo import (
     DEMO_ACCOUNTS,
+    DEMO_CUSTOMERS,
     DEMO_ORGANIZATIONS,
     DEMO_PRODUCTS,
 )
@@ -52,21 +54,22 @@ RECEIPTS = {
         ("CUP-200-WH", 40, 167),
     ),
 }
-# 주문: (상태, 품목 [(SKU, 수량)], 작성, 확정, 출고). 시각은 몇 시간 전이고 DRAFT는 확정, 출고가 None이다.
+# 주문: (상태, 품목 [(SKU, 수량)], 작성, 확정, 출고, 거래처 이름). 시각은 몇 시간 전이고 DRAFT는 확정, 출고가 None이다.
+# 거래처 이름은 seed_demo의 DEMO_CUSTOMERS에 있는 이름이고 None이면 거래처 없음이다(거래처는 선택 항목이라 없는 주문도 둔다).
 # 주문 번호는 이 순서대로 SO-{연도}-000001부터 붙는다. DRAFT 한 건은 재고 없는 상품을 담아 확정하면 409가 나온다.
 ORDERS = {
     "a": (
-        (OrderStatus.SHIPPED, (("TWL-4080-GY", 20), ("MUG-350-CR", 10)), 120, 119, 96),
-        (OrderStatus.SHIPPED, (("PLW-5070-BG", 5), ("PLT-26-WH", 12)), 96, 95, 72),
-        (OrderStatus.CONFIRMED, (("TWL-4080-GY", 30), ("BSK-RTN-M", 8)), 50, 49, None),
-        (OrderStatus.CONFIRMED, (("MUG-350-CR", 25),), 30, 28, None),
-        (OrderStatus.DRAFT, (("TWL-4080-GY", 10), ("PLW-5070-BG", 4), ("RUG-120-NV", 3)), 20, None, None),
-        (OrderStatus.DRAFT, (("PLT-26-WH", 6),), 2, None, None),
+        (OrderStatus.SHIPPED, (("TWL-4080-GY", 20), ("MUG-350-CR", 10)), 120, 119, 96, "해든유통(가상)"),
+        (OrderStatus.SHIPPED, (("PLW-5070-BG", 5), ("PLT-26-WH", 12)), 96, 95, 72, "모아마트 본점(가상)"),
+        (OrderStatus.CONFIRMED, (("TWL-4080-GY", 30), ("BSK-RTN-M", 8)), 50, 49, None, "하늘정원(가상)"),
+        (OrderStatus.CONFIRMED, (("MUG-350-CR", 25),), 30, 28, None, None),
+        (OrderStatus.DRAFT, (("TWL-4080-GY", 10), ("PLW-5070-BG", 4), ("RUG-120-NV", 3)), 20, None, None, "청솔리빙(가상)"),
+        (OrderStatus.DRAFT, (("PLT-26-WH", 6),), 2, None, None, None),
     ),
     "b": (
-        (OrderStatus.SHIPPED, (("CUP-200-WH", 15), ("TWL-4080-GY", 10)), 110, 108, 90),
-        (OrderStatus.CONFIRMED, (("TWL-4080-GY", 20),), 40, 38, None),
-        (OrderStatus.DRAFT, (("CUP-200-WH", 5), ("MAT-6090-GR", 2)), 6, None, None),
+        (OrderStatus.SHIPPED, (("CUP-200-WH", 15), ("TWL-4080-GY", 10)), 110, 108, 90, "미소유통(가상)"),
+        (OrderStatus.CONFIRMED, (("TWL-4080-GY", 20),), 40, 38, None, "다온마트(가상)"),
+        (OrderStatus.DRAFT, (("CUP-200-WH", 5), ("MAT-6090-GR", 2)), 6, None, None, None),
     ),
 }
 
@@ -150,7 +153,7 @@ class Command(BaseCommand):
         SalesOrder.objects.filter(org_id__in=org_ids).delete()
 
     def restore_catalog(self, org_ids):
-        """조직 이름, 상품 목록과 이름, 잔고를 시드 상태로 되돌린다(잔고 0, 예약 0)."""
+        """조직 이름, 상품 목록과 이름, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
         scenario_start = timezone.now() - datetime.timedelta(hours=170)
         for key, (org_id, name) in DEMO_ORGANIZATIONS.items():
             Organization.objects.filter(pk=org_id).update(name=name)
@@ -160,6 +163,14 @@ class Command(BaseCommand):
             Product.objects.filter(org_id=org_id).exclude(sku__in=skus).delete()
             for sku, product_name in DEMO_PRODUCTS[key]:
                 Product.objects.filter(org_id=org_id, sku=normalize_sku(sku)).update(name=product_name)
+            # 방문자가 만들거나 바꾼 거래처를 시드 상태로 되돌린다. 주문은 앞에서 지웠으므로 거래처를 지울 수 있다.
+            # seed_demo가 시드 이름의 거래처를 모두 만들어 둔 뒤이므로, 이름을 바꿔 둔 거래처는 시드 이름 목록에서 빠져 지워진다.
+            seeded_names = [name for name, _, _, _ in DEMO_CUSTOMERS[key]]
+            Customer.objects.filter(org_id=org_id).exclude(name__in=seeded_names).delete()
+            for name, contact_name, contact_memo, is_active in DEMO_CUSTOMERS[key]:
+                Customer.objects.filter(org_id=org_id, name=name).update(
+                    contact_name=contact_name, contact_memo=contact_memo, is_active=is_active
+                )
         StockBalance.objects.filter(org_id__in=org_ids).update(on_hand=0, reserved=0, updated_at=scenario_start)
 
     def restore_accounts(self, password):
@@ -192,6 +203,7 @@ class Command(BaseCommand):
         stock = Membership.objects.get(org_id=org_id, user__username=usernames["stock"])
         sales = Membership.objects.get(org_id=org_id, user__username=usernames["sales"])
         products = {product.sku: product for product in Product.objects.filter(org_id=org_id)}
+        customers = {customer.name: customer for customer in Customer.objects.filter(org_id=org_id)}
 
         def ago(hours):
             return now - datetime.timedelta(hours=hours)
@@ -200,10 +212,12 @@ class Command(BaseCommand):
             with clock(ago(hours)):
                 inventory_services.receive(org_id, stock, products[normalize_sku(sku)].id, quantity)
 
-        for status, lines, created, confirmed, shipped in ORDERS[key]:
+        for status, lines, created, confirmed, shipped, customer_name in ORDERS[key]:
             with clock(ago(created)):
                 order = sales_services.create_order(
-                    org_id, [(products[normalize_sku(sku)].id, quantity) for sku, quantity in lines]
+                    org_id,
+                    [(products[normalize_sku(sku)].id, quantity) for sku, quantity in lines],
+                    customers[customer_name].id if customer_name else None,
                 )
             if status == OrderStatus.DRAFT:
                 continue
@@ -229,4 +243,8 @@ class Command(BaseCommand):
                 f"movements {StockMovement.objects.filter(org_id=org_id).count()}, "
                 f"products {balances.count()} ({out_of_stock} out of stock)."
             )
+        customers = ", ".join(
+            f"{key} {Customer.objects.filter(org_id=org_id).count()}" for key, (org_id, _) in DEMO_ORGANIZATIONS.items()
+        )
+        self.stdout.write(f"Customers: {customers}.")
         self.stdout.write(f"Demo sessions deleted: {sessions}.")
