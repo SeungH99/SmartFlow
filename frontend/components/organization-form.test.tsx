@@ -54,21 +54,21 @@ test("목록은 제목에 이어진 ul이고 행은 폭 100%, 52px 이상의 sec
   expect(rows()[0].querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
 });
 
-test("행을 한 번 누르면 바로 그 조직의 주문 목록으로 이동한다", async () => {
+test("행을 한 번 누르면 바로 그 조직의 대시보드로 이동한다", async () => {
   const user = userEvent.setup();
   render(<OrganizationForm organizations={organizations} />);
 
   await user.click(screen.getByRole("button", { name: "누리생활상사(가상) 관리자" }));
   expect(assign).toHaveBeenCalledTimes(1);
-  expect(assign).toHaveBeenCalledWith("/o/nuri/orders");
+  expect(assign).toHaveBeenCalledWith("/o/nuri/dashboard");
 });
 
-test("창고 담당 조직은 확정 주문 필터로 들어간다", async () => {
+test("창고 담당 조직도 같은 대시보드로 들어간다(역할별 착지는 없다)", async () => {
   const user = userEvent.setup();
   render(<OrganizationForm organizations={organizations} />);
 
   await user.click(rows()[0]);
-  expect(assign).toHaveBeenCalledWith("/o/hanbit/orders?status=CONFIRMED");
+  expect(assign).toHaveBeenCalledWith("/o/hanbit/dashboard");
 });
 
 test("이동하는 동안에는 같은 행도 다른 행도 다시 누를 수 없다", async () => {

@@ -116,19 +116,19 @@ test("관리자가 구성원을 추가하고 임시 비밀번호로 로그인한
     await member.getByRole("button", { name: "비밀번호 변경" }).click();
     await expect(member.getByText("비밀번호는 10자 이상이어야 합니다.")).toBeVisible();
 
-    // 바꾸면 첫 화면(주문 목록)으로 간다. 같은 세션으로 API가 열린다.
+    // 바꾸면 첫 화면(대시보드)으로 간다. 같은 세션으로 API가 열린다.
     await next.fill(newPassword);
     await confirm.fill(newPassword);
     await member.getByRole("button", { name: "비밀번호 변경" }).click();
-    await member.waitForURL(new RegExp(`/o/${orgAId}/orders`));
-    await expect(member.getByRole("heading", { level: 1, name: "주문" })).toBeVisible();
+    await member.waitForURL(new RegExp(`/o/${orgAId}/dashboard`));
+    await expect(member.getByRole("heading", { level: 1, name: "대시보드" })).toBeVisible();
     expect((await member.request.get(`/api/v1/organizations/${orgAId}/orders/`)).status()).toBe(200);
     // 영업 담당이라 구성원 메뉴는 없고 주소로 열면 403 접근 상태다. /password는 이제 첫 화면으로 돌려보낸다.
     await expect(member.getByRole("navigation", { name: "업무 메뉴" }).first().getByRole("link", { name: "구성원" })).toHaveCount(0);
     await member.goto(`${orgBase}/members`);
     await expect(member.getByRole("heading", { level: 1, name: "이 작업을 할 권한이 없습니다" })).toBeVisible();
     await member.goto("/password");
-    await member.waitForURL(new RegExp(`/o/${orgAId}/orders`));
+    await member.waitForURL(new RegExp(`/o/${orgAId}/dashboard`));
 
     // 옛 임시 비밀번호는 쓸 수 없고 새 비밀번호로 로그인된다.
     const again = await browser.newContext();
@@ -141,7 +141,7 @@ test("관리자가 구성원을 추가하고 임시 비밀번호로 로그인한
       await expect(page.getByText("계정 또는 비밀번호가 맞지 않습니다")).toBeVisible();
       await page.getByRole("textbox", { name: "비밀번호" }).fill(newPassword);
       await page.getByRole("button", { name: "로그인" }).click();
-      await page.waitForURL(new RegExp(`/o/${orgAId}/orders`));
+      await page.waitForURL(new RegExp(`/o/${orgAId}/dashboard`));
     } finally {
       await again.close();
     }

@@ -36,6 +36,18 @@ export type StockMovement = {
 };
 type Page<T> = { count: number; results: T[] };
 
+// GET dashboard/의 본문에서 e2e가 읽는 키(1.0 기능 6). 금액 키(revenue, purchases, excluded)는 WAREHOUSE의 응답에 없다.
+export type DashboardBody = {
+  as_of: string;
+  period: 30 | 90;
+  has_products: boolean;
+  metrics: Record<string, { value: number; previous: number; change_percent: number | null }>;
+  trend: { granularity: "day" | "week"; buckets: Record<string, number | string>[] };
+  top_products: Record<string, number | string>[];
+  areas: Record<string, { count: number; rows: unknown[] }>;
+  excluded?: { shipped: number; received: number };
+};
+
 export class ApiError extends Error {}
 
 async function expectOk(response: APIResponse, what: string): Promise<unknown> {
@@ -120,6 +132,11 @@ export class ApiClient {
       );
     }
     return idle.slice(0, count).map((balance) => balance.product);
+  }
+
+  // GET dashboard/?period=: 서버가 한 스냅숏으로 센 값 그대로(화면이 그린 숫자와 맞대어 본다).
+  async dashboard(period: 30 | 90 = 30): Promise<DashboardBody> {
+    return this.read<DashboardBody>(`dashboard/?period=${period}`);
   }
 
   async order(orderId: string): Promise<Order> {

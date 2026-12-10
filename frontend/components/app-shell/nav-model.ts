@@ -1,13 +1,13 @@
 import { usePathname } from "next/navigation";
-import { Download, FileText, Package, Tag, UserCog, Users, type LucideIcon } from "lucide-react";
-import { canManageCustomers, canManageMembers, canManageProducts, canRegisterReceipt, customersPath, membersPath, ordersPath, productsPath, type Organization } from "@/lib/auth";
+import { Download, FileText, LayoutGrid, Package, Tag, UserCog, Users, type LucideIcon } from "lucide-react";
+import { canManageCustomers, canManageMembers, canManageProducts, canRegisterReceipt, customersPath, dashboardPath, membersPath, ordersPath, productsPath, type Organization } from "@/lib/auth";
 import { useShell } from "./shell-context";
 
 // 내비게이션 세 형태(240px 내비, 64px 레일, 768px 미만 드로어)가 같은 묶음 목록을 쓴다(DESIGN AppShell, Decisions 152).
 // 세 묶음: 업무(대시보드 · 주문 · 재고 · 입고 등록), 기준 정보(상품 · 거래처), 설정(구성원). 묶음 제목은 caption이고 역할이 허용한
-// 항목만 나오며 항목이 없는 묶음은 제목도 숨긴다. 대시보드, 거래처, 구성원은 그 기능이 생길 때 더한다(지금 있는 항목만 그린다).
+// 항목만 나오며 항목이 없는 묶음은 제목도 숨긴다. 대시보드는 모든 역할의 첫 항목이다(1.0 기능 6).
 // 항목 권한: 입고 등록은 ADMIN과 WAREHOUSE, 상품은 ADMIN만, 거래처는 ADMIN과 SALES, 구성원(설정 묶음)은 ADMIN만이다.
-export type NavKey = "orders" | "inventory" | "receipts" | "products" | "customers" | "members";
+export type NavKey = "dashboard" | "orders" | "inventory" | "receipts" | "products" | "customers" | "members";
 export type NavItem = { key: NavKey; label: string; href: string; icon: LucideIcon };
 export type NavGroupKey = "work" | "master" | "settings";
 export type NavGroup = { key: NavGroupKey; label: string; items: NavItem[] };
@@ -20,6 +20,7 @@ export const availableRoutes = { receipts: true, ordersNew: true, orderDetail: t
 export function navigationGroups(organization: Organization): NavGroup[] {
   const id = encodeURIComponent(organization.id);
   const work: NavItem[] = [
+    { key: "dashboard", label: "대시보드", href: dashboardPath(organization), icon: LayoutGrid },
     { key: "orders", label: "주문", href: ordersPath(organization), icon: FileText },
     { key: "inventory", label: "재고", href: `/o/${id}/inventory`, icon: Package },
   ];
@@ -55,7 +56,7 @@ export function navigationItems(organization: Organization): NavItem[] {
 export function activeNavKey(pathname: string | null, organization: Organization): NavKey | undefined {
   if (!pathname) return undefined;
   const base = `/o/${encodeURIComponent(organization.id)}`;
-  for (const [segment, key] of [["orders", "orders"], ["inventory", "inventory"], ["receipts", "receipts"], ["products", "products"], ["customers", "customers"], ["members", "members"]] as const) {
+  for (const [segment, key] of [["dashboard", "dashboard"], ["orders", "orders"], ["inventory", "inventory"], ["receipts", "receipts"], ["products", "products"], ["customers", "customers"], ["members", "members"]] as const) {
     const root = `${base}/${segment}`;
     if (pathname === root || pathname.startsWith(`${root}/`)) return key;
   }

@@ -74,10 +74,10 @@ after(async () => {
   if (backend) await new Promise((resolve) => backend.close(resolve));
 });
 
-test("a single membership opens the role's order route, while zero or many go to organization selection", () => {
-  assert.equal(entryPath(oneOrganization), "/o/acme/orders?status=CONFIRMED");
-  assert.equal(entryPath([{ ...oneOrganization[0], role: "ADMIN" }]), "/o/acme/orders");
-  assert.equal(entryPath([{ ...oneOrganization[0], role: "SALES" }]), "/o/acme/orders");
+test("a single membership opens the dashboard (the first screen of every role), while zero or many go to organization selection", () => {
+  assert.equal(entryPath(oneOrganization), "/o/acme/dashboard");
+  assert.equal(entryPath([{ ...oneOrganization[0], role: "ADMIN" }]), "/o/acme/dashboard");
+  assert.equal(entryPath([{ ...oneOrganization[0], role: "SALES" }]), "/o/acme/dashboard");
   assert.equal(entryPath([]), "/organizations");
   assert.equal(entryPath([...oneOrganization, { id: "other", name: "다른 조직", role: "SALES" }]), "/organizations");
 });

@@ -35,6 +35,7 @@
   --sky-500: #5ab9fc;
   --sky-600: #4e9ed7;
   --sky-800: #3d719c;
+  --orange-500: #e76624;
   --sky-950: #162433;
   --green-400: #5ccb7d;
   --green-800: #3c7857;
@@ -78,6 +79,9 @@
   --accent-hover: var(--sky-400);
   --accent-active: var(--sky-600);
   --focus-ring: var(--sky-500);
+  /* 그래프 계열 색(대시보드의 추세 선과 상위 5 막대만 쓴다, Decisions 164). chart-1 매출·출고, chart-2 매입·입고. */
+  --chart-1: var(--sky-600);
+  --chart-2: var(--orange-500);
   --success-text: var(--green-400);
   --success-bg: var(--green-950);
   --success-border: var(--green-800);
@@ -121,6 +125,7 @@
   --black-a40: rgba(10, 13, 20, 0.4);
   --sky-50: #e7f1fb;
   --sky-700: #5286b8;
+  --orange-750: #c2570c;
   --sky-820: #0b6cc0;
   --sky-840: #0a62ad;
   --sky-850: #095ea8;
@@ -162,6 +167,9 @@
   --accent-hover: var(--sky-850);
   --accent-active: var(--sky-880);
   --focus-ring: var(--sky-820);
+  /* 그래프 계열 색(대시보드의 추세 선과 상위 5 막대만 쓴다, Decisions 164). chart-1 매출·출고, chart-2 매입·입고. */
+  --chart-1: var(--sky-820);
+  --chart-2: var(--orange-750);
   --success-text: var(--green-850);
   --success-bg: var(--green-50);
   --success-border: var(--green-700);
@@ -199,6 +207,7 @@
     --black-a40: rgba(10, 13, 20, 0.4);
     --sky-50: #e7f1fb;
     --sky-700: #5286b8;
+    --orange-750: #c2570c;
     --sky-820: #0b6cc0;
     --sky-840: #0a62ad;
     --sky-850: #095ea8;
@@ -240,6 +249,9 @@
     --accent-hover: var(--sky-850);
     --accent-active: var(--sky-880);
     --focus-ring: var(--sky-820);
+    /* 그래프 계열 색(대시보드의 추세 선과 상위 5 막대만 쓴다, Decisions 164). chart-1 매출·출고, chart-2 매입·입고. */
+    --chart-1: var(--sky-820);
+    --chart-2: var(--orange-750);
     --success-text: var(--green-850);
     --success-bg: var(--green-50);
     --success-border: var(--green-700);

@@ -5,7 +5,7 @@ import { PreventSessionSnapshot } from "@/components/navigation-focus";
 import { OrganizationForm } from "@/components/organization-form";
 import { OrganizationsUnavailable } from "@/components/organizations-unavailable";
 import { AccountPage } from "@/components/page-ui";
-import { ordersPath, passwordPath } from "@/lib/auth";
+import { dashboardPath, ordersPath, passwordPath } from "@/lib/auth";
 import { getServerSession } from "@/lib/server-session";
 
 export const metadata: Metadata = { title: "조직 선택" };
@@ -16,13 +16,15 @@ export default async function OrganizationsPage({ searchParams }: PageProps<"/or
   if (session.status !== "active") return <OrganizationsUnavailable requestId={session.requestId} />;
   if (session.mustChangePassword) redirect(passwordPath);
   const { organizations } = session;
-  if (organizations.length === 1) redirect(ordersPath(organizations[0]));
+  if (organizations.length === 1) redirect(dashboardPath(organizations[0]));
 
   const { from, view } = await searchParams;
   const previous = organizations.find(({ id }) => id === from);
   const cancelPath = previous && (view === "inventory"
     ? `/o/${encodeURIComponent(previous.id)}/inventory`
-    : ordersPath(previous));
+    : view === "dashboard"
+      ? dashboardPath(previous)
+      : ordersPath(previous));
 
   return (
     <AccountPage title="조직 선택" actions={<LogoutButton floatingAlert />}
