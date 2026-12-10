@@ -23,6 +23,14 @@ class StockBalance(models.Model):
     updated_at = models.DateTimeField(db_default=Now())
 
     class Meta:
+        indexes = [
+            # 대시보드 판매 불가 영역(판매 가능 0 = 실재고와 예약이 같다, 갱신이 최근인 순, 1.0 계획 Eng Review E4).
+            models.Index(
+                fields=["org", "-updated_at"],
+                condition=models.Q(on_hand=models.F("reserved")),
+                name="stock_balance_org_zero_idx",
+            ),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(reserved__gte=0)

@@ -99,6 +99,8 @@ class SalesOrder(models.Model):
         indexes = [
             models.Index(fields=["org", "-updated_at", "-id"], name="sales_order_org_upd_idx"),
             models.Index(fields=["org", "status", "-updated_at", "-id"], name="sales_order_org_st_upd_idx"),
+            # 대시보드 출고 대기 영역(확정이 오래된 순, 1.0 계획 Eng Review E4).
+            models.Index(fields=["org", "status", "confirmed_at", "id"], name="sales_order_org_st_conf_idx"),
         ]
 
 

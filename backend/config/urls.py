@@ -10,6 +10,7 @@ urlpatterns = [
     path("api/v1/organizations/<org_id>/", include("members.urls")),
     path("api/v1/organizations/<org_id>/", include("inventory.urls")),
     path("api/v1/organizations/<org_id>/", include("sales.urls")),
+    path("api/v1/organizations/<org_id>/", include("dashboard.urls")),
     path("api/v1/health/live/", health.live),
     path("api/v1/health/ready/", health.ready),
 ]
