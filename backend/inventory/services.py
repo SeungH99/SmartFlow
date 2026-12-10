@@ -1,6 +1,6 @@
 """재고 쓰기 서비스. 잔고와 원장은 이 모듈만 기록한다.
 
-receive, reserve_order_lines, ship_order_lines는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
+receive, reserve_order_lines, ship_order_lines, release_order_lines는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
 """
 
 import datetime
@@ -307,3 +307,68 @@ def ship_batch_lines(organization_id, membership, lines):
     for balance in locked:
         apply_shipped(organization_id, balance, totals[balance.product_id], now)
     return ShipResult(now=now, movements=movements)
+
+
+def record_release_movement(organization_id, membership, line, now):
+    """RELEASE 원장 1행(on_hand_delta 0, reserved_delta -수량)을 쓴다."""
+    return StockMovement.objects.create(
+        org_id=organization_id,
+        product_id=line.product_id,
+        type=MovementType.RELEASE,
+        on_hand_delta=0,
+        reserved_delta=-line.quantity,
+        actor_user_id=membership.user_id,
+        occurred_at=now,
+        order_line_id=line.id,
+    )
+
+
+def apply_released(organization_id, balance, quantity, now):
+    """잠근 잔고 행의 reserved를 수량만큼 내린다(실재고는 그대로). 행 잠금을 쥔 채이므로 읽어 둔 값에서 빼도 안전하다."""
+    new_reserved = balance.reserved - quantity
+    StockBalance.objects.filter(org_id=organization_id, product_id=balance.product_id).update(
+        reserved=new_reserved, updated_at=now
+    )
+    balance.reserved = new_reserved
+    balance.updated_at = now
+
+
+def release_order_lines(organization_id, membership, lines):
+    """주문 품목 전체의 예약을 한 번에 푼다(확정 취소). lines는 id, product_id, quantity를 가진 주문 품목 목록이다.
+
+    - 잔고 행을 product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다(R19). 호출하는 쪽이 주문 행을 먼저 잠가야 한다.
+      돌려받은 행 수가 품목 수와 다르면 StorageIntegrityError(500)이고 0 잔고를 암묵적으로 만들지 않는다.
+    - 품목마다 reserved >= 수량이어야 한다. 아니면 확정이 예약을 남겼다는 계약이 깨진 것이므로
+      StorageIntegrityError(500)이다. 검사는 쓰기 전에 끝나므로 아무것도 바뀌지 않는다.
+    - 정상이면 product_id 오름차순으로 품목마다 RELEASE 원장 1행과 잔고 reserved 감소를 쓴다. 실재고는 바뀌지 않는다.
+    - 시각은 잠금을 모두 얻은 뒤 한 번 읽어 원장 occurred_at과 잔고 updated_at에 쓰고 ReserveResult.now로 돌려준다(R21).
+    """
+    if membership.org_id != organization_id:
+        raise ValueError("멤버십이 요청한 조직과 다릅니다.")
+    ordered = sorted(lines, key=lambda line: line.product_id)
+    product_ids = [line.product_id for line in ordered]
+    if not ordered or len(set(product_ids)) != len(product_ids):
+        raise StorageIntegrityError(f"order_lines_invalid org={organization_id} lines={len(ordered)}")
+
+    locked = list(
+        StockBalance.objects.select_for_update()
+        .filter(org_id=organization_id, product_id__in=product_ids)
+        .order_by("product_id")
+    )
+    if len(locked) != len(ordered):
+        raise StorageIntegrityError(
+            f"stock_balance_missing org={organization_id} lines={len(ordered)} rows={len(locked)}"
+        )
+    balances = {balance.product_id: balance for balance in locked}
+
+    for line in ordered:
+        if balances[line.product_id].reserved < line.quantity:
+            raise StorageIntegrityError(f"reserved_below_release org={organization_id} line={line.id}")
+
+    # 잠금을 얻은 뒤의 시각을 쓴다(R21).
+    now = timezone.now()
+    movements = []
+    for line in ordered:
+        movements.append(record_release_movement(organization_id, membership, line, now))
+        apply_released(organization_id, balances[line.product_id], line.quantity, now)
+    return ReserveResult(now=now, movements=movements)

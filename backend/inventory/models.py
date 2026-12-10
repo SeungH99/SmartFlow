@@ -53,6 +53,8 @@ class MovementType(models.TextChoices):
     RECEIPT = "RECEIPT"
     RESERVE = "RESERVE"
     SHIP = "SHIP"
+    # 1.0: 확정 취소가 품목마다 예약을 푼다(예약 -n, 실재고 0). 품목 행당 하나(stock_movement_order_line_type_uniq).
+    RELEASE = "RELEASE"
 
 
 class StockMovement(models.Model):
@@ -98,6 +100,13 @@ class StockMovement(models.Model):
                         order_line__isnull=False,
                         on_hand_delta__lt=0,
                         reserved_delta=models.F("on_hand_delta"),
+                    )
+                    | models.Q(
+                        type="RELEASE",
+                        receipt__isnull=True,
+                        order_line__isnull=False,
+                        on_hand_delta=0,
+                        reserved_delta__lt=0,
                     )
                 ),
                 name="stock_movement_type_source_deltas",

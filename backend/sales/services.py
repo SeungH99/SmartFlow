@@ -1,7 +1,7 @@
 """주문 쓰기 서비스. 주문과 품목 행만 기록하고 잔고와 원장은 건드리지 않는다.
 
 create_order와 update_order는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
-confirm_order와 ship_order도 같다. 확정과 출고는 같은 모양의 함수 셋(lock_order, ensure_order_state, *_locked_order)으로
+confirm_order, ship_order, cancel_order, delete_order도 같다. 확정과 출고는 같은 모양의 함수 셋(lock_order, ensure_order_state, *_locked_order)으로
 나뉘어 있다. T6의 일괄 출고(lock_orders, ensure_orders_state, ship_orders)는 주문 행을 id 오름차순 한 쿼리로 잠그고
 주문마다 잔고를 잠그지 않고 모든 품목의 잔고를 한 번에 잠근다.
 재고 변경은 inventory.services의 함수로만 한다.
@@ -195,6 +195,50 @@ def ship_order(organization_id, membership, order_id, version):
     """주문 행을 잠그고 출고한다. 잠금 순서(R19): 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
     order = lock_order(organization_id, order_id)
     return ship_locked_order(organization_id, membership, order, version)
+
+
+def cancel_locked_order(organization_id, membership, order, version, note):
+    """이미 잠근 CONFIRMED 주문의 확정을 취소한다: 모든 품목의 예약을 풀고 CANCELLED로 바꾼다(1.0 기능 1).
+
+    상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(R17, 기대 상태 CONFIRMED)이고 저장되어 재생된다. 예약이 사라졌거나
+    잔고가 없는 것은 데이터 계약 위반이므로 재고 함수가 500 STORAGE_INTEGRITY_ERROR를 낸다. 취소 시각, 갱신 시각, 원장과
+    잔고의 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 같은 값이다(R21). 취소한 사람은 요청한 멤버십의 사용자이고
+    note는 이미 다듬은 사유 메모(없으면 None)다. 같은 품목 행에 RELEASE는 하나뿐이고 취소된 주문은 다시 열리지 않는다.
+    """
+    ensure_order_state(order, OrderStatus.CONFIRMED, version)
+
+    lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
+    released = inventory_services.release_order_lines(organization_id, membership, lines)
+
+    order.status = OrderStatus.CANCELLED
+    order.version += 1
+    order.cancelled_at = released.now
+    order.cancelled_by_user_id = membership.user_id
+    order.cancel_note = note
+    order.updated_at = released.now
+    order.save(update_fields=["status", "version", "cancelled_at", "cancelled_by_user", "cancel_note", "updated_at"])
+    return order
+
+
+def cancel_order(organization_id, membership, order_id, version, note):
+    """주문 행을 잠그고 확정을 취소한다. 잠금 순서(R19): 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
+    order = lock_order(organization_id, order_id)
+    return cancel_locked_order(organization_id, membership, order, version, note)
+
+
+def delete_order(organization_id, order_id, version):
+    """DRAFT 주문과 그 품목을 지운다(1.0 기능 1). 주문 행을 잠그고 상태와 버전을 확인한 뒤 품목, 주문 순서로 지운다.
+
+    DRAFT는 확정된 적이 없어 예약과 원장이 없으므로(취소된 주문은 CANCELLED라 지울 수 없다) 잔고와 원장을 건드리지 않는다.
+    주문이 현재 조직에 없으면(다른 조직 포함, 이미 지운 주문 포함) 404이고, 상태나 버전이 맞지 않으면 저장되는 409
+    ORDER_STATE_CONFLICT(기대 상태 DRAFT)다. 지운 주문의 (id, 주문 번호)를 돌려준다.
+    """
+    order = lock_order(organization_id, order_id)
+    ensure_order_state(order, OrderStatus.DRAFT, version)
+    deleted = (order.id, order.order_no)
+    OrderLine.objects.filter(org_id=organization_id, order=order).delete()
+    order.delete()
+    return deleted
 
 
 def lock_orders(organization_id, order_ids):

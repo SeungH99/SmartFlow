@@ -185,7 +185,7 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
     assert [order.status for order in orders_a] == ["SHIPPED", "SHIPPED", "CONFIRMED", "CONFIRMED", "DRAFT", "DRAFT"]
 
     assert "Demo organizations reset to the fixed scenario." in output
-    assert "Org a: orders 6 (DRAFT 2, CONFIRMED 2, SHIPPED 2), receipts 5, movements 16, products 6 (1 out of stock)." in output
+    assert "Org a: orders 6 (DRAFT 2, CONFIRMED 2, SHIPPED 2, CANCELLED 0), receipts 5, movements 16, products 6 (1 out of stock)." in output
     evidence(
         "A1",
         "reset_demo가 입고, 주문, 확정, 출고를 서비스로 쌓아도 상품별 원장 합계가 잔고와 같다",

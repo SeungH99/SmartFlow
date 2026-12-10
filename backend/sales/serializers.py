@@ -4,6 +4,7 @@ from rest_framework import serializers
 
 from catalog.serializers import ProductSerializer
 from config.serializer_fields import UtcDateTimeField
+from inventory.serializers import ActorSerializer
 from sales.models import OrderLine, SalesOrder
 
 
@@ -29,7 +30,7 @@ def order_detail_queryset(queryset=None):
     """
     if queryset is None:
         queryset = SalesOrder.objects.all()
-    return queryset.prefetch_related(
+    return queryset.select_related("cancelled_by_user").prefetch_related(
         Prefetch("lines", queryset=OrderLine.objects.select_related("product").order_by("position", "id"))
     )
 
@@ -76,6 +77,10 @@ class OrderDetailSerializer(serializers.Serializer):
     updated_at = UtcDateTimeField(read_only=True)
     confirmed_at = UtcDateTimeField(read_only=True)
     shipped_at = UtcDateTimeField(read_only=True)
+    # 1.0 확정 취소: CANCELLED일 때만 값이 있다(없으면 null). 취소한 사람은 원장 행위자와 같은 모양이다.
+    cancelled_at = UtcDateTimeField(read_only=True)
+    cancelled_by = ActorSerializer(source="cancelled_by_user", read_only=True, allow_null=True)
+    cancel_note = serializers.CharField(read_only=True, allow_null=True)
     movements_url = serializers.SerializerMethodField()
 
     def get_movements_url(self, order):

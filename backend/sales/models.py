@@ -15,6 +15,12 @@ class OrderStatus(models.TextChoices):
     DRAFT = "DRAFT"
     CONFIRMED = "CONFIRMED"
     SHIPPED = "SHIPPED"
+    # 1.0: 확정 취소로 끝난 주문(화면 "취소됨"). 되돌릴 수 없다. 같은 품목으로 새 초안을 만들 뿐이다.
+    CANCELLED = "CANCELLED"
+
+
+# 확정 취소 사유 메모의 상한(글자 수).
+MAX_CANCEL_NOTE = 200
 
 
 class SalesOrder(models.Model):
@@ -29,6 +35,11 @@ class SalesOrder(models.Model):
     shipped_at = models.DateTimeField(null=True)
     # (org_id, shipped_by_user_id) -> Membership 복합 FK는 마이그레이션의 RunSQL이 건다.
     shipped_by_user = models.ForeignKey(User, null=True, on_delete=models.PROTECT)
+    # 1.0 확정 취소. cancelled_by_user도 (org_id, cancelled_by_user_id) -> Membership 복합 FK를 마이그레이션의 RunSQL이 건다.
+    # 사유 메모는 선택이라 CANCELLED여도 비어 있을 수 있고, 다른 상태에서는 항상 NULL이다.
+    cancelled_at = models.DateTimeField(null=True)
+    cancelled_by_user = models.ForeignKey(User, null=True, on_delete=models.PROTECT, related_name="+")
+    cancel_note = models.CharField(max_length=MAX_CANCEL_NOTE, null=True)
 
     class Meta:
         constraints = [
@@ -38,6 +49,8 @@ class SalesOrder(models.Model):
             models.CheckConstraint(condition=models.Q(status__in=OrderStatus.values), name="sales_order_status_valid"),
             models.CheckConstraint(condition=models.Q(version__gte=1), name="sales_order_version_positive"),
             # ERD 3절: 상태별 시각과 출고자 열의 조합. 모든 nullable 열에 IS NULL/IS NOT NULL을 적어 NULL이 검사를 통과시키지 않게 한다.
+            # 1.0: CANCELLED는 확정된 적이 있고(confirmed_at) 출고된 적이 없으며(shipped_*) 취소 시각과 취소한 사람이 있다.
+            # cancel_note는 선택이라 CANCELLED에서만 값을 가질 수 있다.
             models.CheckConstraint(
                 condition=(
                     models.Q(
@@ -45,18 +58,35 @@ class SalesOrder(models.Model):
                         confirmed_at__isnull=True,
                         shipped_at__isnull=True,
                         shipped_by_user__isnull=True,
+                        cancelled_at__isnull=True,
+                        cancelled_by_user__isnull=True,
+                        cancel_note__isnull=True,
                     )
                     | models.Q(
                         status="CONFIRMED",
                         confirmed_at__isnull=False,
                         shipped_at__isnull=True,
                         shipped_by_user__isnull=True,
+                        cancelled_at__isnull=True,
+                        cancelled_by_user__isnull=True,
+                        cancel_note__isnull=True,
                     )
                     | models.Q(
                         status="SHIPPED",
                         confirmed_at__isnull=False,
                         shipped_at__isnull=False,
                         shipped_by_user__isnull=False,
+                        cancelled_at__isnull=True,
+                        cancelled_by_user__isnull=True,
+                        cancel_note__isnull=True,
+                    )
+                    | models.Q(
+                        status="CANCELLED",
+                        confirmed_at__isnull=False,
+                        shipped_at__isnull=True,
+                        shipped_by_user__isnull=True,
+                        cancelled_at__isnull=False,
+                        cancelled_by_user__isnull=False,
                     )
                 ),
                 name="sales_order_state_columns",

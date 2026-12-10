@@ -31,6 +31,7 @@ pytestmark = pytest.mark.django_db
 
 CONFIRMED_AT = datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc)
 SHIPPED_AT = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
+CANCELLED_AT = datetime(2026, 12, 8, 3, 0, tzinfo=timezone.utc)
 
 ORDER_TABLE = "sales_salesorder"
 LINE_TABLE = "sales_orderline"
@@ -39,6 +40,7 @@ MOVEMENT_TABLE = "inventory_stockmovement"
 NEW_FOREIGN_KEYS = {
     "stock_movement_org_product_order_line_fk",
     "sales_order_org_shipped_by_membership_fk",
+    "sales_order_org_cancelled_by_membership_fk",
     "order_line_org_order_fk",
     "order_line_org_product_fk",
 }
@@ -167,6 +169,18 @@ def test_second_reserve_for_the_same_line_is_still_rejected_by_the_partial_uniqu
     )
 
 
+def test_movement_accepts_release_after_reserve_and_a_second_release_is_rejected(world):
+    line = make_order_line(world.org_a, world.product_a1, quantity=4)
+    insert(MOVEMENT_TABLE, **movement_columns(world.org_a, world.product_a1, world.user_a, "RESERVE", 0, 4, order_line_id=line.id))
+    insert(MOVEMENT_TABLE, **movement_columns(world.org_a, world.product_a1, world.user_a, "RELEASE", 0, -4, order_line_id=line.id))
+    assert row_count(MOVEMENT_TABLE) == 2
+    assert_rejected(
+        MOVEMENT_TABLE,
+        "stock_movement_order_line_type_uniq",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RELEASE", 0, -4, order_line_id=line.id),
+    )
+
+
 def test_orm_field_maps_to_the_existing_column_and_reads_back(world):
     line = make_order_line(world.org_a, world.product_a1, quantity=2)
     movement = StockMovement.objects.create(
@@ -202,6 +216,16 @@ def test_order_accepts_each_valid_state_combination(world):
     assert row_count(ORDER_TABLE) == 3
 
 
+def test_order_accepts_cancelled_with_and_without_a_note(world):
+    # 1.0: CANCELLED는 확정된 적이 있고 출고된 적이 없으며 취소 시각과 취소한 사람이 있다. 사유 메모는 선택이다.
+    cancelled = dict(
+        status="CANCELLED", confirmed_at=CONFIRMED_AT, cancelled_at=CANCELLED_AT, cancelled_by_user_id=world.user_a.id
+    )
+    insert(ORDER_TABLE, **order_columns(world.org_a, **cancelled))
+    insert(ORDER_TABLE, **order_columns(world.org_a, **cancelled, cancel_note="거래처 요청"))
+    assert row_count(ORDER_TABLE) == 2
+
+
 INVALID_STATE_ROWS = {
     "DRAFT with confirmed_at": dict(status="DRAFT", confirmed_at=CONFIRMED_AT),
     "DRAFT with shipped_at": dict(status="DRAFT", shipped_at=SHIPPED_AT),
@@ -213,14 +237,33 @@ INVALID_STATE_ROWS = {
     "SHIPPED without shipped_at": dict(status="SHIPPED", confirmed_at=CONFIRMED_AT, shipped_by_user_id="user_a"),
     "SHIPPED without confirmed_at": dict(status="SHIPPED", shipped_at=SHIPPED_AT, shipped_by_user_id="user_a"),
     "SHIPPED with nothing": dict(status="SHIPPED"),
+    "DRAFT with cancelled_at": dict(status="DRAFT", cancelled_at=CANCELLED_AT),
+    "DRAFT with cancel_note": dict(status="DRAFT", cancel_note="메모"),
+    "CONFIRMED with cancelled_at": dict(status="CONFIRMED", confirmed_at=CONFIRMED_AT, cancelled_at=CANCELLED_AT),
+    "CONFIRMED with cancelled_by_user": dict(status="CONFIRMED", confirmed_at=CONFIRMED_AT, cancelled_by_user_id="user_a"),
+    "CONFIRMED with cancel_note": dict(status="CONFIRMED", confirmed_at=CONFIRMED_AT, cancel_note="메모"),
+    "SHIPPED with cancelled_at": dict(
+        status="SHIPPED", confirmed_at=CONFIRMED_AT, shipped_at=SHIPPED_AT, shipped_by_user_id="user_a", cancelled_at=CANCELLED_AT
+    ),
+    "CANCELLED with nothing": dict(status="CANCELLED"),
+    "CANCELLED without confirmed_at": dict(status="CANCELLED", cancelled_at=CANCELLED_AT, cancelled_by_user_id="user_a"),
+    "CANCELLED without cancelled_at": dict(status="CANCELLED", confirmed_at=CONFIRMED_AT, cancelled_by_user_id="user_a"),
+    "CANCELLED without cancelled_by_user": dict(status="CANCELLED", confirmed_at=CONFIRMED_AT, cancelled_at=CANCELLED_AT),
+    "CANCELLED with shipped_at": dict(
+        status="CANCELLED", confirmed_at=CONFIRMED_AT, shipped_at=SHIPPED_AT, cancelled_at=CANCELLED_AT, cancelled_by_user_id="user_a"
+    ),
+    "CANCELLED with shipped_by_user": dict(
+        status="CANCELLED", confirmed_at=CONFIRMED_AT, shipped_by_user_id="user_a", cancelled_at=CANCELLED_AT, cancelled_by_user_id="user_a"
+    ),
 }
 
 
 @pytest.mark.parametrize("case", list(INVALID_STATE_ROWS), ids=list(INVALID_STATE_ROWS))
 def test_order_rejects_invalid_state_column_combinations(world, case):
     overrides = dict(INVALID_STATE_ROWS[case])
-    if overrides.get("shipped_by_user_id") == "user_a":
-        overrides["shipped_by_user_id"] = world.user_a.id
+    for column in ("shipped_by_user_id", "cancelled_by_user_id"):
+        if overrides.get(column) == "user_a":
+            overrides[column] = world.user_a.id
     assert_rejected(ORDER_TABLE, "sales_order_state_columns", **order_columns(world.org_a, **overrides))
 
 
@@ -229,7 +272,7 @@ def test_order_rejects_unknown_status(world):
     assert_rejected_by_any(
         ORDER_TABLE,
         {"sales_order_status_valid", "sales_order_state_columns"},
-        **order_columns(world.org_a, status="CANCELLED"),
+        **order_columns(world.org_a, status="ARCHIVED"),
     )
     assert_rejected_by_any(
         ORDER_TABLE,
@@ -245,7 +288,7 @@ def test_order_status_check_rejects_unknown_status_on_its_own(world):
             cursor.execute("ALTER TABLE sales_salesorder DROP CONSTRAINT sales_order_state_columns")
         with pytest.raises(IntegrityError) as raised:
             with transaction.atomic():
-                insert(ORDER_TABLE, **order_columns(world.org_a, status="CANCELLED"))
+                insert(ORDER_TABLE, **order_columns(world.org_a, status="ARCHIVED"))
         assert raised.value.__cause__.diag.constraint_name == "sales_order_status_valid"
         transaction.set_rollback(True)
     with connection.cursor() as cursor:
@@ -262,6 +305,20 @@ def test_order_accepts_version_one_and_the_integer_limit(world):
     insert(ORDER_TABLE, **order_columns(world.org_a, version=1))
     insert(ORDER_TABLE, **order_columns(world.org_a, version=2147483647))
     assert row_count(ORDER_TABLE) == 2
+
+
+def test_order_rejects_canceller_without_membership_in_the_organization(world):
+    assert_rejected(
+        ORDER_TABLE,
+        "sales_order_org_cancelled_by_membership_fk",
+        **order_columns(
+            world.org_a,
+            status="CANCELLED",
+            confirmed_at=CONFIRMED_AT,
+            cancelled_at=CANCELLED_AT,
+            cancelled_by_user_id=world.user_b.id,
+        ),
+    )
 
 
 def test_order_rejects_shipper_without_membership_in_the_organization(world):
@@ -466,13 +523,14 @@ def ledger_constraint_and_index_definitions():
         return constraints, cursor.fetchall()
 
 
-def test_partial_unique_index_and_check_are_unchanged():
+def test_partial_unique_index_is_unchanged_and_the_check_knows_release():
     constraints, indexes = ledger_constraint_and_index_definitions()
     index = dict(indexes)["stock_movement_order_line_type_uniq"]
     assert "UNIQUE" in index and "(org_id, order_line_id, type)" in index
     assert "WHERE (order_line_id IS NOT NULL)" in index
     check = dict(constraints)["stock_movement_type_source_deltas"]
     assert "order_line_id IS NULL" in check and "order_line_id IS NOT NULL" in check
+    assert "RELEASE" in check
 
 
 # ---------- 마이그레이션 되돌리기와 재적용 ----------
@@ -498,13 +556,17 @@ def test_sales_migration_reverse_removes_the_new_foreign_key_and_keeps_the_ledge
     definitions_before = ledger_constraint_and_index_definitions()
     assert {"sales_salesorder", "sales_orderline"} <= existing_tables()
     try:
+        # RELEASE를 아는 원장 CHECK(inventory 0004)는 sales를 되돌릴 때 함께 되돌려지므로 그 전의 정의를 기준으로 삼는다.
+        call_command("migrate", "inventory", "0003", verbosity=0)
+        definitions_without_release = ledger_constraint_and_index_definitions()
+        call_command("migrate", verbosity=0)
         # sales를 되돌리면 이를 참조하는 inventory 0002도 먼저 되돌려진다.
         call_command("migrate", "sales", "zero", verbosity=0)
         tables = existing_tables()
         assert not {"sales_salesorder", "sales_orderline"} & tables
         assert "inventory_stockmovement" in tables
         assert ledger_columns() == columns_before
-        assert ledger_constraint_and_index_definitions() == definitions_before
+        assert ledger_constraint_and_index_definitions() == definitions_without_release
         old_keys = set(EXPECTED_FOREIGN_KEYS) - NEW_FOREIGN_KEYS
         assert set(composite_foreign_keys()) == old_keys
     finally:
@@ -520,14 +582,49 @@ def test_inventory_0002_reverse_removes_only_the_ledger_foreign_key():
     columns_before = ledger_columns()
     definitions_before = ledger_constraint_and_index_definitions()
     try:
+        call_command("migrate", "inventory", "0003", verbosity=0)
+        definitions_without_release = ledger_constraint_and_index_definitions()
         call_command("migrate", "inventory", "0001", verbosity=0)
         # 주문 테이블과 그 복합 FK는 그대로이고 원장의 새 복합 FK만 사라진다.
         assert {"sales_salesorder", "sales_orderline"} <= existing_tables()
         assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS) - {"stock_movement_org_product_order_line_fk"}
         assert ledger_columns() == columns_before
-        assert ledger_constraint_and_index_definitions() == definitions_before
+        assert ledger_constraint_and_index_definitions() == definitions_without_release
     finally:
         call_command("migrate", verbosity=0)
     assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS)
     assert ledger_columns() == columns_before
     assert ledger_constraint_and_index_definitions() == definitions_before
+
+
+@pytest.mark.django_db(transaction=True)
+def test_inventory_0004_reverse_removes_release_from_the_ledger_check_and_reapplies_it():
+    definitions_before = ledger_constraint_and_index_definitions()
+    assert "RELEASE" in dict(definitions_before[0])["stock_movement_type_source_deltas"]
+    try:
+        call_command("migrate", "inventory", "0003", verbosity=0)
+        constraints, indexes = ledger_constraint_and_index_definitions()
+        assert "RELEASE" not in dict(constraints)["stock_movement_type_source_deltas"]
+        assert indexes == definitions_before[1]
+    finally:
+        call_command("migrate", verbosity=0)
+    assert ledger_constraint_and_index_definitions() == definitions_before
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sales_0002_reverse_removes_the_cancel_columns_and_the_old_state_check_comes_back():
+    try:
+        call_command("migrate", "sales", "0001", verbosity=0)
+        with connection.cursor() as cursor:
+            columns = {c.name for c in connection.introspection.get_table_description(cursor, ORDER_TABLE)}
+        assert not {"cancelled_at", "cancelled_by_user_id", "cancel_note"} & columns
+        assert "sales_order_org_cancelled_by_membership_fk" not in composite_foreign_keys()
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'sales_order_status_valid'")
+            assert "CANCELLED" not in cursor.fetchone()[0]
+    finally:
+        call_command("migrate", verbosity=0)
+    with connection.cursor() as cursor:
+        columns = {c.name for c in connection.introspection.get_table_description(cursor, ORDER_TABLE)}
+    assert {"cancelled_at", "cancelled_by_user_id", "cancel_note"} <= columns
+    assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS)
