@@ -297,8 +297,14 @@ def test_invalid_quantity_is_400_and_changes_nothing(warehouse, quantity):
 # ---------- 매입 단가(1.0 기능 7) ----------
 
 
-def test_missing_unit_cost_is_400_and_changes_nothing(warehouse):
+def clear_default_cost(sku=SKU, org_id=ORG_A_ID):
+    """시드 상품에는 기본 매입가가 있다. 단가가 필수인 경우(기본 매입가 없음)를 시험할 때 지운다."""
+    Product.objects.filter(org_id=org_id, sku=sku).update(default_cost=None)
+
+
+def test_missing_unit_cost_without_a_default_cost_is_400_and_changes_nothing(warehouse):
     browser, token = warehouse
+    clear_default_cost()
     body = {"product_id": product_id_of(ORG_A_ID), "quantity": 1}
     problem = assert_problem(post_raw(browser, token, URL_A, body, new_key()), 400, "INVALID_INPUT")
     assert [(error["field"], error["message"]) for error in problem["errors"]] == [("/unit_cost", "매입 단가를 입력하세요.")]
@@ -309,6 +315,7 @@ def test_missing_unit_cost_is_400_and_changes_nothing(warehouse):
 def test_an_old_body_without_unit_cost_replays_the_stored_receipt_and_a_new_request_is_still_refused(warehouse):
     """배포 전에 저장된 키의 재시도(옛 화면의 [결과 확인]이 {product_id, quantity}를 다시 보낸다)는 저장된 입고를 재생한다. 새 요청은 단가가 필수다."""
     browser, token = warehouse
+    clear_default_cost()
     product_id = product_id_of(ORG_A_ID)
     key = new_key()
     first = post_raw(browser, token, URL_A, {"product_id": product_id, "quantity": 2, "unit_cost": 1000}, key)
@@ -330,6 +337,93 @@ def test_an_old_body_without_unit_cost_replays_the_stored_receipt_and_a_new_requ
     assert (counts(), balance_of(ORG_A_ID).on_hand) == before
     # null을 명시한 단가는 없는 것과 같다.
     assert_problem(post_raw(browser, token, URL_A, {"product_id": product_id, "quantity": 2, "unit_cost": None}, new_key()), 400, "INVALID_INPUT")
+
+
+# ---------- 기본 매입가(상품의 default_cost)로 채우는 매입 단가 ----------
+
+
+def test_a_missing_unit_cost_takes_the_products_default_cost_and_stores_it(warehouse, evidence):
+    browser, token = warehouse
+    default_cost = Product.objects.get(org_id=ORG_A_ID, sku=SKU).default_cost
+    assert default_cost == 5600
+    body = {"product_id": product_id_of(ORG_A_ID), "quantity": 4}
+
+    omitted = post_raw(browser, token, URL_A, body, new_key())
+    explicit_null = post_raw(browser, token, URL_A, {**body, "unit_cost": None}, new_key())
+
+    assert (omitted.status_code, explicit_null.status_code) == (201, 201)
+    # 응답과 저장된 입고 행에 해석한 값이 담긴다. 금액은 수량 x 그 값이다.
+    assert (omitted.json()["unit_cost"], omitted.json()["amount"]) == (default_cost, 4 * default_cost)
+    assert explicit_null.json()["unit_cost"] == default_cost
+    assert list(Receipt.objects.values_list("unit_cost", flat=True)) == [default_cost, default_cost]
+    assert balance_of(ORG_A_ID).on_hand == 8
+    evidence(
+        "A16",
+        "입고 본문에 매입 단가가 없으면 상품의 기본 매입가를 쓰고 그 값을 입고 행과 응답에 담는다",
+        "201 단가 5600 금액 22400, 입고 행 단가 5600 5600",
+        f"{omitted.status_code} 단가 {omitted.json()['unit_cost']} 금액 {omitted.json()['amount']}, "
+        f"입고 행 단가 {' '.join(str(cost) for cost in Receipt.objects.values_list('unit_cost', flat=True))}",
+    )
+
+
+def test_an_explicit_unit_cost_wins_over_the_default_cost_and_leaves_the_product_alone(warehouse):
+    browser, token = warehouse
+    body = {"product_id": product_id_of(ORG_A_ID), "quantity": 2, "unit_cost": 1234}
+
+    response = post_raw(browser, token, URL_A, body, new_key())
+
+    assert response.status_code == 201 and response.json()["unit_cost"] == 1234
+    assert Receipt.objects.get().unit_cost == 1234
+    assert Product.objects.get(org_id=ORG_A_ID, sku=SKU).default_cost == 5600
+
+
+def test_a_zero_default_cost_is_a_cost_and_not_a_missing_one(warehouse):
+    browser, token = warehouse
+    Product.objects.filter(org_id=ORG_A_ID, sku=SKU).update(default_cost=0)
+
+    response = post_raw(browser, token, URL_A, {"product_id": product_id_of(ORG_A_ID), "quantity": 3}, new_key())
+
+    assert response.status_code == 201
+    assert (response.json()["unit_cost"], response.json()["amount"]) == (0, 0)
+
+
+def test_a_replay_returns_the_stored_cost_even_after_the_default_cost_changed(warehouse, evidence):
+    browser, token = warehouse
+    body = {"product_id": product_id_of(ORG_A_ID), "quantity": 2}
+    key = new_key()
+    first = post_raw(browser, token, URL_A, body, key)
+    assert first.status_code == 201 and first.json()["unit_cost"] == 5600
+    before = (counts(), balance_of(ORG_A_ID).on_hand)
+    # 그 사이에 기본 매입가가 바뀌거나 지워져도 같은 키의 같은 본문은 저장된 응답을 그대로 돌려준다.
+    Product.objects.filter(org_id=ORG_A_ID, sku=SKU).update(default_cost=9999)
+    changed = post_raw(browser, token, URL_A, body, key)
+    clear_default_cost()
+    cleared = post_raw(browser, token, URL_A, body, key)
+
+    assert changed.status_code == cleared.status_code == 201
+    assert changed.json() == cleared.json() == first.json()
+    assert (counts(), balance_of(ORG_A_ID).on_hand) == before
+    # 단가를 보낸 같은 키는 다른 요청이다(본문이 다르다).
+    assert_problem(post_raw(browser, token, URL_A, {**body, "unit_cost": 5600}, key), 409, "IDEMPOTENCY_KEY_CONFLICT")
+    evidence(
+        "A16",
+        "기본 매입가로 채운 입고의 같은 키 재시도는 기본 매입가가 바뀐 뒤에도 저장된 응답을 재생하고 입고를 더하지 않는다",
+        "201 단가 5600, 재생 201 단가 5600 5600 둘 다, 입고 1, on_hand 2",
+        f"{first.status_code} 단가 {first.json()['unit_cost']}, 재생 {changed.status_code} 단가 {changed.json()['unit_cost']} "
+        f"{cleared.json()['unit_cost']} 둘 다, 입고 {Receipt.objects.count()}, on_hand {balance_of(ORG_A_ID).on_hand}",
+    )
+
+
+def test_without_a_default_cost_a_missing_unit_cost_is_400_and_another_orgs_or_unknown_product_is_404(warehouse):
+    browser, token = warehouse
+    clear_default_cost()
+    # 다른 조직의 같은 SKU 상품의 기본 매입가는 쓰이지 않는다(상품은 요청한 조직에서만 찾는다).
+    other_product_id = product_id_of(ORG_B_ID)
+    assert_problem(post_raw(browser, token, URL_A, {"product_id": other_product_id, "quantity": 1}, new_key()), 404, "NOT_FOUND")
+    assert_problem(post_raw(browser, token, URL_A, {"product_id": str(uuid.uuid4()), "quantity": 1}, new_key()), 404, "NOT_FOUND")
+    problem = assert_problem(post_raw(browser, token, URL_A, {"product_id": product_id_of(ORG_A_ID), "quantity": 1}, new_key()), 400, "INVALID_INPUT")
+    assert [error["field"] for error in problem["errors"]] == ["/unit_cost"]
+    assert counts() == (0, 0, 0)
 
 
 @pytest.mark.parametrize("unit_cost", [-1, 100_000_001, 2**40, 1.5, 5.0, "5", "", True, False, [5], {"v": 5}])

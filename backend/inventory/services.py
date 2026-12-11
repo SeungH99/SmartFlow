@@ -53,8 +53,9 @@ def next_receipt_no(organization_id, now):
 
 
 def receive(organization_id, membership, product_id, quantity, unit_cost):
-    """입고 한 건: Receipt 1행(매입 단가 unit_cost는 정수 원이고 새 입고는 필수다, 1.0 기능 7), RECEIPT 원장 1행, 잔고 on_hand 증가를 한 트랜잭션에 쓴다.
+    """입고 한 건: Receipt 1행(매입 단가 unit_cost는 정수 원, 1.0 기능 7), RECEIPT 원장 1행, 잔고 on_hand 증가를 한 트랜잭션에 쓴다.
 
+    - unit_cost가 None이면 상품의 기본 매입가(default_cost)로 채워 저장한다. 둘 다 없으면 400 INVALID_INPUT(/unit_cost, 아무것도 바꾸지 않음)이다.
     - 현재 조직에 없는 상품은 404(다른 조직의 상품도 같다).
     - Organization 행을 FOR NO KEY UPDATE로 잠그고 입고 번호(RC-{YYYY}-{6자리})를 만든다. 잠금 순서는 조직 행, 상품 행, 잔고 행이다.
     - 잔고 행을 FOR UPDATE로 잠근다. 행이 없으면 거래 계약 위반이므로 500 STORAGE_INTEGRITY_ERROR다.
@@ -68,6 +69,11 @@ def receive(organization_id, membership, product_id, quantity, unit_cost):
     product = Product.objects.select_for_update(no_key=True).filter(org_id=organization_id, id=product_id).first()
     if product is None:
         raise NotFound()
+    # 상품 행을 잠근 뒤에 읽으므로, 기본 매입가를 고치는 요청과 겹쳐도 이 입고가 쓴 값이 저장된 값과 같다.
+    if unit_cost is None:
+        unit_cost = product.default_cost
+    if unit_cost is None:
+        raise InvalidInput([{"field": "/unit_cost", "message": "매입 단가를 입력하세요."}])
     balance_rows = StockBalance.objects.filter(org_id=organization_id, product_id=product.id)
     balance = balance_rows.select_for_update().first()
     if balance is None:

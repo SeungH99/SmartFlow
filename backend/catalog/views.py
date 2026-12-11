@@ -69,14 +69,19 @@ def read_name(value, errors):
 def read_product_body(data, *, creating):
     """상품 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). 오류는 모아서 한 번에 InvalidInput(JSON Pointer)으로 낸다.
 
-    등록은 sku와 name이 모두 필요하다. 수정은 sku, name, is_active, default_price 중 하나 이상을 받고 보낸 것만 돌려준다.
+    등록은 sku와 name이 모두 필요하다. 수정은 sku, name, is_active, default_price, default_cost 중 하나 이상을 받고 보낸 것만 돌려준다.
     is_active는 JSON 불리언만 받는다. default_price(1.0 기능 7, 선택)는 정수 원이거나 null(기본 판매가 없음)이다.
-    등록은 default_price가 없거나 null이면 값에 넣지 않는다(기본 판매가 없음). 수정은 null도 값에 넣는다(지움).
+    default_cost(기본 매입가, 선택)도 같다: 정수 원이거나 null(없음)이다.
+    등록은 default_price, default_cost가 없거나 null이면 값에 넣지 않는다(없음). 수정은 null도 값에 넣는다(지움). 키를 보내지 않으면 그대로다.
     """
     if not isinstance(data, dict):
         raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
 
-    allowed = ("sku", "name", "default_price") if creating else ("sku", "name", "is_active", "default_price")
+    allowed = (
+        ("sku", "name", "default_price", "default_cost")
+        if creating
+        else ("sku", "name", "is_active", "default_price", "default_cost")
+    )
     errors = [
         {"field": pointer(str(key).replace("~", "~0").replace("/", "~1")), "message": "허용하지 않는 항목입니다."}
         for key in data
@@ -104,6 +109,13 @@ def read_product_body(data, *, creating):
             default_price = check_unit_amount(data["default_price"], "기본 판매가", "/default_price", errors)
             if default_price is not None:
                 values["default_price"] = default_price
+    if "default_cost" in data and (data["default_cost"] is not None or not creating):
+        if data["default_cost"] is None:
+            values["default_cost"] = None
+        else:
+            default_cost = check_unit_amount(data["default_cost"], "기본 매입가", "/default_cost", errors)
+            if default_cost is not None:
+                values["default_cost"] = default_cost
     if "is_active" in data and not creating:
         if type(data["is_active"]) is not bool:
             errors.append({"field": "/is_active", "message": "사용 여부는 true 또는 false로 입력하세요."})
@@ -171,7 +183,7 @@ class ProductList(OrganizationScopedMixin, ListAPIView):
 
         def work():
             product = services.create_product(
-                self.organization_id, values["sku"], values["name"], values.get("default_price")
+                self.organization_id, values["sku"], values["name"], values.get("default_price"), values.get("default_cost")
             )
             return 201, row_body(self.organization_id, product.id)
 

@@ -7,8 +7,14 @@ import { accounts, baseURL, demoPassword, orgAId, type Role } from "./env";
 // 응답 본문은 API 명세서의 snake_case 그대로이고, 테스트가 읽는 필드만 타입으로 적었다.
 
 export type Product = { id: string; sku: string; name: string };
-// 상품 화면(1.0 기능 2)의 행. default_price는 기본 판매가(1.0 기능 7, 없으면 null)다.
-export type ProductRow = Product & { is_active: boolean; has_history: boolean; created_at: string; default_price: number | null };
+// 상품 화면(1.0 기능 2)의 행. default_price는 기본 판매가, default_cost는 기본 매입가(1.0 기능 7, 이슈 #84, 없으면 null)다.
+export type ProductRow = Product & {
+  is_active: boolean;
+  has_history: boolean;
+  created_at: string;
+  default_price: number | null;
+  default_cost: number | null;
+};
 
 // 1.0 기능 7: 확정은 모든 품목에 판매 단가가, 새 입고는 매입 단가가 있어야 한다. 헬퍼가 따로 받지 않을 때 보내는 값(원)이다.
 export const defaultUnitPrice = 1000;
@@ -242,7 +248,7 @@ export class ApiClient {
 
   async updateProduct(
     productId: string,
-    body: { sku?: string; name?: string; is_active?: boolean; default_price?: number | null },
+    body: { sku?: string; name?: string; is_active?: boolean; default_price?: number | null; default_cost?: number | null },
   ): Promise<ProductRow> {
     return this.write(`products/${productId}/`, body, "patch");
   }

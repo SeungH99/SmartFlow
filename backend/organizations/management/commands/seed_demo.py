@@ -47,8 +47,8 @@ DEMO_PRODUCTS = {
         ("MAT-6090-GR", "규조토 발매트 60×90 그레이"),
     ),
 }
-# 가상 상품의 (기본 판매가, 매입 단가), 원 단위 정수(1.0 기능 7). 두 조직이 같은 SKU를 같은 값으로 쓴다.
-# seed_demo는 기본 판매가만 채운다. 매입 단가는 reset_demo의 입고 시나리오가 쓴다.
+# 가상 상품의 (기본 판매가, 기본 매입가), 원 단위 정수(1.0 기능 7). 두 조직이 같은 SKU를 같은 값으로 쓴다.
+# seed_demo는 두 값을 상품에 채운다(기본 매입가는 입고에서 매입 단가를 생략하면 쓰인다). reset_demo의 입고 시나리오도 기본 매입가를 매입 단가로 쓴다.
 DEMO_PRICES = {
     "TWL-4080-GY": (8900, 5600),
     "MUG-350-CR": (7500, 4700),
@@ -110,12 +110,17 @@ class Command(BaseCommand):
                 product, created = Product.objects.get_or_create(
                     org=organizations[key],
                     sku=normalize_sku(sku),
-                    defaults={"name": name, "default_price": DEMO_PRICES[sku][0]},
+                    defaults={"name": name, "default_price": DEMO_PRICES[sku][0], "default_cost": DEMO_PRICES[sku][1]},
                 )
                 if product.default_price is None:
                     # 단가 기능(1.0 기능 7) 전에 만든 상품에는 기본 판매가만 채운다. 이미 값이 있으면(고쳤으면) 그대로 둔다.
                     Product.objects.filter(pk=product.pk, default_price__isnull=True).update(
                         default_price=DEMO_PRICES[sku][0]
+                    )
+                if product.default_cost is None:
+                    # 기본 매입가 기능 전에 만든 상품에는 기본 매입가만 채운다. 이미 값이 있으면(고쳤으면) 그대로 둔다.
+                    Product.objects.filter(pk=product.pk, default_cost__isnull=True).update(
+                        default_cost=DEMO_PRICES[sku][1]
                     )
                 products_created += created
                 products_reused += not created

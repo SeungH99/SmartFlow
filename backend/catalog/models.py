@@ -21,6 +21,8 @@ class Product(models.Model):
     created_at = models.DateTimeField(db_default=Now())
     # 1.0 기능 7: 기본 판매가(정수 원, 선택). 주문 초안에서 SKU를 고를 때 품목 단가의 시작값으로만 쓰이고 이미 저장된 단가를 바꾸지 않는다.
     default_price = models.BigIntegerField(null=True)
+    # 기본 매입가(정수 원, 선택). 입고에서 매입 단가를 생략하면 이 값을 쓴다. 기본 판매가와 따로 둔다(판매가로 매입을 채우면 매출과 매입 비교가 틀어진다).
+    default_cost = models.BigIntegerField(null=True)
 
     class Meta:
         indexes = [
@@ -39,6 +41,11 @@ class Product(models.Model):
             models.CheckConstraint(
                 condition=models.Q(default_price__isnull=True) | models.Q(default_price__gte=0),
                 name="product_default_price_nonnegative",
+            ),
+            # 기본 매입가도 같다: NULL이면 검사하지 않고, 값이 있으면 0 이상이다.
+            models.CheckConstraint(
+                condition=models.Q(default_cost__isnull=True) | models.Q(default_cost__gte=0),
+                name="product_default_cost_nonnegative",
             ),
         ]
 

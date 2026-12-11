@@ -78,15 +78,17 @@ export const requiredMessages = { sku: "SKU를 입력하세요", name: "상품�
 
 // 수정 대화상자가 보낼 본문: 바뀐 칸만 담는다. 바뀐 것이 없으면 null(저장을 누르면 보내지 않고 닫기만 한다).
 // 1.0 기능 7: `defaultPrice` is the reading of the 「기본 판매가」 field (null: empty, which clears the price; undefined: the field was not read, so it is left out).
+// `defaultCost` is the same for the 「기본 매입가」 field.
 export function changedFields(
-  row: Pick<ProductRow, "sku" | "name" | "hasHistory"> & { defaultPrice?: number | null },
-  input: { sku: string; name: string; defaultPrice?: number | null },
-): { sku?: string; name?: string; default_price?: number | null } | null {
-  const body: { sku?: string; name?: string; default_price?: number | null } = {};
+  row: Pick<ProductRow, "sku" | "name" | "hasHistory"> & { defaultPrice?: number | null; defaultCost?: number | null },
+  input: { sku: string; name: string; defaultPrice?: number | null; defaultCost?: number | null },
+): { sku?: string; name?: string; default_price?: number | null; default_cost?: number | null } | null {
+  const body: { sku?: string; name?: string; default_price?: number | null; default_cost?: number | null } = {};
   // SKU가 잠겨 있으면 칸이 읽기 전용이라 바뀔 수 없고 보내지도 않는다. 대소문자와 공백만 다른 값은 같은 SKU다.
   if (!row.hasHistory && input.sku.replace(/\s+/gu, "").toUpperCase() !== row.sku) body.sku = input.sku;
   if (input.name.trim() !== row.name) body.name = input.name;
   if (input.defaultPrice !== undefined && input.defaultPrice !== (row.defaultPrice ?? null)) body.default_price = input.defaultPrice;
+  if (input.defaultCost !== undefined && input.defaultCost !== (row.defaultCost ?? null)) body.default_cost = input.defaultCost;
   return Object.keys(body).length > 0 ? body : null;
 }
 

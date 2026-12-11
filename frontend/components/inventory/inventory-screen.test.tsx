@@ -31,6 +31,7 @@ function balance(n: number, onHand: number, reserved: number): StockBalance {
     updatedAt: "2026-12-08T05:00:00Z",
     isActive: true,
     defaultPrice: null,
+    defaultCost: null,
   };
 }
 

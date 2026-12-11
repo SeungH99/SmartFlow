@@ -47,6 +47,17 @@ test("the default price is sent when it changed (null clears it), and left out w
   assert.deepEqual(changedFields(priced, { sku: "MUG-1", name: "머그잔", defaultPrice: 8000 }), { name: "머그잔", default_price: 8000 });
 });
 
+test("the default cost is sent when it changed (null clears it), independently of the default price", () => {
+  const row = { sku: "MUG-1", name: "머그", hasHistory: true, defaultPrice: 7500, defaultCost: 4700 };
+  assert.equal(changedFields(row, { sku: "MUG-1", name: "머그", defaultPrice: 7500, defaultCost: 4700 }), null);
+  assert.deepEqual(changedFields(row, { sku: "MUG-1", name: "머그", defaultPrice: 7500, defaultCost: 5000 }), { default_cost: 5000 });
+  assert.deepEqual(changedFields(row, { sku: "MUG-1", name: "머그", defaultPrice: 7500, defaultCost: null }), { default_cost: null });
+  assert.deepEqual(changedFields(row, { sku: "MUG-1", name: "머그", defaultPrice: 8000, defaultCost: 5000 }), { default_price: 8000, default_cost: 5000 });
+  // A row from before the field counts as none; an input that was not read changes nothing.
+  assert.equal(changedFields({ sku: "MUG-1", name: "머그", hasHistory: true }, { sku: "MUG-1", name: "머그", defaultCost: null }), null);
+  assert.equal(changedFields(row, { sku: "MUG-1", name: "머그", defaultPrice: 7500 }), null);
+});
+
 test("blank means only spaces; the leave summary names what would be lost", () => {
   assert.equal(isBlankSku(" \t "), true);
   assert.equal(isBlankSku("a b"), false);

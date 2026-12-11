@@ -81,48 +81,93 @@ test("단가가 없는 초안은 확정이 막혀 그 행에 오류가 붙고, �
   await expect(warehousePage.locator("[data-slot=order-total]")).toContainText("26,700원");
 });
 
-test("입고 화면: 매입 단가는 필수이고 쓰는 동안 「예상 금액」이 보이며, 저장 뒤 알림에는 서버가 계산한 금액이 있다", async ({ pageAs, idleProducts }) => {
+// 시드 상품에는 기본 매입가가 있다(이슈 #84). 매입 단가가 필수인 경우를 보려고 이 테스트 동안만 지우고 끝나면 되돌린다.
+test("입고 화면: 기본 매입가가 없는 상품은 매입 단가가 필수이고 쓰는 동안 「예상 금액」이 보이며, 저장 뒤 알림에는 서버가 계산한 금액이 있다", async ({ pageAs, apiAs, idleProducts }) => {
   const [product] = await idleProducts(1);
   const sku = product.sku;
-  const page = await pageAs("warehouse");
-  await page.goto(`${orgBase}/receipts/new`);
-  const trigger = page.getByRole("button", { name: /^SKU/ });
-  await trigger.click();
-  const picker = page.getByRole("dialog", { name: "SKU 선택" });
-  await picker.getByRole("combobox", { name: "SKU 또는 상품명 검색" }).fill(sku);
-  await expect(picker.getByRole("option")).toHaveCount(1);
-  await expect(picker.getByRole("listbox")).not.toHaveAttribute("aria-busy", "true");
-  await picker.getByRole("option", { name: new RegExp(sku) }).click();
-  await expect(picker).toBeHidden();
+  const admin = await apiAs("admin");
+  const saved = (await admin.productBySku(sku))!.default_cost;
+  await admin.updateProduct(product.id, { default_cost: null });
+  try {
+    const page = await pageAs("warehouse");
+    await page.goto(`${orgBase}/receipts/new`);
+    const trigger = page.getByRole("button", { name: /^SKU/ });
+    await trigger.click();
+    const picker = page.getByRole("dialog", { name: "SKU 선택" });
+    await picker.getByRole("combobox", { name: "SKU 또는 상품명 검색" }).fill(sku);
+    await expect(picker.getByRole("option")).toHaveCount(1);
+    await expect(picker.getByRole("listbox")).not.toHaveAttribute("aria-busy", "true");
+    await picker.getByRole("option", { name: new RegExp(sku) }).click();
+    await expect(picker).toBeHidden();
 
-  const quantity = page.getByRole("textbox", { name: /^수량/ });
-  const cost = page.getByRole("textbox", { name: /^매입 단가/ });
-  const estimate = page.locator("[data-slot=receipt-estimate]");
-  await quantity.fill("2");
-  // 단가가 비면 금액 칸은 빈 값이고, 저장은 막히며 포커스는 버튼에 남는다.
-  await expect(estimate).toContainText("예상 금액");
-  await expect(estimate).toContainText("부가세 별도 계산 안 함");
-  const save = page.getByRole("button", { name: "입고 저장" });
-  await save.click();
-  await expect(page.getByText("매입 단가를 입력하세요.", { exact: true })).toBeVisible();
-  await expect(cost).toHaveAttribute("aria-invalid", "true");
-  await expect(save).toBeFocused();
+    const quantity = page.getByRole("textbox", { name: /^수량/ });
+    const cost = page.getByRole("textbox", { name: /^매입 단가/ });
+    const estimate = page.locator("[data-slot=receipt-estimate]");
+    await quantity.fill("2");
+    // 단가가 비면 금액 칸은 빈 값이고, 저장은 막히며 포커스는 버튼에 남는다.
+    await expect(estimate).toContainText("예상 금액");
+    await expect(estimate).toContainText("부가세 별도 계산 안 함");
+    const save = page.getByRole("button", { name: "입고 저장" });
+    await save.click();
+    await expect(page.getByText("매입 단가를 입력하세요.", { exact: true })).toBeVisible();
+    await expect(cost).toHaveAttribute("aria-invalid", "true");
+    await expect(save).toBeFocused();
 
-  // 소수와 음수는 칸 아래에 말한다.
-  await cost.fill("12.5");
-  await cost.blur();
-  await expect(page.getByText("원 단위 정수로 0 이상 입력하세요.", { exact: true })).toBeVisible();
+    // 소수와 음수는 칸 아래에 말한다.
+    await cost.fill("12.5");
+    await cost.blur();
+    await expect(page.getByText("원 단위 정수로 0 이상 입력하세요.", { exact: true })).toBeVisible();
 
-  await cost.fill("5600");
-  await cost.blur();
-  await expect(cost).toHaveValue("5,600");
-  await expect(estimate).toContainText("11,200원");
-  await save.click();
+    await cost.fill("5600");
+    await cost.blur();
+    await expect(cost).toHaveValue("5,600");
+    await expect(estimate).toContainText("11,200원");
+    await save.click();
 
-  // 저장하면 재고 화면으로 가고 알림에 서버가 계산한 매입 금액이 있다.
-  await expect(page).toHaveURL(/\/inventory\?/);
-  await expect(page.getByText(`${sku} 입고 2개를 저장했습니다.`)).toBeVisible();
-  await expect(page.getByText("매입 금액 11,200원")).toBeVisible();
+    // 저장하면 재고 화면으로 가고 알림에 서버가 계산한 매입 금액이 있다.
+    await expect(page).toHaveURL(/\/inventory\?/);
+    await expect(page.getByText(`${sku} 입고 2개를 저장했습니다.`)).toBeVisible();
+    await expect(page.getByText("매입 금액 11,200원")).toBeVisible();
+  } finally {
+    await admin.updateProduct(product.id, { default_cost: saved });
+  }
+});
+
+test("입고 화면: 기본 매입가가 있는 상품은 단가가 채워지고 선택이며, 비우면 서버가 기본 매입가로 저장하고 알림에 그 금액이 보인다", async ({ pageAs, apiAs, idleProducts }) => {
+  const [product] = await idleProducts(1);
+  const sku = product.sku;
+  const admin = await apiAs("admin");
+  const saved = (await admin.productBySku(sku))!.default_cost;
+  await admin.updateProduct(product.id, { default_cost: 5600 });
+  try {
+    const page = await pageAs("warehouse");
+    await page.goto(`${orgBase}/receipts/new`);
+    await page.getByRole("button", { name: /^SKU/ }).click();
+    const picker = page.getByRole("dialog", { name: "SKU 선택" });
+    await picker.getByRole("combobox", { name: "SKU 또는 상품명 검색" }).fill(sku);
+    await expect(picker.getByRole("option")).toHaveCount(1);
+    await expect(picker.getByRole("listbox")).not.toHaveAttribute("aria-busy", "true");
+    await picker.getByRole("option", { name: new RegExp(sku) }).click();
+    await expect(picker).toBeHidden();
+
+    // 고르면 단가가 기본 매입가로 채워지고, 칸은 선택이며, 도움말이 그 값이 어디서 왔는지 말한다.
+    const cost = page.getByRole("textbox", { name: /^매입 단가/ });
+    await expect(cost).toHaveValue("5,600");
+    await expect(page.getByText("(선택) · 원", { exact: true })).toBeVisible();
+    await expect(page.getByText("이 상품의 기본 매입가는 5,600원입니다. 값을 바꿀 수 있고, 비우면 기본 매입가를 씁니다.")).toBeVisible();
+    await page.getByRole("textbox", { name: /^수량/ }).fill("3");
+    await expect(page.locator("[data-slot=receipt-estimate]")).toContainText("16,800원");
+
+    // 비우면 오류 없이 저장되고(요청에 단가가 없다) 서버가 기본 매입가로 계산한 금액이 알림에 보인다.
+    await cost.fill("");
+    await expect(page.locator("[data-slot=receipt-estimate]")).toContainText("16,800원");
+    await page.getByRole("button", { name: "입고 저장" }).click();
+    await expect(page).toHaveURL(/\/inventory\?/);
+    await expect(page.getByText(`${sku} 입고 3개를 저장했습니다.`)).toBeVisible();
+    await expect(page.getByText("매입 금액 16,800원")).toBeVisible();
+  } finally {
+    await admin.updateProduct(product.id, { default_cost: saved });
+  }
 });
 
 test("상품 대화상자의 기본 판매가는 주문 초안에서 SKU를 고를 때 단가를 채우고, 비운 상품은 빈 칸으로 시작한다", async ({ pageAs, apiAs }) => {
@@ -147,10 +192,18 @@ test("상품 대화상자의 기본 판매가는 주문 초안에서 SKU를 고�
     await expect(defaultPrice).toBeFocused();
     expect(await admin.productBySku(pricedSku)).toBeNull();
     await defaultPrice.fill("12300");
+    // 이슈 #84: 기본 매입가도 선택 칸이고 기본 판매가 아래에 있다. 입고 등록에서 매입 단가를 채운다.
+    await expect(dialog).toContainText("기본 매입가 (선택) · 원");
+    await dialog.getByRole("textbox", { name: /^기본 매입가/ }).fill("7700");
     await dialog.getByRole("button", { name: "등록" }).click();
     await expect(dialog).toBeHidden();
     const registered = await admin.productBySku(pricedSku);
     expect(registered?.default_price).toBe(12300);
+    expect(registered?.default_cost).toBe(7700);
+    // 목록의 첫 행(최신 등록순)에 두 가격이 열로 보인다.
+    const pricedRow = adminPage.locator(`tr[data-product-sku="${pricedSku}"]`);
+    await expect(pricedRow).toContainText("12,300원");
+    await expect(pricedRow).toContainText("7,700원");
 
     // 기본 판매가 없이 등록한 상품(API).
     const bare = await admin.registerProduct(barePrice, "단가 시험 상품 2");

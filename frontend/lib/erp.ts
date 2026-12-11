@@ -40,8 +40,15 @@ export type Product = { id: string; sku: string; name: string };
 
 // One row of the product screen's list (ERP-S10, 1.0 기능 2). `hasHistory`: a receipt, an order line or a stock movement exists,
 // so the SKU is locked and the product cannot be deleted. `createdAt` is the registration time (shown as a date).
-// `defaultPrice` (1.0 기능 7): the product's default selling price in won, null when it has none.
-export type ProductRow = Product & { isActive: boolean; hasHistory: boolean; createdAt: string; defaultPrice: number | null };
+// `defaultPrice` (1.0 기능 7): the product's default selling price in won, null when it has none. `defaultCost`: the default purchase
+// price in won (a receipt without a purchase price takes it), null when it has none.
+export type ProductRow = Product & {
+  isActive: boolean;
+  hasHistory: boolean;
+  createdAt: string;
+  defaultPrice: number | null;
+  defaultCost: number | null;
+};
 
 // 1.0 기능 4: a customer as an order carries it (id, name and whether it is still in use: an order keeps a customer that was switched off later).
 export type CustomerRef = { id: string; name: string; isActive: boolean };
@@ -86,6 +93,8 @@ export type StockBalance = {
   isActive: boolean;
   // 1.0 기능 7: the default selling price in won (null: none). The SKU picker of an order fills a new line's unit price with it.
   defaultPrice: number | null;
+  // The default purchase price in won (null: none). The receipt form fills the purchase price field with it.
+  defaultCost: number | null;
 };
 
 export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST";
@@ -203,8 +212,9 @@ export function parseProductRow(data: unknown): ProductRow | null {
     return null;
   }
   const defaultPrice = nullableMoney(data.default_price);
-  if (defaultPrice === undefined) return null;
-  return { ...product, isActive: data.is_active, hasHistory: data.has_history, createdAt: data.created_at, defaultPrice };
+  const defaultCost = nullableMoney(data.default_cost);
+  if (defaultPrice === undefined || defaultCost === undefined) return null;
+  return { ...product, isActive: data.is_active, hasHistory: data.has_history, createdAt: data.created_at, defaultPrice, defaultCost };
 }
 
 export function parseCustomerRef(data: unknown): CustomerRef | null {
@@ -286,7 +296,8 @@ export function parseStockBalance(data: unknown): StockBalance | null {
   const isActive = data.is_active ?? true;
   if (typeof isActive !== "boolean") return null;
   const defaultPrice = nullableMoney(data.default_price);
-  if (defaultPrice === undefined) return null;
+  const defaultCost = nullableMoney(data.default_cost);
+  if (defaultPrice === undefined || defaultCost === undefined) return null;
   return {
     product,
     onHand: data.on_hand,
@@ -295,6 +306,7 @@ export function parseStockBalance(data: unknown): StockBalance | null {
     updatedAt: data.updated_at,
     isActive,
     defaultPrice,
+    defaultCost,
   };
 }
 

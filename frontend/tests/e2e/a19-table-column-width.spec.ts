@@ -98,6 +98,20 @@ for (const [name, viewport] of viewports) {
     await expectNoHorizontalScroll(page);
   });
 
+  // 이슈 #84: 상품 목록에 기본 판매가·기본 매입가 열(고정 폭 112px)을 더한 뒤에도 상품명 열이 줄지 않고 래퍼가 넘치지 않는다.
+  test(`상품 목록 ${name}px: 가격 열 둘을 더해도 상품명 열이 읽을 수 있는 폭을 갖고 가로 스크롤이 없다`, async ({ pageAs }) => {
+    const page = await pageAs("admin");
+    await page.setViewportSize(viewport);
+    await page.goto(`${orgBase}/products`);
+    await expect(page.getByRole("region", { name: "상품 목록" })).toBeVisible();
+    await expect(page.locator("[aria-label='상품 목록'] tbody tr").first()).toBeVisible();
+    const row = "tbody tr";
+    expectReadable(await measure(page, "상품 목록", "상품명", row), 160);
+    expectReadable(await measure(page, "상품 목록", "기본 판매가", row), 112);
+    expectReadable(await measure(page, "상품 목록", "기본 매입가", row), 112);
+    await expectNoHorizontalScroll(page);
+  });
+
   test(`거래처 목록 ${name}px: 이름과 연락처 메모 열이 읽을 수 있는 폭을 갖고 가로 스크롤이 없다`, async ({ pageAs }) => {
     const page = await pageAs("admin");
     await page.setViewportSize(viewport);

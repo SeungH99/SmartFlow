@@ -1180,3 +1180,205 @@ describe("purchase price and the estimated amount", () => {
     expect(note).not.toHaveProperty("amount");
   });
 });
+
+// ---- 이슈 #84: 상품의 기본 매입가가 있으면 매입 단가는 선택이다 -------------------------------------------------------------------
+describe("a product with a default purchase price", () => {
+  const estimate = () => document.querySelector<HTMLElement>("[data-slot=receipt-estimate]")!;
+  const helpText = "이 상품의 기본 매입가는 5,600원입니다. 값을 바꿀 수 있고, 비우면 기본 매입가를 씁니다.";
+
+  // 첫 상품(TWL-4001)만 기본 매입가 5600원이다. 둘째, 셋째는 없다.
+  beforeEach(() => {
+    Object.assign(all[0], { default_cost: 5600 });
+  });
+  afterEach(() => {
+    delete (all[0] as Record<string, unknown>).default_cost;
+  });
+
+  // 둘째 상품(TWL-4002)을 고른다. 기본 매입가가 없다.
+  async function pickSecond(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(skuBox());
+    await screen.findByRole("option", { name: /TWL-4002/ });
+    await user.click(screen.getByRole("option", { name: /TWL-4002/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+
+  test("before a pick the price is required; a pick fills it with the default, marks it 「(선택)」 and says where the number comes from", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    expect(screen.getByText("필수 · 원")).toBeTruthy();
+    await pickProduct(user);
+    expect(costBox().value).toBe("5,600");
+    expect(screen.getByText("(선택) · 원")).toBeTruthy();
+    expect(screen.queryByText("필수 · 원")).toBeNull();
+    const help = screen.getByText(helpText);
+    expect(costBox().getAttribute("aria-describedby")).toContain(help.id);
+  });
+
+  test("the estimate uses the filled default, follows an edit, and uses the default again when the field is emptied", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    await user.type(qtyBox(), "10");
+    const amount = within(estimate()).getByText("56,000원");
+    expect(amount.className).toContain("text-muted");
+    await user.clear(costBox());
+    expect(within(estimate()).getByText("56,000원")).toBeTruthy();
+    await user.type(costBox(), "6000");
+    expect(within(estimate()).getByText("60,000원")).toBeTruthy();
+  });
+
+  test("a save with the filled default sends the number as unit_cost", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    await user.type(qtyBox(), "120");
+    await submit(user);
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(1));
+    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 120, unit_cost: 5600 });
+  });
+
+  test("an emptied price is allowed and sends no unit_cost, so the server uses the default; a typed number goes out", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    await user.type(qtyBox(), "120");
+    await user.clear(costBox());
+    await submit(user);
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(1));
+    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 120 });
+    expect(screen.queryByText("매입 단가를 입력하세요.")).toBeNull();
+  });
+
+  test("a wrong typed price still stops the send even though the field is optional", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    await user.type(qtyBox(), "10");
+    await user.clear(costBox());
+    await user.type(costBox(), "12.5");
+    await user.tab();
+    expect(screen.getByText("원 단위 정수로 0 이상 입력하세요.")).toBeTruthy();
+    await submit(user);
+    expect(api.apiWrite).not.toHaveBeenCalled();
+  });
+
+  test("a second pick replaces the fill: a product without a default empties the field and makes it required again, with the old message", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    expect(costBox().value).toBe("5,600");
+    await pickSecond(user);
+    expect(costBox().value).toBe("");
+    expect(screen.getByText("필수 · 원")).toBeTruthy();
+    expect(screen.queryByText(helpText)).toBeNull();
+    await user.type(qtyBox(), "10");
+    await submit(user);
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    expect(screen.getByText("매입 단가를 입력하세요.")).toBeTruthy();
+  });
+
+  test("a price the person typed is kept when another product is picked (only a fill is replaced)", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickSecond(user);
+    await user.type(costBox(), "7000");
+    await pickProduct(user);
+    expect(costBox().value).toBe("7,000");
+    expect(screen.getByText("(선택) · 원")).toBeTruthy();
+    // The typed 7,000 is the number in the field, so it is the one sent.
+    await user.type(qtyBox(), "2");
+    await submit(user);
+    await waitFor(() => expect(api.apiWrite).toHaveBeenCalledTimes(1));
+    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 2, unit_cost: 7000 });
+  });
+
+  // The read right after a pick (it asks by `sku=`) answers with `cost` for the first product; the modal's page keeps the 5,600 of the fixture.
+  function freshReadSays(cost: number | null) {
+    const modalRead = api.apiFetch.getMockImplementation()!;
+    api.apiFetch.mockImplementation(async (path: string) => {
+      const result = (await modalRead(path)) as { kind: "success"; data: { results: Record<string, unknown>[] } };
+      if (!new URL(path, "http://localhost").searchParams.has("sku")) return result;
+      const results = result.data.results.map((row) => ((row.product as { id: string }).id === "p-1" ? { ...row, default_cost: cost } : row));
+      return ok({ ...result.data, results });
+    });
+  }
+
+  test("the read after the pick refreshes the default: an untouched field, the help line and the estimate follow the server's number", async () => {
+    const user = userEvent.setup();
+    freshReadSays(6100);
+    render(formTree());
+    await pickProduct(user);
+    await waitFor(() => expect(costBox().value).toBe("6,100"));
+    expect(screen.getByText("이 상품의 기본 매입가는 6,100원입니다. 값을 바꿀 수 있고, 비우면 기본 매입가를 씁니다.")).toBeTruthy();
+    await user.type(qtyBox(), "10");
+    expect(within(estimate()).getByText("61,000원")).toBeTruthy();
+  });
+
+  test("when the read after the pick says the default is gone, the field is emptied and required again", async () => {
+    const user = userEvent.setup();
+    freshReadSays(null);
+    render(formTree());
+    await pickProduct(user);
+    await waitFor(() => expect(costBox().value).toBe(""));
+    expect(screen.getByText("필수 · 원")).toBeTruthy();
+    expect(screen.queryByText(helpText)).toBeNull();
+  });
+
+  test("a number the person typed is not replaced by the refreshed default", async () => {
+    const user = userEvent.setup();
+    freshReadSays(6100);
+    render(formTree());
+    await pickProduct(user);
+    await waitFor(() => expect(costBox().value).toBe("6,100"));
+    await user.clear(costBox());
+    await user.type(costBox(), "7000");
+    await act(async () => {});
+    expect(costBox().value).toBe("7000");
+  });
+
+  test("a 400 on /unit_cost for an empty price switches the field back to required: no 「(선택)」, no help line, the error under 「필수」", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(400, "INVALID_INPUT", { errors: [{ field: "/unit_cost", message: "매입 단가를 입력하세요." }] }));
+    render(formTree());
+    await pickProduct(user);
+    await user.type(qtyBox(), "10");
+    await user.clear(costBox());
+    await submit(user);
+    expect((await screen.findAllByText("매입 단가를 입력하세요.")).length).toBeGreaterThan(0);
+    expect(screen.getByText("필수 · 원")).toBeTruthy();
+    expect(screen.queryByText("(선택) · 원")).toBeNull();
+    expect(screen.queryByText(helpText)).toBeNull();
+    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 10 });
+    // Required again: a second press with the field still empty stops at the screen's own check.
+    await submit(user);
+    expect(api.apiWrite).toHaveBeenCalledTimes(1);
+  });
+
+  test("an empty price shakes only while it is required: with a default cost an empty quantity shakes alone", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    await user.clear(costBox());
+    const costShake = watchShake(costBox().closest("[data-shake]")!);
+    const qtyShake = watchShake(qtyBox().closest("[data-shake]")!);
+    await submit(user);
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    expect(qtyShake.count()).toBe(1);
+    expect(costShake.count()).toBe(0);
+    costShake.stop();
+    qtyShake.stop();
+  });
+
+  test("the saved note carries the amount the server worked out from the default, not the form's estimate", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(ok(receiptBody({ unit_cost: 5600, amount: 5600 * 120 + 1 }), 201));
+    render(formTree());
+    await pickProduct(user);
+    await user.type(qtyBox(), "120");
+    await user.clear(costBox());
+    await submit(user);
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    const note = takeReceiptFlash(sessionStorage, { userId, orgId, productId: "p-1", now: Date.now() });
+    expect(note).toMatchObject({ quantity: 120, amount: 5600 * 120 + 1 });
+  });
+});

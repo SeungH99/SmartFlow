@@ -153,7 +153,7 @@ def test_products_list_has_exact_fields_and_sorted_order(browser, seeded):
     ]
     first = data["results"][0]
     # 1.0 기능 2(상품 화면): 사용 여부, 이력 여부, 등록 시각이 더해졌다.
-    assert set(first) == {"id", "sku", "name", "is_active", "has_history", "created_at", "default_price"}
+    assert set(first) == {"id", "sku", "name", "is_active", "has_history", "created_at", "default_price", "default_cost"}
     assert first["is_active"] is True and first["has_history"] is False
     assert first["id"] == str(product_of(ORG_A_ID, "BSK-RTN-M").id)
     assert first["name"] == "라탄 수납 바구니 중형"
@@ -229,9 +229,11 @@ def test_balances_have_exact_fields_available_and_utc_z_time(browser, seeded):
     data = browser.get(BASE_A + "stock-balances/", {"sku": "MUG"}).json()
     assert data["count"] == 1
     row = data["results"][0]
-    assert set(row) == {"product", "on_hand", "reserved", "available", "updated_at", "is_active", "default_price"}
+    assert set(row) == {"product", "on_hand", "reserved", "available", "updated_at", "is_active", "default_price", "default_cost"}
     # 1.0 기능 7: SKU 선택 모달이 주문 초안의 단가를 채우는 기본 판매가(seed_demo가 채운다).
     assert row["default_price"] == 7500
+    # 입고 화면이 SKU를 고르면 매입 단가를 채우는 기본 매입가(seed_demo가 채운다).
+    assert row["default_cost"] == 4700
     assert row["product"] == {
         "id": str(product_of(ORG_A_ID, "MUG-350-CR").id),
         "sku": "MUG-350-CR",

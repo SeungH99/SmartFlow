@@ -222,7 +222,7 @@ class Command(BaseCommand):
         return orphans
 
     def restore_catalog(self, org_ids):
-        """조직 이름, 상품 목록과 이름·기본 판매가·사용 여부, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
+        """조직 이름, 상품 목록과 이름·기본 판매가·기본 매입가·사용 여부, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
         scenario_start = timezone.now() - datetime.timedelta(hours=HISTORY_FIRST_HOURS + HISTORY_RECEIPT_LEAD)
         for key, (org_id, name) in DEMO_ORGANIZATIONS.items():
             Organization.objects.filter(pk=org_id).update(name=name)
@@ -233,7 +233,10 @@ class Command(BaseCommand):
             for sku, product_name in DEMO_PRODUCTS[key]:
                 # is_active도 되돌린다: 방문자가 상품을 사용 안 함으로 바꿔 두면 시나리오의 확정이 409 PRODUCT_INACTIVE로 막혀 초기화가 매일 실패한다.
                 Product.objects.filter(org_id=org_id, sku=normalize_sku(sku)).update(
-                    name=product_name, default_price=DEMO_PRICES[sku][0], is_active=True
+                    name=product_name,
+                    default_price=DEMO_PRICES[sku][0],
+                    default_cost=DEMO_PRICES[sku][1],
+                    is_active=True,
                 )
             # 방문자가 만들거나 바꾼 거래처를 시드 상태로 되돌린다. 주문은 앞에서 지웠으므로 거래처를 지울 수 있다.
             # seed_demo가 시드 이름의 거래처를 모두 만들어 둔 뒤이므로, 이름을 바꿔 둔 거래처는 시드 이름 목록에서 빠져 지워진다.
