@@ -201,8 +201,9 @@ test("상품 대화상자의 기본 판매가는 주문 초안에서 SKU를 고�
     expect(registered?.default_price).toBe(12300);
     expect(registered?.default_cost).toBe(7700);
     // 목록의 첫 행(최신 등록순)에 두 가격이 열로 보인다.
-    await expect(adminPage.locator("tbody tr").first()).toContainText("12,300원");
-    await expect(adminPage.locator("tbody tr").first()).toContainText("7,700원");
+    const pricedRow = adminPage.locator(`tr[data-product-sku="${pricedSku}"]`);
+    await expect(pricedRow).toContainText("12,300원");
+    await expect(pricedRow).toContainText("7,700원");
 
     // 기본 판매가 없이 등록한 상품(API).
     const bare = await admin.registerProduct(barePrice, "단가 시험 상품 2");

@@ -140,8 +140,10 @@ export function ReceiptForm() {
   const [qtyBlurred, setQtyBlurred] = useState(false);
   // 1.0 기능 7: the purchase price per unit (whole won; required unless the product has a default cost).
   const [costText, setCostText] = useState("");
-  // True while the text is the fill of a pick (nobody typed in the field since): the next pick may replace it.
-  const [costFilled, setCostFilled] = useState(false);
+  // True once the person typed (or emptied) the field since the last fill: a fill, whether of a pick or of the refreshed read, never replaces it.
+  const [costTouched, setCostTouched] = useState(false);
+  // The server refused an empty price (400 /unit_cost): this product has no default cost after all, so the field is required again until the next pick.
+  const [costRequired, setCostRequired] = useState(false);
   const [costBlurred, setCostBlurred] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [serverErrors, setServerErrors] = useState<ServerErrors | null>(null);
@@ -149,7 +151,8 @@ export function ReceiptForm() {
 
   const quantity = parseQuantity(qtyText);
   // With a default cost an empty field is allowed (value null: the server takes the default); without one it is required.
-  const defaultCost = picked?.defaultCost ?? null;
+  // The default cost is the one the post-pick read of the product says (`useStockCheck`); until that read answers (or when it fails) it is the picker page's.
+  const defaultCost = costRequired || !picked ? null : (stock.defaultCost === undefined ? picked.defaultCost : stock.defaultCost);
   const costOptional = defaultCost !== null;
   const cost = costOptional ? parsePrice(costText) : parseRequiredPrice(costText, priceMessages.costEmpty);
   // The estimate is worked out here from what is typed (else from the default cost), so it is not the server's number: 「예상 금액」 in text-muted.
@@ -217,6 +220,13 @@ export function ReceiptForm() {
     write.dismissMarker();
   }, [write.ready, write.marker, write.dismissMarker]);
 
+  // The post-pick read may say another default cost than the picker's page did: an untouched field follows it (a typed number stays).
+  const freshCost = stock.defaultCost;
+  useEffect(() => {
+    if (freshCost === undefined || costTouched) return;
+    setCostText(priceInputText(freshCost));
+  }, [freshCost, costTouched]);
+
   // After a save the page moves on by itself. DirtyGuard is told, so it asks nothing and shows no browser warning.
   useEffect(() => {
     if (href) leaveTo(href);
@@ -277,6 +287,8 @@ export function ReceiptForm() {
       if (errors?.sku !== undefined) focusFirst(ids.sku);
       else if (errors?.quantity !== undefined) focusFirst(ids.qty);
       else if (errors?.unitCost !== undefined) focusFirst(ids.cost);
+      // The server refused an empty price although the screen thought a default cost covered it: show the field as required, not 「(선택)」.
+      if (errors?.unitCost !== undefined && costText.trim() === "") setCostRequired(true);
     }
   }
 
@@ -289,7 +301,8 @@ export function ReceiptForm() {
     if (!picked || !quantity.ok || !cost.ok) {
       // Only an empty required field shakes (Decisions 146). A quantity of 0 has its border, its sentence and the announcement,
       // and stays still. The SKU trigger is empty until something is picked.
-      const empty = [!picked && ids.sku, qtyText.trim() === "" && ids.qty, costText.trim() === "" && ids.cost].filter((id): id is string => Boolean(id));
+      // The price shakes only while it is required (Decisions 146): with a default cost an empty field is not a problem.
+      const empty = [!picked && ids.sku, qtyText.trim() === "" && ids.qty, !costOptional && costText.trim() === "" && ids.cost].filter((id): id is string => Boolean(id));
       const messages = [!picked && `SKU: ${skuMessage}`, !quantity.ok && `수량: ${quantity.message}`, !cost.ok && `매입 단가: ${cost.message}`].filter(Boolean);
       validation.fail(messages.join(" "), empty, messages.length);
       return;
@@ -323,10 +336,11 @@ export function ReceiptForm() {
       seq: (previous?.seq ?? 0) + 1,
       defaultCost: choice.defaultCost,
     }));
+    setCostRequired(false);
     // The default cost fills an empty field or the fill of the earlier pick; a number the person typed stays.
-    if (costText.trim() === "" || costFilled) {
+    if (costText.trim() === "" || !costTouched) {
       setCostText(priceInputText(choice.defaultCost));
-      setCostFilled(choice.defaultCost !== null);
+      setCostTouched(false);
       setServerErrors((previous) => (previous ? { ...previous, unitCost: undefined } : previous));
     }
   }
@@ -337,7 +351,7 @@ export function ReceiptForm() {
   }
 
   function changeCost(raw: string) {
-    setCostFilled(false);
+    setCostTouched(true);
     setCostText(cleanPriceInput(raw));
     setServerErrors((previous) => (previous ? { ...previous, unitCost: undefined } : previous));
   }
@@ -590,5 +604,7 @@ function useStockCheck(picked: Picked | null) {
     checking: picked !== null && query.isFetching,
     onHand: row?.onHand ?? picked?.onHand ?? 0,
     asOf: row && query.data ? query.data.asOf : (picked?.asOf ?? ""),
+    // The default cost as the server says it now (undefined while the read runs or when it failed or found no row).
+    defaultCost: row?.defaultCost,
   };
 }

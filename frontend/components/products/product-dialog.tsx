@@ -367,16 +367,12 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
       validation.fail(messages.join(" "), empty, messages.length);
       return;
     }
-    if (!price.ok) {
-      // 틀린 기본 판매가(소수, 음수, 글자, 상한 초과)는 서버에 보내지 않는다. 포커스는 그 칸이고 칸 아래 문구가 알린다. 값이 있으므로 흔들지 않는다.
-      validation.fail(`기본 판매가: ${price.message}`, [], 1);
-      focusField(ids.price);
-      return;
-    }
-    if (!cost.ok) {
-      // 기본 매입가도 같다: 틀린 값은 서버에 보내지 않고 포커스는 그 칸이다.
-      validation.fail(`기본 매입가: ${cost.message}`, [], 1);
-      focusField(ids.cost);
+    if (!price.ok || !cost.ok) {
+      // 틀린 기본 판매가·기본 매입가(소수, 음수, 글자, 상한 초과)는 서버에 보내지 않는다. 틀린 칸을 한 번에 읽고(수는 틀린 칸의 수) 포커스는 첫 틀린 칸이며
+      // 칸 아래 문구가 알린다. 값이 있으므로 흔들지 않는다.
+      const messages = [!price.ok && `기본 판매가: ${price.message}`, !cost.ok && `기본 매입가: ${cost.message}`].filter(Boolean);
+      validation.fail(messages.join(" "), [], messages.length);
+      focusField(!price.ok ? ids.price : ids.cost);
       return;
     }
     validation.clear();

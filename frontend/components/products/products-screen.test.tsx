@@ -976,6 +976,28 @@ describe("default purchase price", () => {
     expect(sent()[0].body).toEqual({ default_cost: null });
   });
 
+  test("when both prices are wrong one announcement names both fields (count 2) and the focus goes to the first wrong one", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openCreate(user);
+    await user.type(skuBox(), "new-1");
+    await user.type(nameBox(), "새 상품");
+    await user.type(priceBox(), "12.5");
+    await user.type(costBox(), "-3");
+    await user.click(submitButton("등록"));
+    const live = document.querySelector("[data-slot=validation-live]")!;
+    await waitFor(() => expect(live.textContent).toBe("기본 판매가: 원 단위 정수로 0 이상 입력하세요. 기본 매입가: 원 단위 정수로 0 이상 입력하세요."));
+    await waitFor(() => expect(document.activeElement).toBe(priceBox()));
+    expect(priceBox().getAttribute("aria-invalid")).toBe("true");
+    expect(costBox().getAttribute("aria-invalid")).toBe("true");
+    expect(sent()).toEqual([]);
+    // Only the cost is wrong: the focus goes to it.
+    await user.clear(priceBox());
+    await user.click(submitButton("등록"));
+    await waitFor(() => expect(document.activeElement).toBe(costBox()));
+    expect(live.textContent).toBe("기본 매입가: 원 단위 정수로 0 이상 입력하세요.");
+  });
+
   test("a product with history can still have its cost changed, and a server 400 on /default_cost goes under the field with the focus", async () => {
     const user = userEvent.setup();
     screenFor();

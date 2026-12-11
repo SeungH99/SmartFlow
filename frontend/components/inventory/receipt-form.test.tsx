@@ -1292,6 +1292,83 @@ describe("a product with a default purchase price", () => {
     expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 2, unit_cost: 7000 });
   });
 
+  // The read right after a pick (it asks by `sku=`) answers with `cost` for the first product; the modal's page keeps the 5,600 of the fixture.
+  function freshReadSays(cost: number | null) {
+    const modalRead = api.apiFetch.getMockImplementation()!;
+    api.apiFetch.mockImplementation(async (path: string) => {
+      const result = (await modalRead(path)) as { kind: "success"; data: { results: Record<string, unknown>[] } };
+      if (!new URL(path, "http://localhost").searchParams.has("sku")) return result;
+      const results = result.data.results.map((row) => ((row.product as { id: string }).id === "p-1" ? { ...row, default_cost: cost } : row));
+      return ok({ ...result.data, results });
+    });
+  }
+
+  test("the read after the pick refreshes the default: an untouched field, the help line and the estimate follow the server's number", async () => {
+    const user = userEvent.setup();
+    freshReadSays(6100);
+    render(formTree());
+    await pickProduct(user);
+    await waitFor(() => expect(costBox().value).toBe("6,100"));
+    expect(screen.getByText("이 상품의 기본 매입가는 6,100원입니다. 값을 바꿀 수 있고, 비우면 기본 매입가를 씁니다.")).toBeTruthy();
+    await user.type(qtyBox(), "10");
+    expect(within(estimate()).getByText("61,000원")).toBeTruthy();
+  });
+
+  test("when the read after the pick says the default is gone, the field is emptied and required again", async () => {
+    const user = userEvent.setup();
+    freshReadSays(null);
+    render(formTree());
+    await pickProduct(user);
+    await waitFor(() => expect(costBox().value).toBe(""));
+    expect(screen.getByText("필수 · 원")).toBeTruthy();
+    expect(screen.queryByText(helpText)).toBeNull();
+  });
+
+  test("a number the person typed is not replaced by the refreshed default", async () => {
+    const user = userEvent.setup();
+    freshReadSays(6100);
+    render(formTree());
+    await pickProduct(user);
+    await waitFor(() => expect(costBox().value).toBe("6,100"));
+    await user.clear(costBox());
+    await user.type(costBox(), "7000");
+    await act(async () => {});
+    expect(costBox().value).toBe("7000");
+  });
+
+  test("a 400 on /unit_cost for an empty price switches the field back to required: no 「(선택)」, no help line, the error under 「필수」", async () => {
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(400, "INVALID_INPUT", { errors: [{ field: "/unit_cost", message: "매입 단가를 입력하세요." }] }));
+    render(formTree());
+    await pickProduct(user);
+    await user.type(qtyBox(), "10");
+    await user.clear(costBox());
+    await submit(user);
+    expect((await screen.findAllByText("매입 단가를 입력하세요.")).length).toBeGreaterThan(0);
+    expect(screen.getByText("필수 · 원")).toBeTruthy();
+    expect(screen.queryByText("(선택) · 원")).toBeNull();
+    expect(screen.queryByText(helpText)).toBeNull();
+    expect(sent()[0].body).toEqual({ product_id: "p-1", quantity: 10 });
+    // Required again: a second press with the field still empty stops at the screen's own check.
+    await submit(user);
+    expect(api.apiWrite).toHaveBeenCalledTimes(1);
+  });
+
+  test("an empty price shakes only while it is required: with a default cost an empty quantity shakes alone", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await pickProduct(user);
+    await user.clear(costBox());
+    const costShake = watchShake(costBox().closest("[data-shake]")!);
+    const qtyShake = watchShake(qtyBox().closest("[data-shake]")!);
+    await submit(user);
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    expect(qtyShake.count()).toBe(1);
+    expect(costShake.count()).toBe(0);
+    costShake.stop();
+    qtyShake.stop();
+  });
+
   test("the saved note carries the amount the server worked out from the default, not the form's estimate", async () => {
     const user = userEvent.setup();
     api.apiWrite.mockResolvedValue(ok(receiptBody({ unit_cost: 5600, amount: 5600 * 120 + 1 }), 201));
