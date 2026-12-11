@@ -27,7 +27,18 @@ import {
 import { apiFetch } from "@/lib/api";
 import { parseReceipt, parseSkuPickerPage, type Product } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
-import { blankAmount, cleanPriceInput, estimateAmount, formatPriceInput, formatWon, parseRequiredPrice, priceMessages, vatCaption } from "@/lib/money";
+import {
+  blankAmount,
+  cleanPriceInput,
+  estimateAmount,
+  formatPriceInput,
+  formatWon,
+  parsePrice,
+  parseRequiredPrice,
+  priceInputText,
+  priceMessages,
+  vatCaption,
+} from "@/lib/money";
 import {
   receiptDoneHref,
   receiptLeaveSummary,
@@ -58,10 +69,16 @@ import { PendingReceiptAlert } from "./pending-receipt-alert";
 //   no answer    the unconfirmed alert with the request ID, the time to the second and [결과 확인]; the form is locked.
 //   not sent     "입고 요청을 보내지 못했습니다", input kept and not locked.
 // A mark of an earlier receipt that was lost without a result is shown once when the screen opens, and removed from the browser.
+//
+// 매입 단가 and the product's 기본 매입가 (이슈 #84, 2026-12-11 사용자 결정): the field is required, unless the picked product has a default cost.
+// Then a pick fills the field with it, the label says 「(선택)」 and the help line names the default. The rule for what is sent is one:
+// the field's number goes as `unit_cost`, and an EMPTY field sends none, so the server takes the default cost and stores it with the receipt.
+// The estimate follows the same rule (the number in the field, else the default). A fill is replaced by the next pick's default; a number the person
+// typed is kept. The amount of a saved receipt is the server's (saved alert), never this estimate.
 const label = "입고";
 
 // onHand and asOf are what the modal's page said; the screen reads the product again right after the pick (`useStockCheck`).
-type Picked = { product: Product; onHand: number; asOf: string; seq: number };
+type Picked = { product: Product; onHand: number; asOf: string; seq: number; defaultCost: number | null };
 type ServerErrors = { sku?: string; quantity?: string; unitCost?: string; other: string[] };
 
 function pendingRequest(userId: string, orgId: string): { productId: string; quantity: number } | null {
@@ -113,6 +130,7 @@ export function ReceiptForm() {
     qtyError: useId(),
     cost: useId(),
     costError: useId(),
+    costHelp: useId(),
     costEstimate: useId(),
   };
 
@@ -120,17 +138,22 @@ export function ReceiptForm() {
   const [picked, setPicked] = useState<Picked | null>(null);
   const [qtyText, setQtyText] = useState("");
   const [qtyBlurred, setQtyBlurred] = useState(false);
-  // 1.0 기능 7: the purchase price per unit (required, whole won).
+  // 1.0 기능 7: the purchase price per unit (whole won; required unless the product has a default cost).
   const [costText, setCostText] = useState("");
+  // True while the text is the fill of a pick (nobody typed in the field since): the next pick may replace it.
+  const [costFilled, setCostFilled] = useState(false);
   const [costBlurred, setCostBlurred] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [serverErrors, setServerErrors] = useState<ServerErrors | null>(null);
   const stock = useStockCheck(picked);
 
   const quantity = parseQuantity(qtyText);
-  const cost = parseRequiredPrice(costText, priceMessages.costEmpty);
-  // The estimate is worked out here from what is typed, so it is not the server's number: 「예상 금액」 in text-muted.
-  const estimate = estimateAmount(quantity.ok ? quantity.value : null, cost.ok ? cost.value : null);
+  // With a default cost an empty field is allowed (value null: the server takes the default); without one it is required.
+  const defaultCost = picked?.defaultCost ?? null;
+  const costOptional = defaultCost !== null;
+  const cost = costOptional ? parsePrice(costText) : parseRequiredPrice(costText, priceMessages.costEmpty);
+  // The estimate is worked out here from what is typed (else from the default cost), so it is not the server's number: 「예상 금액」 in text-muted.
+  const estimate = estimateAmount(quantity.ok ? quantity.value : null, cost.ok ? (cost.value ?? defaultCost) : null);
   const skuMessage = "SKU를 선택하세요.";
   const skuClientError = submitted && !picked ? skuMessage : null;
   const qtyClientError = (submitted || (qtyBlurred && qtyText !== "")) && !quantity.ok ? quantity.message : null;
@@ -272,7 +295,14 @@ export function ReceiptForm() {
       return;
     }
     validation.clear();
-    handle(await write.submit({ product_id: picked.product.id, quantity: quantity.value, unit_cost: cost.value }));
+    // An empty field (only possible with a default cost) sends no unit_cost: the server uses the product's default cost.
+    handle(
+      await write.submit({
+        product_id: picked.product.id,
+        quantity: quantity.value,
+        ...(cost.value === null ? {} : { unit_cost: cost.value }),
+      }),
+    );
   }
 
   function submit(event: FormEvent) {
@@ -286,7 +316,19 @@ export function ReceiptForm() {
 
   function pick(choice: SkuPickerChoice) {
     setServerErrors((previous) => (previous ? { ...previous, sku: undefined } : previous));
-    setPicked((previous) => ({ product: choice.product, onHand: choice.onHand, asOf: choice.asOf, seq: (previous?.seq ?? 0) + 1 }));
+    setPicked((previous) => ({
+      product: choice.product,
+      onHand: choice.onHand,
+      asOf: choice.asOf,
+      seq: (previous?.seq ?? 0) + 1,
+      defaultCost: choice.defaultCost,
+    }));
+    // The default cost fills an empty field or the fill of the earlier pick; a number the person typed stays.
+    if (costText.trim() === "" || costFilled) {
+      setCostText(priceInputText(choice.defaultCost));
+      setCostFilled(choice.defaultCost !== null);
+      setServerErrors((previous) => (previous ? { ...previous, unitCost: undefined } : previous));
+    }
   }
 
   function changeQuantity(raw: string) {
@@ -295,6 +337,7 @@ export function ReceiptForm() {
   }
 
   function changeCost(raw: string) {
+    setCostFilled(false);
     setCostText(cleanPriceInput(raw));
     setServerErrors((previous) => (previous ? { ...previous, unitCost: undefined } : previous));
   }
@@ -454,7 +497,7 @@ export function ReceiptForm() {
 
           <div className="flex flex-col gap-2">
             <label htmlFor={ids.cost} className="text-label text-muted">
-              매입 단가 <span className="ml-1 font-normal text-subtle">필수 · 원</span>
+              매입 단가 <span className="ml-1 font-normal text-subtle">{costOptional ? "(선택) · 원" : "필수 · 원"}</span>
             </label>
             <div data-shake className="relative flex max-w-50 items-center">
               <Input
@@ -464,7 +507,7 @@ export function ReceiptForm() {
                 autoComplete="off"
                 readOnly={locked}
                 aria-invalid={costError ? true : undefined}
-                aria-describedby={[costError ? ids.costError : null, ids.costEstimate].filter(Boolean).join(" ")}
+                aria-describedby={[costError ? ids.costError : null, costOptional ? ids.costHelp : null, ids.costEstimate].filter(Boolean).join(" ")}
                 value={costText}
                 onChange={(event) => changeCost(event.target.value)}
                 onBlur={() => {
@@ -478,6 +521,11 @@ export function ReceiptForm() {
               </span>
             </div>
             {costError && <FieldError id={ids.costError}>{costError}</FieldError>}
+            {costOptional && (
+              <p id={ids.costHelp} className="m-0 text-caption text-subtle">
+                {`이 상품의 기본 매입가는 ${formatWon(defaultCost)}입니다. 값을 바꿀 수 있고, 비우면 기본 매입가를 씁니다.`}
+              </p>
+            )}
             {/* The estimate of what is typed (not saved, so not the server's number): 「예상」 and text-muted, read politely as it changes. */}
             <p id={ids.costEstimate} data-slot="receipt-estimate" role="status" aria-live="polite" className="m-0 flex flex-col gap-1">
               <span className="flex items-baseline gap-3 text-body-strong">

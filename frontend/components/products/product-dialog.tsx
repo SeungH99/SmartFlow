@@ -74,12 +74,14 @@ type Props = {
   onResult: (result: ProductResult) => void;
 };
 
-type ServerErrors = { sku?: string; name?: string; defaultPrice?: string; other: string[] };
+type ServerErrors = { sku?: string; name?: string; defaultPrice?: string; defaultCost?: string; other: string[] };
 
 const skuHelpText = "저장하면 대문자로 바뀌고, 이 조직 안에서 하나뿐이어야 합니다.";
 const skuLockedText = "입고·주문 이력이 있어 SKU를 바꿀 수 없습니다.";
 // 1.0 기능 7 (SB-ERP-S10-1440-price): the default selling price is optional; it only starts a new order draft's unit price.
 const priceHelpText = "주문 초안에서 이 상품을 고르면 단가에 채워집니다. 비워 두면 주문마다 입력합니다.";
+// The default purchase price is optional too; it starts the receipt form's purchase price (the server also takes it when a receipt leaves the price out).
+const costHelpText = "입고 등록에서 이 상품을 고르면 매입 단가에 채워집니다. 비워 두면 입고마다 입력합니다.";
 
 function readServerErrors(outcome: WriteOutcome): ServerErrors | null {
   const problem = outcome.problem;
@@ -89,9 +91,16 @@ function readServerErrors(outcome: WriteOutcome): ServerErrors | null {
     if (error.field === "/sku" && errors.sku === undefined) errors.sku = error.message;
     else if (error.field === "/name" && errors.name === undefined) errors.name = error.message;
     else if (error.field === "/default_price" && errors.defaultPrice === undefined) errors.defaultPrice = error.message;
+    else if (error.field === "/default_cost" && errors.defaultCost === undefined) errors.defaultCost = error.message;
     else if (error.message) errors.other.push(error.message);
   }
-  if (errors.sku === undefined && errors.name === undefined && errors.defaultPrice === undefined && errors.other.length === 0) {
+  if (
+    errors.sku === undefined &&
+    errors.name === undefined &&
+    errors.defaultPrice === undefined &&
+    errors.defaultCost === undefined &&
+    errors.other.length === 0
+  ) {
     const fallback = problem.detail || problem.title;
     if (fallback) errors.other.push(fallback);
   }
@@ -183,7 +192,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   const { organization, userId } = useShell();
   const orgId = organization.id;
   const narrow = useNarrow();
-  const ids = { sku: useId(), skuHelp: useId(), skuError: useId(), name: useId(), nameError: useId(), price: useId(), priceHelp: useId(), priceError: useId(), status: useId() };
+  const ids = { sku: useId(), skuHelp: useId(), skuError: useId(), name: useId(), nameError: useId(), price: useId(), priceHelp: useId(), priceError: useId(), cost: useId(), costHelp: useId(), costError: useId(), status: useId() };
   const editing = mode === "edit" && product !== null;
 
   // 열 때마다 새로 시작한다(부모가 key로 다시 만든다). 수정은 서버가 준 행이 시작값이고, 상태 전환이 성공하면 돌려받은 행으로 바뀐다.
@@ -193,6 +202,9 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   // 기본 판매가: 천 단위 쉼표가 붙은 글자. 비면 기본 판매가 없음(null).
   const [priceText, setPriceText] = useState(priceInputText(product?.defaultPrice));
   const [priceBlurred, setPriceBlurred] = useState(false);
+  // 기본 매입가: 기본 판매가와 같은 모양의 글자. 비면 기본 매입가 없음(null).
+  const [costText, setCostText] = useState(priceInputText(product?.defaultCost));
+  const [costBlurred, setCostBlurred] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [serverErrors, setServerErrors] = useState<ServerErrors | null>(null);
   // 서버가 이 SKU를 이미 쓰는 상품이 있다고 했다(409). SKU 칸을 고치면 사라진다.
@@ -262,6 +274,8 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   const nameError = serverErrors?.name ?? (submitted && isBlankName(name) ? requiredMessages.name : null);
   const price = parsePrice(priceText);
   const priceError = serverErrors?.defaultPrice ?? (!price.ok && (submitted || priceBlurred) ? price.message : null);
+  const cost = parsePrice(costText);
+  const costError = serverErrors?.defaultCost ?? (!cost.ok && (submitted || costBlurred) ? cost.message : null);
 
   // 입력이 남아 있는지(닫기 전에 폐기 확인을 물을지): 등록은 무엇이든 적었으면, 수정은 저장하지 않은 바뀐 칸이 있으면.
   // 결과를 모르는 요청이 저장돼 있으면 입력은 그 요청이 쥐고 있어 잃을 것이 없다(입고 화면의 DirtyGuard와 같다).
@@ -269,8 +283,15 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   const dirty = holding
     ? false
     : editing && current
-      ? changedFields(current, { sku, name, defaultPrice: price.ok ? price.value : undefined }) !== null || !price.ok
-      : sku.trim() !== "" || name.trim() !== "" || priceText.trim() !== "";
+      ? changedFields(current, {
+          sku,
+          name,
+          defaultPrice: price.ok ? price.value : undefined,
+          defaultCost: cost.ok ? cost.value : undefined,
+        }) !== null ||
+        !price.ok ||
+        !cost.ok
+      : sku.trim() !== "" || name.trim() !== "" || priceText.trim() !== "" || costText.trim() !== "";
 
   // 서버가 SKU 중복으로 거절하면 SKU 칸에도 오류를 건다(SB-ERP-S10-1440-create 409 그림). 입력을 고치면 사라진다.
   const skuFieldError = skuError ?? (skuTaken ? "이미 있는 SKU입니다" : null);
@@ -321,6 +342,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
       if (errors?.sku !== undefined) focusField(ids.sku);
       else if (errors?.name !== undefined) focusField(ids.name);
       else if (errors?.defaultPrice !== undefined) focusField(ids.price);
+      else if (errors?.defaultCost !== undefined) focusField(ids.cost);
       return;
     }
     if (resultKind === "business-conflict" || resultKind === "rejected") {
@@ -351,15 +373,28 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
       focusField(ids.price);
       return;
     }
+    if (!cost.ok) {
+      // 기본 매입가도 같다: 틀린 값은 서버에 보내지 않고 포커스는 그 칸이다.
+      validation.fail(`기본 매입가: ${cost.message}`, [], 1);
+      focusField(ids.cost);
+      return;
+    }
     validation.clear();
     if (mode === "create") {
       setLastUsed("create");
       lastRequest.current = { action: "created" };
-      handle(await create.submit(price.value === null ? { sku, name } : { sku, name, default_price: price.value }), "created");
+      // 비운 가격은 보내지 않는다(없음). 등록은 null을 값으로 두지 않는다.
+      const body = {
+        sku,
+        name,
+        ...(price.value === null ? {} : { default_price: price.value }),
+        ...(cost.value === null ? {} : { default_cost: cost.value }),
+      };
+      handle(await create.submit(body), "created");
       return;
     }
     if (!current) return;
-    const body = changedFields(current, { sku, name, defaultPrice: price.value });
+    const body = changedFields(current, { sku, name, defaultPrice: price.value, defaultCost: cost.value });
     if (body === null) {
       // 바뀐 것이 없다: 눌러도 닫기만 한다(비활성이 아니다).
       onOpenChange(false);
@@ -544,6 +579,32 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
             onBlur={() => {
               setPriceBlurred(true);
               setPriceText((current) => formatPriceInput(current));
+            }}
+            className="num pr-8"
+          />
+          <span aria-hidden="true" className="pointer-events-none absolute right-3 text-caption text-subtle">
+            원
+          </span>
+        </div>
+      </Field>
+      <Field id={ids.cost} label="기본 매입가" required={false} optionalLabel="(선택) · 원" help={costHelpText} helpId={ids.costHelp} error={costError} errorId={ids.costError}>
+        <div data-shake className="relative flex items-center">
+          <Input
+            id={ids.cost}
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            readOnly={anyLocked}
+            aria-invalid={costError ? true : undefined}
+            aria-describedby={costError ? `${ids.costHelp} ${ids.costError}` : ids.costHelp}
+            value={costText}
+            onChange={(event) => {
+              setCostText(cleanPriceInput(event.target.value));
+              setServerErrors((previous) => (previous ? { ...previous, defaultCost: undefined } : previous));
+            }}
+            onBlur={() => {
+              setCostBlurred(true);
+              setCostText((current) => formatPriceInput(current));
             }}
             className="num pr-8"
           />

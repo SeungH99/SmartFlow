@@ -142,14 +142,14 @@ test("a response with every field of the documented shape parses, and any missin
 test("a product row of the product screen is a camel-cased copy and keeps the inactive state", () => {
   assert.deepEqual(parseProductPage({ count: 1, next_cursor: null, previous_cursor: "Ab-_9Zz0", results: [{ ...productRow, is_active: false, has_history: true }] }), {
     count: 1, nextCursor: null, previousCursor: "Ab-_9Zz0",
-    results: [{ ...product, isActive: false, hasHistory: true, createdAt: "2026-11-18T01:00:00Z", defaultPrice: null }],
+    results: [{ ...product, isActive: false, hasHistory: true, createdAt: "2026-11-18T01:00:00Z", defaultPrice: null, defaultCost: null }],
   });
 });
 
 test("parsed values are camel-cased copies of the documented fields", () => {
   assert.deepEqual(parseStockBalancePage(balancePage), {
     count: 1, nextCursor: null, previousCursor: null,
-    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z", isActive: true, defaultPrice: null }],
+    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z", isActive: true, defaultPrice: null, defaultCost: null }],
   });
   const movements = parseStockMovementPage(movementPage);
   assert.equal(movements.nextCursor, "Ab-_9Zz0");
@@ -508,6 +508,22 @@ test("the SKU picker page is the stock balance page plus as_of; without a time i
 });
 
 // ---- 1.0 기능 7: 단가와 금액 -------------------------------------------------------------------------------------------
+
+test("a product row and a stock balance carry the default purchase price, or null when there is none or the body predates it", () => {
+  const rows = (cost) => ({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...productRow, default_price: 8900, ...(cost === undefined ? {} : { default_cost: cost }) }] });
+  assert.equal(parseProductPage(rows(5600)).results[0].defaultCost, 5600);
+  assert.equal(parseProductPage(rows(0)).results[0].defaultCost, 0);
+  assert.equal(parseProductPage(rows(null)).results[0].defaultCost, null);
+  assert.equal(parseProductPage(rows(undefined)).results[0].defaultCost, null);
+  const balance = (cost) => ({ ...balancePage, results: [{ ...balancePage.results[0], default_cost: cost }] });
+  assert.equal(parseStockBalancePage(balance(4700)).results[0].defaultCost, 4700);
+  assert.equal(parseStockBalancePage(balance(null)).results[0].defaultCost, null);
+  // A cost that is not a whole non-negative number makes the whole page unknown, as a price does.
+  for (const bad of [-1, 1.5, "5600", true]) {
+    assert.equal(parseProductPage(rows(bad)), null, String(bad));
+    assert.equal(parseStockBalancePage(balance(bad)), null, String(bad));
+  }
+});
 
 test("a product row and a stock balance carry the default selling price, or null when there is none", () => {
   assert.equal(parseProductPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...productRow, default_price: 8900 }] }).results[0].defaultPrice, 8900);
