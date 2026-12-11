@@ -288,7 +288,19 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   const [retryView, setRetryView] = useState<string | null>(null);
   const retrying = retryView === viewKey;
   const failed = query.isError && !fetching;
-  const alertShown = failed || retrying;
+  // The view that failed stays "failed" until a page arrives, also while its retry is paused (offline: fetchStatus "paused", the
+  // query is "pending" again but nothing is read), so the alert and its button do not vanish then.
+  const [failedView, setFailedView] = useState<string | null>(null);
+  useEffect(() => {
+    if (failed) setFailedView(viewKey);
+    else if (page !== undefined && !placeholder) setFailedView(null);
+  }, [failed, page, placeholder, viewKey]);
+  // Offline, the read waits for the network and its promise does not settle: the button must not stay busy for ever.
+  const paused = query.fetchStatus === "paused";
+  useEffect(() => {
+    if (retrying && paused) setRetryView(null);
+  }, [retrying, paused]);
+  const alertShown = failed || retrying || (failedView === viewKey && page === undefined);
   const waiting = typed !== view.q;
   const busy = waiting || fetching;
   // The skeleton replaces the rows only after a read has run for 300ms, and only when there is no page of this question to keep:
@@ -381,7 +393,14 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   //     away and the rows come"; the least surprising place is the one a mouse press already uses: the search input. It moves there
   //     only if the focus was lost with the button (not if the person went on to another control meanwhile).
   //   - on touch (pointer: coarse) nothing moves after a press, so the on-screen keyboard does not come back (Decisions 149).
+  // `refocusSearch` is only valid for the view the retry was pressed in: it is dropped when the view changes, and a retry that
+  // ends in another view does not set it (or a later alert of another view, closed by a touch, would take the focus).
   const refocusSearch = useRef(false);
+  const currentViewKey = useRef(viewKey);
+  useEffect(() => {
+    currentViewKey.current = viewKey;
+    refocusSearch.current = false;
+  }, [viewKey]);
   function retry(event: ReactMouseEvent) {
     if (retrying) return;
     afterPress(event);
@@ -389,10 +408,10 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
     const key = viewKey;
     setRetryView(key);
     void query.refetch().then((result) => {
-      if (result.isError) {
-        if (fromKeyboard) announce(skuPickerWords.errorTitle);
-      } else if (fromKeyboard) {
-        refocusSearch.current = true;
+      // The person went on to another text, filter or page meanwhile: this answer is not about what is on screen.
+      if (currentViewKey.current === key && fromKeyboard) {
+        if (result.isError) announce(skuPickerWords.errorTitle);
+        else refocusSearch.current = true;
       }
       setRetryView((current) => (current === key ? null : current));
     });

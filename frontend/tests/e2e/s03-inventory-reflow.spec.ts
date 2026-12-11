@@ -5,10 +5,12 @@ import { expectNoHorizontalScroll, orgBase } from "./helpers/ui";
 // 이슈 #86: 320×600(640 창 200% 확대, WCAG 1.4.10 리플로 기준 폭)의 재고 표에서 「변경 이력」 열이 고정 열(상품·SKU,
 // 판매 가능) 아래에 가려져 마우스와 터치로 누를 수 없던 문제의 회귀 방지. 키보드 포커스는 스크롤을 일으켜 열렸기 때문에
 // 포커스로는 드러나지 않고, 중심 좌표에서 맨 위 요소가 그 버튼인지(elementFromPoint)로 확인한다.
-// 폭마다 기준이 다르다: 표 래퍼의 가로 스크롤은 허용하지만(WCAG 1.4.10은 데이터 표에 2차원 스크롤을 허용한다) 버튼은 끝까지
-// 밀었을 때 눌려야 하고, 판매 가능 숫자는 스크롤하기 전 첫 화면에서 보여야 한다(기준 문장). 페이지의 가로 스크롤은 없다.
+// 390px 장은 "가로 스크롤 없음"이라 세 열(상품, 판매 가능, 이력)이 표 래퍼 안에서 스크롤 없이 들어가야 한다. 그래서 모든 폭에서
+// 스크롤 전에 이력 버튼이 눌리고 판매 가능 숫자가 보이며 래퍼도 넘치지 않는다. 상품 열 폭의 경계(375px와 360px)를 사이에 둔 폭
+// 374·375px와 359·360px도 본다(Tailwind의 max-[Npx]는 N 미만, min-[Npx]는 N 이상이라 틈이 생기면 한 폭이 비는 일이 있었다).
+// 페이지의 가로 스크롤은 없다.
 
-const widths = [320, 360, 390] as const;
+const widths = [320, 340, 354, 359, 360, 374, 375, 390, 414] as const;
 
 type Reach = { sku: string; hitAtStart: boolean; hitAtEnd: boolean; quantityVisible: boolean; wrapperOverflow: number };
 
@@ -64,13 +66,10 @@ for (const width of widths) {
     const rows = await measureRows(page);
     expect(rows.length, "행이 있어야 한다").toBeGreaterThan(0);
     for (const row of rows) {
-      // 스크롤 전이든 끝까지 민 뒤든 누를 수 있어야 한다(래퍼 스크롤이 없는 폭에서는 둘이 같다).
-      expect(row.hitAtStart || row.hitAtEnd, `${row.sku}: 이력 버튼 중심이 다른 요소에 가려졌다`).toBe(true);
+      expect(row.hitAtStart, `${row.sku}: ${width}px에서 이력 버튼 중심이 스크롤 전에 다른 요소에 가려졌다`).toBe(true);
+      expect(row.hitAtEnd, `${row.sku}: ${width}px에서 끝까지 민 뒤 이력 버튼 중심이 가려졌다`).toBe(true);
       expect(row.quantityVisible, `${row.sku}: 판매 가능 숫자가 스크롤 전 첫 화면에 보여야 한다`).toBe(true);
-    }
-    // 가로 스크롤이 생기는 폭이면(320) 눌리는 자리는 스크롤해서 도달한다. 생기지 않는 폭(360 이상)에서는 처음부터 눌린다.
-    if (width >= 360) {
-      for (const row of rows) expect(row.hitAtStart, `${row.sku}: ${width}px는 스크롤 없이 눌려야 한다`).toBe(true);
+      expect(row.wrapperOverflow, `${row.sku}: ${width}px에서 표 래퍼가 가로로 넘치면 안 된다`).toBeLessThanOrEqual(0);
     }
     await expectNoHorizontalScroll(page);
 
