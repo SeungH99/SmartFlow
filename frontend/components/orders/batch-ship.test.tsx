@@ -607,6 +607,43 @@ describe("기록: 성공", () => {
     spy.mockRestore();
   });
 
+  // 이슈 #78: 검색어를 막 쳐서 새 키의 목록 읽기가 날아가는 중(그 키에는 데이터가 아직 없다)에 출고하면, 출고 뒤의 다시 읽기가 새 읽기를 보내지 않고
+  // 이미 날아가는 읽기(출고보다 먼저 보낸 것)를 돌려받는다. 그 늦은 답에는 출고한 주문이 아직 확정으로 있고, 그것이 마지막 답이라 행이 남는다.
+  test("출고 직전에 이미 날아간 목록 읽기가 늦게 와도 출고한 주문을 목록에 되살리지 않는다", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    const stale = listPage("/orders/?status=CONFIRMED");
+    let answerLate!: (result: ApiResult) => void;
+    const lateRead = new Promise<ApiResult>((resolve) => {
+      answerLate = resolve;
+    });
+    const fake = api.apiFetch.getMockImplementation()!;
+    let reads = 0;
+    api.apiFetch.mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (String(path).includes("/orders/?")) {
+        reads += 1;
+        // 검색어를 친 뒤 첫 읽기는 늦게 답한다. 답에는 출고 전의 목록이 들어 있다.
+        if (reads === 1) return lateRead;
+      }
+      return (fake as (...args: unknown[]) => Promise<ApiResult>)(path, ...rest);
+    });
+    await user.type(screen.getByRole("textbox", { name: "주문 검색" }), "SO");
+    await waitFor(() => expect(listReads()).toHaveLength(1));
+    // 검색 전 목록의 행은 화면에 남아 있어(keepPreviousData) 그대로 골라 출고할 수 있다.
+    await pick(user, 1, 2);
+    await openDialog(user, 2);
+    await user.click(recordButton(2));
+    await shown("batch-ship-success-alert");
+
+    // 늦은 답에는 출고한 두 주문이 아직 확정이다. 출고 뒤의 읽기는 새 읽기라 그쪽이 이긴다.
+    answerLate(ok(stale));
+
+    await waitFor(() => expect(listReads().length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(document.querySelector(`tr[data-order-no="${orderNo(1)}"]`)).toBeNull());
+    expect(document.querySelector(`tr[data-order-no="${orderNo(2)}"]`)).toBeNull();
+    expect(document.querySelector(`tr[data-order-no="${orderNo(4)}"]`)).not.toBeNull();
+  });
+
   test("기록 중에는 버튼이 기록 중이고 닫을 수 없다(Esc와 [취소]는 아무것도 하지 않는다), 두 번 눌러도 한 번만 간다", async () => {
     const user = userEvent.setup();
     screenFor();

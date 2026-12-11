@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { PageHead } from "@/components/app-shell/page-head";
 import { availableRoutes } from "@/components/app-shell/nav-model";
@@ -38,7 +38,7 @@ import {
   statusFilterLabel,
   takeOrderReturn,
 } from "@/lib/orders";
-import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { queryKey, ReadError, refreshAfterWrite, unwrapRead, useQueryScope } from "@/lib/query";
 import { useArrivalToast } from "./arrival-toast";
 import { useBatchShip } from "./batch-ship";
 import { OrdersTable } from "./orders-table";
@@ -116,6 +116,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
   const role = organization.role;
   const schema = useMemo(() => orderListSchema(role), [role]);
   const scope = useQueryScope();
+  const queryClient = useQueryClient();
   const toast = useToast();
   // 초안을 지우고 오면(ERP-S07) 「초안을 삭제했습니다」를 한 번 알린다.
   useArrivalToast(userId, organization.id);
@@ -190,8 +191,11 @@ export function OrdersScreen({ initialState, initial }: Props) {
     touched.current = true;
     setHeld(false);
     setArmed(true);
-    const result = await query.refetch();
-    return result.isSuccess ? result.data.results : null;
+    // 날아가는 읽기는 출고보다 먼저 보낸 것이다. 그 키에 데이터가 아직 없으면 refetch도 그 읽기를 돌려받아 옛 목록이 마지막 답이 된다:
+    // 취소하고 출고 뒤의 새 읽기로 바꾼다(refreshAfterWrite).
+    await refreshAfterWrite(queryClient, [queryKey(scope, "orders")]);
+    const state = queryClient.getQueryState<Page<OrderSummary>>(queryKey(scope, "orders", apiQuery));
+    return state?.status === "success" && state.data ? state.data.results : null;
   }
   const batch = useBatchShip({ enabled: batchEnabled, rows: failure ? undefined : data?.results, reread: rereadList });
 

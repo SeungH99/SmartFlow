@@ -1071,6 +1071,70 @@ describe("stock adjustment", () => {
     expect(document.activeElement).toBe(adjustButton());
   });
 
+  // 이슈 #78: 쓰기 직전에 이미 날아간 읽기(그 키에는 데이터가 아직 없다)는 쓰기보다 먼저 보낸 것이다. invalidateQueries만 쓰면 새 읽기를 보내지 않고
+  // 그 읽기를 그대로 돌려받아, 쓰기 전 값이 마지막 답이 된다. refreshAfterWrite가 그 읽기를 취소하고 쓰기 뒤의 새 읽기로 바꾼다.
+  test("a history read that was already in the air when the adjustment was saved cannot overwrite the history read after it", async () => {
+    const user = userEvent.setup();
+    const stale = [movement("a")];
+    const fresh = [adjustMovement, movement("a")];
+    let answerLate!: (result: ApiResult) => void;
+    const lateRead = new Promise<ApiResult>((resolve) => {
+      answerLate = resolve;
+    });
+    let reads = 0;
+    routes.movements = () => {
+      reads += 1;
+      // The first read is the one the panel sent on opening; it answers late, with the history as it was before the write.
+      return reads === 1 ? lateRead : ok({ count: fresh.length, next_cursor: null, previous_cursor: null, results: fresh });
+    };
+    api.apiWrite.mockResolvedValueOnce(ok(adjustBody({ note: "3층 선반" })));
+    screenFor();
+    await openDialog(user);
+    await fill(user, "1234", "실사 차이", "3층 선반");
+    await user.click(save());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "재고 조정" })).toBeNull());
+    expect(screen.getByText("재고를 조정했습니다")).toBeTruthy();
+
+    // The late answer still lacks the adjustment. The read after the write is a new one, so it wins.
+    answerLate(ok({ count: stale.length, next_cursor: null, previous_cursor: null, results: stale }));
+
+    await waitFor(() => expect(historyPaths().length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(within(panelEl()).getByText("메모: 3층 선반")).toBeTruthy());
+    await act(async () => {});
+    expect(within(panelEl()).getByText("메모: 3층 선반")).toBeTruthy();
+  });
+
+  test("a list read that was already in the air when the adjustment was saved cannot bring the old numbers back", async () => {
+    const user = userEvent.setup();
+    let answerLate!: (result: ApiResult) => void;
+    const lateRead = new Promise<ApiResult>((resolve) => {
+      answerLate = resolve;
+    });
+    let reads = 0;
+    // The first read after the page opened is the search the person sent. It answers late, with the numbers as they were before the write.
+    routes.balances = () => {
+      reads += 1;
+      return reads === 1 ? lateRead : ok(rawPage(pageOf([{ ...rows[0], onHand: 1234, available: 1194 }, rows[1], rows[2]])));
+    };
+    api.apiWrite.mockResolvedValueOnce(ok(adjustBody()));
+    screenFor();
+    await user.type(screen.getByRole("textbox", { name: /SKU 검색/ }), "TWL{Enter}");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    // The rows of the list before the search stay on screen (keepPreviousData), so the person can still open one and adjust it.
+    await openDialog(user);
+    await fill(user, "1234", "실사 차이");
+    await user.click(save());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "재고 조정" })).toBeNull());
+    expect(screen.getByText("재고를 조정했습니다")).toBeTruthy();
+
+    answerLate(ok(rawPage(pageOf(rows))));
+
+    await waitFor(() => expect(listPaths().length).toBeGreaterThanOrEqual(2));
+    await act(async () => {});
+    await waitFor(() => expect(within(rowOf("TWL-4001")).getByText("1,194")).toBeTruthy());
+    expect(within(rowOf("TWL-4001")).queryByText("1,200")).toBeNull();
+  });
+
   test("a memo is left out of the body when it is empty", async () => {
     const user = userEvent.setup();
     api.apiWrite.mockResolvedValueOnce(ok(adjustBody()));

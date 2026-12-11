@@ -38,7 +38,7 @@ import {
   withFilterChange,
   type ListState,
 } from "@/lib/list-query";
-import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { queryKey, ReadError, refreshAfterWrite, unwrapRead, useQueryScope } from "@/lib/query";
 import { cn } from "@/lib/utils";
 import { useWrite } from "@/lib/use-write";
 import { browserWriteStore } from "@/lib/write-store";
@@ -332,7 +332,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
       const receipt: Receipt | null = parseReceipt(outcome.data);
       if (!receipt) {
         // A 2xx the screen cannot read: the server did answer, so the list is read again and nothing is made up.
-        void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-balances") });
+        void refreshAfterWrite(queryClient, [queryKey(scope, "stock-balances")]);
         return;
       }
       confirmReceipt(receipt);
@@ -352,8 +352,8 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
   // read again behind it (the adjustment row is at the top of the history), the row is marked and the status line says so.
   function confirmAdjustment(adjustment: StockAdjustment | null, adjustedId: string) {
     if (adjustment) applyServerBalance(adjustedId, adjustment.balance);
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-balances") });
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-movements", adjustedId) });
+    // 날아가는 읽기는 쓰기보다 먼저 보낸 것이라 옛 수량이 마지막 답이 될 수 있다: 취소하고 쓰기 뒤의 새 읽기로 바꾼다(refreshAfterWrite).
+    void refreshAfterWrite(queryClient, [queryKey(scope, "stock-balances"), queryKey(scope, "stock-movements", adjustedId)]);
     marks.mark([adjustedId]);
     toast("재고를 조정했습니다");
   }
@@ -378,8 +378,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
   // the server's numbers (null) they are only read again.
   function stockChanged(changedId: string, current: { onHand: number; reserved: number } | null) {
     if (current) applyServerBalance(changedId, current);
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-balances") });
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-movements", changedId) });
+    void refreshAfterWrite(queryClient, [queryKey(scope, "stock-balances"), queryKey(scope, "stock-movements", changedId)]);
   }
 
   // The server confirmed the receipt: the two numbers become the confirmed ones at once, the lists are read again
@@ -391,8 +390,8 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
         ? { ...old, results: old.results.map((row) => (row.product.id === receipt.product.id ? { ...row, onHand, reserved, available } : row)) }
         : old,
     );
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-balances") });
-    void queryClient.invalidateQueries({ queryKey: queryKey(scope, "stock-movements", receipt.product.id) });
+    // 날아가는 읽기는 쓰기보다 먼저 보낸 것이라 옛 수량이 마지막 답이 될 수 있다: 취소하고 쓰기 뒤의 새 읽기로 바꾼다(refreshAfterWrite).
+    void refreshAfterWrite(queryClient, [queryKey(scope, "stock-balances"), queryKey(scope, "stock-movements", receipt.product.id)]);
     marks.mark([receipt.product.id]);
     setNotice("수량을 다시 읽었습니다");
     setFlash(null);
