@@ -100,6 +100,7 @@ test("입고 등록: 키보드로 SKU 앞부분을 쳐서 고르고, 필터는 �
   await expect(picker.filter("판매 가능")).toBeChecked();
   await expect(picker.filter("판매 가능")).toBeFocused();
   await page.keyboard.press("ArrowLeft");
+  await expect(all).toBeFocused();
   await page.keyboard.press("Space");
   await expect(all).toBeChecked();
 
