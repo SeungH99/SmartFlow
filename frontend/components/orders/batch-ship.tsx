@@ -14,7 +14,7 @@ import type { OrderDetail, OrderSummary } from "@/lib/erp";
 import { parseShipBatch } from "@/lib/erp";
 import { topicParticle } from "@/lib/korean";
 import { batchShipBody, batchShipLimit, batchShipLimitMessage, ordersListHref, selectionTotals } from "@/lib/orders";
-import { queryKey, useQueryScope } from "@/lib/query";
+import { queryKey, refreshAfterWrite, useQueryScope } from "@/lib/query";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { BatchShipDialog } from "./batch-ship-dialog";
 import { orderHistoryKey } from "./order-history";
@@ -214,12 +214,12 @@ export function useBatchShip({ enabled, rows, reread }: BatchShipOptions) {
       setSelected([]);
       setSuccess({ count: shipped?.length ?? ids.length, lines: batch?.lines });
       // 출고한 주문과 그 이력, 재고는 서버 값으로 다시 읽는다(한 건 출고와 같다).
-      for (const id of ids) {
-        void client.invalidateQueries({ queryKey: queryKey(scope, "order", id) });
-        void client.invalidateQueries({ queryKey: orderHistoryKey(scope, id) });
-      }
-      void client.invalidateQueries({ queryKey: queryKey(scope, "stock-balances") });
-      void client.invalidateQueries({ queryKey: queryKey(scope, "stock-balances-total") });
+      // 날아가는 읽기는 출고보다 먼저 보낸 것이라 옛 값이 마지막 답이 될 수 있다: 취소하고 쓰기 뒤의 새 읽기로 바꾼다(refreshAfterWrite).
+      void refreshAfterWrite(client, [
+        ...ids.flatMap((id) => [queryKey(scope, "order", id), orderHistoryKey(scope, id)]),
+        queryKey(scope, "stock-balances"),
+        queryKey(scope, "stock-balances-total"),
+      ]);
       void rereadRef.current();
       closeTarget.current = "title";
       if (openRef.current) setOpen(false);
