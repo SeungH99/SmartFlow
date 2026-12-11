@@ -20,13 +20,15 @@ function PopoverAnchor(props: ComponentProps<typeof PopoverPrimitive.Anchor>) {
 }
 
 // listbox와 메뉴의 면: bg-surface-2 + border-panel + shadow-popover(DESIGN Elevation 3, Decisions 84).
-function PopoverContent({ className, align = "start", sideOffset = 4, ...props }: ComponentProps<typeof PopoverPrimitive.Content>) {
+// 화면 가장자리에서 16px 띄운다(collisionPadding, 이슈 #88). 320px 같은 좁은 화면에서 용어 도움말(최대 폭 280px)이 x=0에 붙던 것을 막는다.
+function PopoverContent({ className, align = "start", sideOffset = 4, collisionPadding = 16, ...props }: ComponentProps<typeof PopoverPrimitive.Content>) {
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
         data-slot="popover-content"
         align={align}
         sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
         className={cn("z-popover rounded-md border border-panel bg-surface-2 text-default shadow-popover motion-popover", className)}
         {...props}
       />
