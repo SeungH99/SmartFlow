@@ -13,6 +13,7 @@ import { ChevronDown, Search, X } from "lucide-react";
 import { Icon } from "@/components/icon";
 import { KoreaTime } from "@/components/data/time";
 import { searchDebounceMs } from "@/components/data/filter-bar";
+import { usePickerRetry } from "@/components/data/use-picker-retry";
 import { useSkuPickerPage } from "@/components/data/use-sku-picker-page";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -283,24 +284,19 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   const placeholder = query.isPlaceholderData;
   const fetching = query.isFetching;
   // TanStack Query puts a query with no data back to "pending" while it is read again, so `isError` is false during a retry.
-  // The failure alert must stay mounted then (see `retryView`), or the button the person pressed disappears under the focus.
+  // The failure alert must stay mounted then, or the button the person pressed disappears under the focus. The rule is shared with
+  // the customer picker: see `usePickerRetry` (use-picker-retry.ts).
   const viewKey = `${view.q}\u0000${view.status}\u0000${view.cursor ?? ""}`;
-  const [retryView, setRetryView] = useState<string | null>(null);
-  const retrying = retryView === viewKey;
   const failed = query.isError && !fetching;
-  // The view that failed stays "failed" until a page arrives, also while its retry is paused (offline: fetchStatus "paused", the
-  // query is "pending" again but nothing is read), so the alert and its button do not vanish then.
-  const [failedView, setFailedView] = useState<string | null>(null);
-  useEffect(() => {
-    if (failed) setFailedView(viewKey);
-    else if (page !== undefined && !placeholder) setFailedView(null);
-  }, [failed, page, placeholder, viewKey]);
-  // Offline, the read waits for the network and its promise does not settle: the button must not stay busy for ever.
-  const paused = query.fetchStatus === "paused";
-  useEffect(() => {
-    if (retrying && paused) setRetryView(null);
-  }, [retrying, paused]);
-  const alertShown = failed || retrying || (failedView === viewKey && page === undefined);
+  const { retrying, alertShown, retry } = usePickerRetry({
+    query,
+    viewKey,
+    failed,
+    searchRef,
+    announce,
+    errorTitle: skuPickerWords.errorTitle,
+    afterPress,
+  });
   const waiting = typed !== view.q;
   const busy = waiting || fetching;
   // The skeleton replaces the rows only after a read has run for 300ms, and only when there is no page of this question to keep:
@@ -385,43 +381,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
     if (event.detail > 0 && !coarsePointer()) searchRef.current?.focus({ preventScroll: true });
   }
 
-  // 「다시 불러오기」 (SB ERP-S04 picker-states): a mouse press moves the focus to the search (afterPress); a keyboard press keeps
-  // it on the button. The alert and the button stay mounted, in a busy state (aria-disabled, so the focus stays), while the read
-  // runs, so the focus is never dropped to the dialog.
-  //   - the retry fails again: the alert stays and the button still has the focus (the failure is said once more in the status).
-  //   - the retry works (keyboard): the alert goes away with the button that had the focus. The chapter only says "the alert goes
-  //     away and the rows come"; the least surprising place is the one a mouse press already uses: the search input. It moves there
-  //     only if the focus was lost with the button (not if the person went on to another control meanwhile).
-  //   - on touch (pointer: coarse) nothing moves after a press, so the on-screen keyboard does not come back (Decisions 149).
-  // `refocusSearch` is only valid for the view the retry was pressed in: it is dropped when the view changes, and a retry that
-  // ends in another view does not set it (or a later alert of another view, closed by a touch, would take the focus).
-  const refocusSearch = useRef(false);
-  const currentViewKey = useRef(viewKey);
-  useEffect(() => {
-    currentViewKey.current = viewKey;
-    refocusSearch.current = false;
-  }, [viewKey]);
-  function retry(event: ReactMouseEvent) {
-    if (retrying) return;
-    afterPress(event);
-    const fromKeyboard = event.detail === 0;
-    const key = viewKey;
-    setRetryView(key);
-    void query.refetch().then((result) => {
-      // The person went on to another text, filter or page meanwhile: this answer is not about what is on screen.
-      if (currentViewKey.current === key && fromKeyboard) {
-        if (result.isError) announce(skuPickerWords.errorTitle);
-        else refocusSearch.current = true;
-      }
-      setRetryView((current) => (current === key ? null : current));
-    });
-  }
-  useEffect(() => {
-    if (alertShown || !refocusSearch.current) return;
-    refocusSearch.current = false;
-    const active = document.activeElement;
-    if (!active || active === document.body || active.getAttribute("role") === "dialog") searchRef.current?.focus({ preventScroll: true });
-  }, [alertShown, searchRef]);
+  // 「다시 불러오기」 (SB ERP-S04 picker-states): the retry and its focus rules (mouse to the search, keyboard stays on the button or goes to the search when it works) are in `usePickerRetry`, shared with the customer picker.
 
   function setStatus(status: SkuPickerStatus) {
     if (status === view.status) return;

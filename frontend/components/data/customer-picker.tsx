@@ -5,6 +5,7 @@ import { ChevronDown, Search, X } from "lucide-react";
 import { Icon } from "@/components/icon";
 import { searchDebounceMs } from "@/components/data/filter-bar";
 import { useCustomerPickerPage } from "@/components/data/use-customer-picker-page";
+import { usePickerRetry } from "@/components/data/use-picker-retry";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { InlineAlert } from "@/components/ui/alert";
@@ -29,6 +30,8 @@ import { cn } from "@/lib/utils";
 //   list     8개씩, 행 60px(이름, 담당자). 사용 중인 거래처만 나온다(사용 안 함은 서버가 거른다).
 //   footer   키 안내(터치 제외), 총 n곳, [이전] [다음]과 「1 / n」. 버튼은 aria-disabled라 포커스를 잃지 않는다.
 //            마우스로 누르면 포커스가 검색으로 돌아가고 키보드로 누르면 그 버튼에 남으며 터치(pointer: coarse)에서는 옮기지 않는다.
+//   retry    읽기가 실패하면 InlineAlert와 [다시 불러오기]. 다시 읽는 동안에도 알림과 버튼이 남는다(aria-busy, aria-disabled). 포커스 규칙은
+//            SKU 선택과 같은 훅(`usePickerRetry`)이다: 키보드로 눌러 다시 실패하면 그 버튼에 남고, 성공하면 검색 입력으로 간다(이슈 #88).
 
 export const customerPickerWords = {
   placeholder: "거래처를 검색해 선택하세요 (선택)",
@@ -197,6 +200,8 @@ function PickerBody({ searchRef, onChoose, narrow, composing }: BodyProps) {
   const [text, setText] = useState("");
   const [view, setView] = useState<View>(firstPage);
   const [active, setActive] = useState(0);
+  // 키보드 재시도가 다시 실패하면 실패 문구를 상태 줄(화면에 보이지 않는 role="status")로 한 번 더 읽어 준다. SKU 선택과 같다.
+  const [note, setNote] = useState({ text: "", seed: 0 });
   const scroller = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
 
@@ -223,10 +228,23 @@ function PickerBody({ searchRef, onChoose, narrow, composing }: BodyProps) {
   const page = query.data;
   const placeholder = query.isPlaceholderData;
   const fetching = query.isFetching;
+  // 데이터가 없는 쿼리는 다시 읽는 동안 "pending"이라 `isError`가 false가 된다. 실패 알림과 방금 누른 버튼이 그때 사라지면 포커스가
+  // 대화상자로 떨어진다. 알림을 남기는 규칙(aria-busy, aria-disabled, 키보드 재시도의 포커스)은 SKU 선택과 같은 훅이다(use-picker-retry.ts).
+  const viewKey = `${view.q}\u0000${view.cursor ?? ""}`;
   const failed = query.isError && !fetching;
+  const { retrying, alertShown, retry } = usePickerRetry({
+    query,
+    viewKey,
+    failed,
+    searchRef,
+    announce,
+    errorTitle: customerPickerWords.errorTitle,
+    afterPress,
+  });
   const waiting = typed !== view.q;
   const busy = waiting || fetching;
-  const skeleton = useDelayedFlag(fetching && !failed && (placeholder || page === undefined));
+  // 다시 읽는 동안 알림 아래에는 스켈레톤을 겹치지 않는다.
+  const skeleton = useDelayedFlag(fetching && !alertShown && (placeholder || page === undefined));
 
   const shown = useRef(1);
   const shownPage = placeholder ? shown.current : view.page;
@@ -242,7 +260,7 @@ function PickerBody({ searchRef, onChoose, narrow, composing }: BodyProps) {
   const settled = page !== undefined && !placeholder && !failed;
   const noCustomer = settled && unfiltered && page.count === 0;
   const noResult = settled && !noCustomer && rows.length === 0;
-  const showRows = rows.length > 0 && !failed && !skeleton;
+  const showRows = rows.length > 0 && !alertShown && !skeleton;
   const current = showRows ? Math.min(active, rows.length - 1) : -1;
 
   // Keep the active row in view, under the sticky column head (36px).
@@ -255,6 +273,10 @@ function PickerBody({ searchRef, onChoose, narrow, composing }: BodyProps) {
     if (top - 36 < box.scrollTop) box.scrollTop = Math.max(0, top - 36);
     else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
   }, [current, shownPage]);
+
+  function announce(message: string) {
+    setNote((previous) => ({ text: message, seed: previous.seed + 1 }));
+  }
 
   function choose(index: number) {
     // The rows of an earlier text (placeholder), or a text not sent yet, are not what the person asked for: no pick.
@@ -415,7 +437,7 @@ function PickerBody({ searchRef, onChoose, narrow, composing }: BodyProps) {
             })}
           </ul>
 
-          {skeleton && !failed && (
+          {skeleton && !alertShown && (
             <SkeletonGroup label="목록을 불러오는 중입니다">
               {[160, 200, 140, 180, 170].map((width, index) => (
                 <div key={index} aria-hidden="true" className="flex h-15 items-center gap-4 border-t border-hairline px-3 max-md:px-4">
@@ -428,18 +450,14 @@ function PickerBody({ searchRef, onChoose, narrow, composing }: BodyProps) {
             </SkeletonGroup>
           )}
 
-          {failed && (
+          {alertShown && (
             <div className="p-4">
               <InlineAlert
                 tone="danger"
                 title={customerPickerWords.errorTitle}
+                aria-busy={retrying || undefined}
                 actions={
-                  <Button
-                    onClick={(event) => {
-                      afterPress(event);
-                      void query.refetch();
-                    }}
-                  >
+                  <Button aria-disabled={retrying || undefined} onClick={retry} className={pagerButton}>
                     {customerPickerWords.retry}
                   </Button>
                 }
@@ -484,6 +502,9 @@ function PickerBody({ searchRef, onChoose, narrow, composing }: BodyProps) {
           </Button>
         </nav>
       </div>
+      <p role="status" className="sr-only">
+        <span key={note.seed}>{note.text}</span>
+      </p>
     </>
   );
 }
