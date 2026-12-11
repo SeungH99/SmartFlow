@@ -46,9 +46,9 @@ test("거래처를 등록하고 초안에서 골라 저장하면 주문 목록�
     const registered = await admin.customerByName(name);
     expect(registered).not.toBeNull();
 
-    // 같은 이름(대소문자만 달라도)은 409: 알림과 칸 오류, 입력은 그대로다.
+    // 같은 이름(앞뒤 공백만 달라도)은 409: 알림과 칸 오류, 입력은 그대로다. 대소문자만 다른 이름은 다른 거래처다(2026-12-11).
     await create.click();
-    await dialog.getByRole("textbox", { name: /^이름/ }).fill(name.toUpperCase());
+    await dialog.getByRole("textbox", { name: /^이름/ }).fill(` ${name} `);
     await dialog.getByRole("button", { name: "등록" }).click();
     await expect(dialog.getByText("이미 사용 중인 거래처 이름입니다")).toBeVisible();
     await expect(dialog.getByText("이미 있는 거래처 이름입니다")).toBeVisible();
