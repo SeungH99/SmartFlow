@@ -127,14 +127,15 @@ describe("list", () => {
     expect(document.querySelector("[data-slot=list-status]")!.textContent).toContain("4명 · 12-10 09:30 기준");
   });
 
-  // 이슈 #82: max-w-0만 있으면 자동 너비 표가 이름 열을 한 글자로 줄인다. jsdom은 배치를 계산하지 않아 클래스로 확인하고, 실제 폭은 E2E(a15)가 잰다.
-  test("on a wide screen the name cell keeps a width floor (min-w-40) and grows to w-48, so the auto-width table cannot shrink it to one character", async () => {
+  // 이슈 #82: max-w-0만 있으면 자동 너비 표가 이름 열을 한 글자로 줄인다. jsdom은 배치를 계산하지 않아 클래스로 확인하고, 실제 폭은 E2E(a19-table-column-width)가 잰다.
+  test("on a wide screen the name and department cells keep a width floor (min-w-32, min-w-24), so the auto-width table cannot shrink them to one character", async () => {
     screenFor();
     await act(async () => {});
     const cell = within(rowOf("seoyeon.kim")).getByRole("link", { name: "김서연" }).closest("td")!;
-    expect(cell.className).toContain("md:min-w-40");
+    expect(cell.className).toContain("md:min-w-32");
     expect(cell.className).toContain("md:max-w-48");
     expect(cell.className).toContain("md:w-48");
+    expect(within(rowOf("seoyeon.kim")).getByText("영업팀", { selector: "td" }).className).toContain("min-w-24");
   });
 
   test("an active row has the three buttons, an inactive row only 「사용으로 바꾸기」, and the own row a sentence instead of buttons", () => {

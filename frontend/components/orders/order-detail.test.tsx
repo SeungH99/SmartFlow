@@ -196,7 +196,7 @@ describe("the order and its buttons by role", () => {
     expect(within(screen.getByRole("region", { name: "품목 목록" })).getByText("TWL-4001")).toBeTruthy();
   });
 
-  // 이슈 #82: 다른 열 폭의 합이 900px 본문보다 크면 상품 열이 46px로 줄었다. jsdom은 배치를 계산하지 않아 클래스로 확인하고, 실제 폭은 E2E가 잰다.
+  // 이슈 #82: 다른 열 폭의 합이 900px 본문보다 크면 상품 열이 46px로 줄었다. jsdom은 배치를 계산하지 않아 클래스로 확인하고, 실제 폭은 E2E(a19-table-column-width)가 잰다.
   test("the product cell of the lines table keeps a width floor (min-w-40) and the whole name in its title", async () => {
     current = orderBody({ status: "CONFIRMED", version: 5, confirmed_at: "2026-12-01T07:40:00Z" });
     render(tree("WAREHOUSE"));
