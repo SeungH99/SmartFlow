@@ -1,7 +1,7 @@
 import uuid
 
 from django.db import models
-from django.db.models.functions import Lower, Now
+from django.db.models.functions import Now
 
 from organizations.models import Organization
 
@@ -31,8 +31,8 @@ class Customer(models.Model):
             models.Index(fields=["org", "-created_at", "-id"], name="customer_org_created_idx"),
         ]
         constraints = [
-            # 이름은 조직 안에서 대소문자를 구별하지 않고 하나뿐이다.
-            models.UniqueConstraint(Lower("name"), "org", name="customer_org_name_uniq"),
+            # 이름은 조직 안에서 하나뿐이다. 대소문자를 구별한다(ABC상사와 abc상사는 다른 이름, 2026-12-11 사용자 결정).
+            models.UniqueConstraint(fields=["org", "name"], name="customer_org_name_uniq"),
             # SalesOrder의 (org_id, customer_id) 복합 FK가 참조한다.
             models.UniqueConstraint(fields=["org", "id"], name="customer_org_id_uniq"),
             models.CheckConstraint(condition=~models.Q(name=""), name="customer_name_not_blank"),

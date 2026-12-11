@@ -47,8 +47,8 @@ import { useWrite, type WriteOutcome } from "@/lib/use-write";
 //   수정   [저장]. 바뀐 칸만 보내고 바뀐 것이 없으면 보내지 않고 닫는다. 열면 포커스는 이름 칸이다.
 //   필수 입력이 비면(Decisions 145, 146) 서버에 보내지 않고 포커스는 누른 버튼에 둔다. 칸의 테두리와 문구, assertive 알림, 빈 칸 흔들림이다.
 //   입력이 있는데 닫으면(Esc, [취소], 닫기) 입력 폐기 확인(alertdialog)을 거친다.
-// 서버의 400은 칸에 연결하고 첫 오류 칸에 포커스를 둔다. 409 CUSTOMER_NAME_ALREADY_EXISTS는 danger 알림과 이름 칸 오류다(같은 이름의 중복에
-// 대한 결정이 장에 없어 서버가 막는다: 보고서 참고). 그 밖의 쓰기 결과는 기존 알림이다(503, 보내지 못함, 키 충돌, 결과 미확인과 [결과 확인] 한 번).
+// 서버의 400은 칸에 연결하고 첫 오류 칸에 포커스를 둔다. 409 CUSTOMER_NAME_ALREADY_EXISTS는 danger 알림과 이름 칸 오류다(서버는 글자가 완전히
+// 같은 이름만 막고 대소문자만 다른 이름은 받는다, 2026-12-11 사용자 결정). 그 밖의 쓰기 결과는 기존 알림이다(503, 보내지 못함, 키 충돌, 결과 미확인과 [결과 확인] 한 번).
 
 export type CustomerResult =
   | { kind: "created"; customer: CustomerRow | null }
