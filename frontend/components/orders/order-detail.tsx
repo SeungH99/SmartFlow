@@ -1363,7 +1363,8 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
               <TableRow key={line.id}>
                 <TableCell className="num text-muted">{index + 1}</TableCell>
                 <TableCell className="font-mono text-mono text-default">{line.product.sku}</TableCell>
-                <TableCell className="max-w-0 truncate text-default" title={line.product.name}>
+                {/* 상품 열은 min-w-40(160px) 밑으로 줄지 않는다. 다른 열 폭의 합이 900px 본문보다 크면 46px로 줄었다(이슈 #82). */}
+                <TableCell className="max-w-0 min-w-40 truncate text-default" title={line.product.name}>
                   {line.product.name}
                 </TableCell>
                 <TableCell className="num">

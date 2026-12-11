@@ -137,6 +137,18 @@ describe("the empty editor", () => {
   });
 });
 
+// 이슈 #82: 새 초안(tracking 아님)의 상품 열은 바닥이 없어 1440px에서도 46px로 줄었다. 실제 폭은 E2E(a19-table-column-width)가 잰다.
+describe("the lines table", () => {
+  test("the product column keeps a width floor (min-w-36) with or without tracking, so it cannot shrink to one character", () => {
+    for (const tracking of [false, true]) {
+      const view = render(<Harness initial={[line(1, "1")]} tracking={tracking} />);
+      const head = within(screen.getByRole("region", { name: "품목 목록" })).getByRole("columnheader", { name: "상품" });
+      expect(head.className).toContain("min-w-36");
+      view.unmount();
+    }
+  });
+});
+
 describe("adding a line", () => {
   test("a pick and [품목 추가] put the line at the bottom, clear the search and send the focus to the new quantity", async () => {
     const user = userEvent.setup();

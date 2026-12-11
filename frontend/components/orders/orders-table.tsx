@@ -132,7 +132,9 @@ export function OrderRow({ order, orgId, onOpenOrder, selection, selected = fals
           </span>
         )}
       </TableCell>
-      <TableCell className="max-w-0 truncate text-default max-md:hidden" title={summary || undefined}>
+      {/* 품목 열은 남은 폭을 쓰되 min-w-40(160px) 밑으로는 줄지 않는다. 고정 열 폭의 합이 900px 본문보다 크면 자동 너비 표가 이 열부터 한 글자로
+          줄였다(이슈 #82). min-w가 있으면 거래처 열 등 다른 열이 먼저 줄어든다. 1440px에서는 값이 그대로다. */}
+      <TableCell className="max-w-0 min-w-40 truncate text-default max-md:hidden" title={summary || undefined}>
         {summary}
       </TableCell>
       <TableCell className="num w-24 max-md:hidden">

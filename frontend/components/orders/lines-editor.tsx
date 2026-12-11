@@ -585,7 +585,8 @@ export function LinesEditor({ lines, onChange, errors, serverTotal, priceNotes, 
             <TableRow className="hover:bg-transparent">
               <TableHead className="w-14">#</TableHead>
               <TableHead className="w-48">SKU</TableHead>
-              <TableHead className={tracking ? "min-w-36" : undefined}>상품</TableHead>
+              {/* 상품 열은 min-w-36(144px) 밑으로 줄지 않는다. 새 초안(tracking 아님)에서는 바닥이 없어 1440px에서도 46px로 줄었다(이슈 #82). */}
+              <TableHead className="min-w-36">상품</TableHead>
               <TableHead className="num w-48 border-l border-hairline">
                 <span className="inline-flex items-center gap-1">
                   판매 가능 (참고)
