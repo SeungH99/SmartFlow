@@ -75,7 +75,9 @@ function MemberRowView({ member, href, onAction }: { member: MemberRow; href: st
   const press = (action: MemberAction) => (event: MouseEvent<HTMLElement>) => onAction(member, action, event.currentTarget);
   return (
     <TableRow data-member-username={member.username} className="max-md:relative">
-      <TableCell className="max-w-0 truncate max-md:w-full max-md:overflow-hidden max-md:py-2 md:w-48">
+      {/* 768px부터 이름 열은 w-48(192px)까지 자라고 min-w-40(160px) 밑으로는 줄지 않는다. max-w-0만 있으면 자동 너비 표가 이 열을
+          칸 안쪽 여백 한 줄(링크 22px)까지 줄이고 남는 폭을 관리 열이 다 가져간다(이슈 #82). 768px 미만은 카드 행이라 max-w-0 그대로다. */}
+      <TableCell className="max-w-0 truncate max-md:w-full max-md:overflow-hidden max-md:py-2 md:w-48 md:max-w-48 md:min-w-40">
         {/* 본인은 바꿀 것이 없어 링크가 아니다. 좁은 화면에서는 본인 행도 시트를 열어 이유를 보인다. */}
         {(member.isSelf || member.isProtected) && !narrow ? (
           <>

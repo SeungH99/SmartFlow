@@ -152,6 +152,13 @@ describe("list", () => {
     expect(within(row).getAllByTitle("극세사 수건 40×80 그레이 외 3").length).toBeGreaterThan(0);
   });
 
+  // 이슈 #82: 고정 열 폭의 합이 900px 본문보다 크면 품목 열이 한 글자로 줄었다. jsdom은 배치를 계산하지 않아 클래스로 확인하고, 실제 폭은 E2E(s05-s12-column-width)가 잰다.
+  test("the item cell keeps a width floor (min-w-40) so the fixed columns cannot squeeze it to one character at 900px", () => {
+    screenFor();
+    const cell = within(rowOf("SO-2026-001286")).getAllByTitle("극세사 수건 40×80 그레이 외 3").map((el) => el.closest("td")!).find((td) => td.className.includes("max-w-0"))!;
+    expect(cell.className).toContain("min-w-40");
+  });
+
   test("the customer column sits before the items: the name with its whole text in the title, 「-」 with the hidden words 「거래처 없음」 when there is none", () => {
     screenFor();
     const heads = [...document.querySelectorAll("thead th")].map((th) => th.textContent);
