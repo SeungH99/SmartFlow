@@ -209,4 +209,30 @@ describe("거래처 선택의 다시 불러오기", () => {
     await waitFor(() => expect(options()).toHaveLength(8));
     expect(within(dialog()).queryByRole("alert")).toBeNull();
   }, 15_000);
+
+  // 첫 쪽을 읽은 뒤 검색어를 바꾸면 `keepPreviousData` 때문에 다시 읽는 동안 앞 검색어의 쪽이 자리표시 데이터로 남는다.
+  test("검색어를 바꾼 읽기가 실패한 뒤 오프라인에서 키보드로 다시 눌러도 알림과 버튼과 포커스가 남고 앞 검색어의 행이 결과로 나오지 않는다", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(trigger());
+    await within(await screen.findByRole("dialog")).findAllByRole("option");
+    api.apiFetch.mockImplementation(async (path: string) => (path.includes("q=") ? lost : serve(path)));
+    await user.type(search(), "거래");
+    const alert = await within(dialog()).findByRole("alert", {}, { timeout: 8000 });
+    const button = within(alert).getByRole("button", { name: retryName }) as HTMLButtonElement;
+    expect(options()).toHaveLength(0);
+    button.focus();
+    onlineManager.setOnline(false);
+    try {
+      await user.keyboard("{Enter}");
+      // 멈춘 상태: 버튼은 다시 누를 수 있고, 같은 알림과 같은 버튼에 포커스가 남으며, 앞 검색어의 행은 결과로 보이지 않는다.
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+      expect(within(dialog()).getByRole("alert")).toBe(alert);
+      expect(within(alert).getByRole("button", { name: retryName })).toBe(button);
+      expect(document.activeElement).toBe(button);
+      expect(options()).toHaveLength(0);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  }, 25_000);
 });

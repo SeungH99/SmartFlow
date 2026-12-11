@@ -896,6 +896,30 @@ describe("states outside the listbox", () => {
     await waitFor(() => expect(options()).toHaveLength(8));
     expect(within(dialog()).queryByRole("alert")).toBeNull();
   }, 15_000);
+
+  // The first page is read, then the text changes: `keepPreviousData` keeps the earlier text's page as placeholder data while the new text is read again.
+  test("a read of another text that failed, then a keyboard retry offline: the alert, the button and the focus stay, and the earlier text's rows are not shown as results", async () => {
+    const user = userEvent.setup();
+    render(<Harness context="receipt" />);
+    await open(user);
+    api.apiFetch.mockImplementation(async (path: string) => (path.includes("q=") ? lost : serve(path)));
+    await user.type(search(), "TWL");
+    const alert = await within(dialog()).findByRole("alert", {}, { timeout: 8000 });
+    const button = within(alert).getByRole("button", { name: "다시 불러오기" }) as HTMLButtonElement;
+    expect(options()).toHaveLength(0);
+    button.focus();
+    onlineManager.setOnline(false);
+    try {
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+      expect(within(dialog()).getByRole("alert")).toBe(alert);
+      expect(within(alert).getByRole("button", { name: "다시 불러오기" })).toBe(button);
+      expect(document.activeElement).toBe(button);
+      expect(options()).toHaveLength(0);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  }, 25_000);
 });
 
 describe("motion", () => {
