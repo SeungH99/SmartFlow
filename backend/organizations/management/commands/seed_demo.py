@@ -4,8 +4,6 @@ from uuid import UUID
 from django.contrib.auth.hashers import make_password
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from django.db.models import Value
-from django.db.models.functions import Lower
 
 from catalog.models import Product, normalize_sku
 from customers.models import Customer
@@ -127,11 +125,11 @@ class Command(BaseCommand):
                 balances_created += created
                 balances_reused += not created
 
-        # 이미 있는 거래처는 읽기만 한다(이름 대소문자 무시). 담당자, 메모, 사용 여부를 바꾸지 않는다.
+        # 이미 있는 거래처는 읽기만 한다(이름이 글자 그대로 같을 때, 유일 제약과 같은 기준). 담당자, 메모, 사용 여부를 바꾸지 않는다.
         customers_created = customers_reused = 0
         for key, customers in DEMO_CUSTOMERS.items():
             for name, contact_name, contact_memo, is_active in customers:
-                if Customer.objects.alias(lowered=Lower("name")).filter(org=organizations[key], lowered=Lower(Value(name))).exists():
+                if Customer.objects.filter(org=organizations[key], name=name).exists():
                     customers_reused += 1
                     continue
                 Customer.objects.create(

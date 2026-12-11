@@ -5,8 +5,6 @@
 """
 
 from django.db import IntegrityError, transaction
-from django.db.models import Value
-from django.db.models.functions import Lower
 from rest_framework.exceptions import NotFound
 
 from config.api_exceptions import InvalidInput
@@ -26,8 +24,8 @@ def customer_row(organization_id, customer_id):
 
 
 def ensure_name_free(organization_id, name, exclude_id=None):
-    # 유일 제약(Lower(name), org)과 같은 식으로 견준다. name__iexact는 UPPER로 견주어 대소문자 접기가 다른 글자에서 어긋날 수 있다.
-    taken = Customer.objects.alias(lowered=Lower("name")).filter(org_id=organization_id, lowered=Lower(Value(name)))
+    # 유일 제약(org, name)과 같은 식으로 견준다. 대소문자를 구별하므로 글자가 완전히 같을 때만 겹친다.
+    taken = Customer.objects.filter(org_id=organization_id, name=name)
     if exclude_id is not None:
         taken = taken.exclude(id=exclude_id)
     if taken.exists():
@@ -35,7 +33,7 @@ def ensure_name_free(organization_id, name, exclude_id=None):
 
 
 def create_customer(organization_id, name, contact_name, contact_memo):
-    """거래처 한 건을 만든다. 같은 이름(대소문자 무시)이 이미 있으면 저장되는 409 CUSTOMER_NAME_ALREADY_EXISTS다.
+    """거래처 한 건을 만든다. 같은 이름(대소문자 구별)이 이미 있으면 저장되는 409 CUSTOMER_NAME_ALREADY_EXISTS다.
 
     조직 행을 잠가 같은 조직의 이름 만들기와 바꾸기를 직렬화하므로 확인과 쓰기 사이에 같은 이름이 끼어들지 못한다.
     """

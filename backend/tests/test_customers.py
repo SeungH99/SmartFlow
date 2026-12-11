@@ -1,7 +1,7 @@
 """1.0 기능 4 거래처 API 검증: GET/POST customers/, PATCH customers/{id}/.
 
 가상 시드(seed_demo) 위에서 실제 PostgreSQL로 확인한다. 쓰기는 ADMIN과 SALES이고 읽기는 모든 역할이다.
-이름은 조직 안에서 대소문자를 구별하지 않고 유일하다. 지우는 기능은 없다(사용 안 함으로 바꾼다).
+이름은 조직 안에서 유일하고 대소문자를 구별한다. 지우는 기능은 없다(사용 안 함으로 바꾼다).
 동시성 테스트는 transaction=True와 별도 DB 연결(스레드)을 쓴다.
 """
 
@@ -92,25 +92,42 @@ def test_optional_fields_default_to_empty_strings(admin):
     assert (body["contact_name"], body["contact_memo"]) == ("", "")
 
 
-def test_same_name_is_a_stored_conflict_even_when_only_case_or_edge_spaces_differ(admin, evidence):
+def test_same_name_is_a_stored_conflict_even_when_only_edge_spaces_differ(admin, evidence):
     browser, token = admin
     register(browser, token, name="Acme Trading")
     before = Customer.objects.count()
     key = new_key()
 
-    first = register(browser, token, name="  acme TRADING ", key=key)
+    first = register(browser, token, name="  Acme Trading ", key=key)
 
     problem = assert_problem(first, 409, "CUSTOMER_NAME_ALREADY_EXISTS")
     assert set(problem) == PROBLEM_KEYS
     assert Customer.objects.count() == before
-    replay = register(browser, token, name="  acme TRADING ", key=key)
+    replay = register(browser, token, name="  Acme Trading ", key=key)
     assert replay.status_code == 409 and replay.json() == first.json()
     assert IdempotencyRecord.objects.filter(key=key).count() == 1
     evidence(
         "A14",
-        "같은 이름(대소문자나 앞뒤 공백만 달라도)의 거래처 등록은 409 CUSTOMER_NAME_ALREADY_EXISTS이고 행이 늘지 않는다",
+        "같은 이름(앞뒤 공백만 달라도)의 거래처 등록은 409 CUSTOMER_NAME_ALREADY_EXISTS이고 행이 늘지 않는다",
         "409 CUSTOMER_NAME_ALREADY_EXISTS, 행 수 불변",
         f"{first.status_code} {problem['code']}, 행 수 {'불변' if Customer.objects.count() == before else '변함'}",
+    )
+
+
+def test_names_that_differ_only_in_case_are_different_customers(admin, evidence):
+    browser, token = admin
+    register(browser, token, name="Acme Trading")
+
+    other = register(browser, token, name="acme TRADING")
+
+    assert other.status_code == 201
+    names = set(Customer.objects.filter(org_id=ORG_A_ID, name__iexact="acme trading").values_list("name", flat=True))
+    assert names == {"Acme Trading", "acme TRADING"}
+    evidence(
+        "A14",
+        "대소문자만 다른 이름은 다른 거래처로 저장된다(대소문자 구별, 2026-12-11 사용자 결정)",
+        "201, 2행",
+        f"{other.status_code}, {len(names)}행",
     )
 
 
@@ -234,8 +251,12 @@ def test_edit_to_the_name_of_another_customer_is_a_stored_conflict_but_keeping_i
     assert edit(browser, token, target.id, {"name": "하늘정원(가상)"}, key=key).json() == taken.json()
     target.refresh_from_db()
     assert target.name == "청솔리빙(가상)"
-    # 자기 이름을 대소문자만 바꾸는 것은 허용한다.
+    # 자기 이름을 그대로 보내는 것(앞뒤 공백만 다름)은 허용한다.
     assert edit(browser, token, target.id, {"name": "청솔리빙(가상) "}).status_code == 200
+    # 다른 거래처 이름과 대소문자만 다른 이름으로 바꾸는 것도 허용한다.
+    register(browser, token, name="Blue Home")
+    renamed = edit(browser, token, target.id, {"name": "BLUE HOME"})
+    assert renamed.status_code == 200 and renamed.json()["name"] == "BLUE HOME"
 
 
 @pytest.mark.parametrize(
@@ -389,17 +410,17 @@ def test_every_customer_has_a_creation_time_and_is_active_by_default(browser, se
     assert {row["name"]: row["is_active"] for row in rows}["우리집 인테리어(가상)"] is False
 
 
-def test_name_pre_check_agrees_with_the_lower_based_unique_constraint(admin):
+def test_name_pre_check_agrees_with_the_case_sensitive_unique_constraint(admin):
     browser, token = admin
     register(browser, token, name="Straße Handel")
-    # 대소문자만 다른 이름은 사전 확인과 제약이 같은 답(409)을 낸다.
-    for name in ("STRASSE-less", "straße handel", "STRAßE HANDEL"):
+    # 대소문자만 다른 이름은 사전 확인과 제약 모두 통과하고(201), 글자가 같은 이름만 409다.
+    for name, expected in (("straße handel", 201), ("STRAßE HANDEL", 201), ("Straße Handel", 409)):
         response = register(browser, token, name=name)
-        expected = 409 if name.lower() == "straße handel" else 201
         assert response.status_code == expected, name
-    # 사전 확인을 지나서 제약이 거절하는 경우도 같은 409다(서비스를 직접 불러 확인).
+    # 사전 확인도 같은 기준이다(서비스를 직접 불러 확인).
     from customers import services
 
+    services.ensure_name_free(ORG_A_ID, "STRASSE HANDEL")
     with pytest.raises(Exception) as caught:
         services.ensure_name_free(ORG_A_ID, "STRAßE HANDEL")
     assert getattr(caught.value, "code", None) == "CUSTOMER_NAME_ALREADY_EXISTS"
