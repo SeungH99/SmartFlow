@@ -46,7 +46,7 @@ import { cn } from "@/lib/utils";
 //            of results). The name takes one line (ellipsis, title). receipt: a 판매 상태 badge, never a number (Decisions 111).
 //            order: 판매 가능 (참고), text-default at 0 too (Decisions 129, 150), and a product already on the draft is
 //            「이미 추가됨」: aria-disabled, not picked, Enter on it says 「이미 추가된 상품입니다」.
-//   states   no result and nothing to pick are outside the listbox, with role="status". A failed read is an InlineAlert with retry.
+//   states   no result and nothing to pick are outside the listbox, with role="status". A failed read is an InlineAlert with retry (it stays mounted, busy, while the retry reads: see `retry`).
 //   footer   the keys (not on touch), 총 n개, 이전 and 다음 with 「1 / n」. The buttons are aria-disabled, never disabled, so the
 //            focus is never lost. After a mouse press on a filter or a page button the focus goes back to the search input; a
 //            keyboard press keeps it on the button; on touch (pointer: coarse) it is not moved, so the keyboard stays down
@@ -282,13 +282,31 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   const page = query.data;
   const placeholder = query.isPlaceholderData;
   const fetching = query.isFetching;
+  // TanStack Query puts a query with no data back to "pending" while it is read again, so `isError` is false during a retry.
+  // The failure alert must stay mounted then (see `retryView`), or the button the person pressed disappears under the focus.
+  const viewKey = `${view.q}\u0000${view.status}\u0000${view.cursor ?? ""}`;
+  const [retryView, setRetryView] = useState<string | null>(null);
+  const retrying = retryView === viewKey;
   const failed = query.isError && !fetching;
+  // The view that failed stays "failed" until a page arrives, also while its retry is paused (offline: fetchStatus "paused", the
+  // query is "pending" again but nothing is read), so the alert and its button do not vanish then.
+  const [failedView, setFailedView] = useState<string | null>(null);
+  useEffect(() => {
+    if (failed) setFailedView(viewKey);
+    else if (page !== undefined && !placeholder) setFailedView(null);
+  }, [failed, page, placeholder, viewKey]);
+  // Offline, the read waits for the network and its promise does not settle: the button must not stay busy for ever.
+  const paused = query.fetchStatus === "paused";
+  useEffect(() => {
+    if (retrying && paused) setRetryView(null);
+  }, [retrying, paused]);
+  const alertShown = failed || retrying || (failedView === viewKey && page === undefined);
   const waiting = typed !== view.q;
   const busy = waiting || fetching;
   // The skeleton replaces the rows only after a read has run for 300ms, and only when there is no page of this question to keep:
   // nothing yet, or the rows of an earlier question (placeholder). A background read of a page that is already there (the modal
-  // opened again, 이전 to a cached page) never shows it.
-  const skeleton = useDelayedFlag(fetching && !failed && (placeholder || page === undefined));
+  // opened again, 이전 to a cached page) never shows it. It never shows under the failure alert while that is read again.
+  const skeleton = useDelayedFlag(fetching && !alertShown && (placeholder || page === undefined));
 
   // The page the rows on screen belong to. While the next read is under way the old rows stay, with their own page number.
   const shown = useRef(1);
@@ -309,7 +327,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   const allAdded =
     settled && order && unfiltered && page.count > 0 && page.nextCursor === null && page.previousCursor === null && rows.every(isAdded);
   const noResult = settled && !noProduct && !allAdded && rows.length === 0;
-  const showRows = rows.length > 0 && !failed && !skeleton && !allAdded;
+  const showRows = rows.length > 0 && !alertShown && !skeleton && !allAdded;
   const current = showRows ? Math.min(active, rows.length - 1) : -1;
 
   // Keep the active row in view, under the sticky column head (36px).
@@ -366,6 +384,44 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   function afterPress(event: ReactMouseEvent) {
     if (event.detail > 0 && !coarsePointer()) searchRef.current?.focus({ preventScroll: true });
   }
+
+  // 「다시 불러오기」 (SB ERP-S04 picker-states): a mouse press moves the focus to the search (afterPress); a keyboard press keeps
+  // it on the button. The alert and the button stay mounted, in a busy state (aria-disabled, so the focus stays), while the read
+  // runs, so the focus is never dropped to the dialog.
+  //   - the retry fails again: the alert stays and the button still has the focus (the failure is said once more in the status).
+  //   - the retry works (keyboard): the alert goes away with the button that had the focus. The chapter only says "the alert goes
+  //     away and the rows come"; the least surprising place is the one a mouse press already uses: the search input. It moves there
+  //     only if the focus was lost with the button (not if the person went on to another control meanwhile).
+  //   - on touch (pointer: coarse) nothing moves after a press, so the on-screen keyboard does not come back (Decisions 149).
+  // `refocusSearch` is only valid for the view the retry was pressed in: it is dropped when the view changes, and a retry that
+  // ends in another view does not set it (or a later alert of another view, closed by a touch, would take the focus).
+  const refocusSearch = useRef(false);
+  const currentViewKey = useRef(viewKey);
+  useEffect(() => {
+    currentViewKey.current = viewKey;
+    refocusSearch.current = false;
+  }, [viewKey]);
+  function retry(event: ReactMouseEvent) {
+    if (retrying) return;
+    afterPress(event);
+    const fromKeyboard = event.detail === 0;
+    const key = viewKey;
+    setRetryView(key);
+    void query.refetch().then((result) => {
+      // The person went on to another text, filter or page meanwhile: this answer is not about what is on screen.
+      if (currentViewKey.current === key && fromKeyboard) {
+        if (result.isError) announce(skuPickerWords.errorTitle);
+        else refocusSearch.current = true;
+      }
+      setRetryView((current) => (current === key ? null : current));
+    });
+  }
+  useEffect(() => {
+    if (alertShown || !refocusSearch.current) return;
+    refocusSearch.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || active.getAttribute("role") === "dialog") searchRef.current?.focus({ preventScroll: true });
+  }, [alertShown, searchRef]);
 
   function setStatus(status: SkuPickerStatus) {
     if (status === view.status) return;
@@ -550,7 +606,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
             })}
           </ul>
 
-          {skeleton && !failed && (
+          {skeleton && !alertShown && (
             <SkeletonGroup label="목록을 불러오는 중입니다">
               {[160, 200, 140, 180, 170].map((width, index) => (
                 <div key={index} aria-hidden="true" className="flex h-15 items-center gap-4 border-t border-hairline px-3 max-md:px-4">
@@ -564,18 +620,14 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
             </SkeletonGroup>
           )}
 
-          {failed && (
+          {alertShown && (
             <div className="p-4">
               <InlineAlert
                 tone="danger"
                 title={skuPickerWords.errorTitle}
+                aria-busy={retrying || undefined}
                 actions={
-                  <Button
-                    onClick={(event) => {
-                      afterPress(event);
-                      void query.refetch();
-                    }}
-                  >
+                  <Button aria-disabled={retrying || undefined} onClick={retry} className={pagerButton}>
                     {skuPickerWords.retry}
                   </Button>
                 }

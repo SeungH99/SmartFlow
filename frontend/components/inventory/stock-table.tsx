@@ -16,21 +16,35 @@ import { cn } from "@/lib/utils";
 // ERP-S03 table (DESIGN DataTable, SB S03 sheets). Columns: 상품 · SKU (one column, name over SKU), 판매 가능, 실재고, 예약, 이력.
 // 판매 가능 is the number of the page: 16/500 strong, the server's `available` as it is (never worked out here).
 // The product column and 판매 가능 are pinned at the left, so the quantity stays beside its name when the rest scrolls
-// (1024-1279px). At 390px 실재고 and 예약 are left out and read in the panel summary, and 이력 is an icon button with its
-// column head shown.
+// (768-1279px, Decisions 47). Below 768px nothing is pinned sideways (SB S03 390: "가로 스크롤 없음"): 실재고 and 예약 are left
+// out and read in the panel summary, 이력 is an icon button with its column head shown, and the three columns (product,
+// 판매 가능, 이력) fit without a scroll. Issue #86: at 320px the pinned 161 + 124px columns left the 이력 column (52px) under
+// them in a 286px scroll area (WCAG 1.4.10), so the button could not be pressed.
+// The product column is 160px from 375px, 144px from 360px and 108px under 360px, so the three columns (the other two are about
+// 124 and 52px) fit the scroll area at every width: 286px at 320px, 326px at 360px. The name is cut sooner, the SKU line still fits.
 // A row whose receipt result is not known shows the last confirmed 판매 가능 and 실재고 as PendingValue (data-row-state).
 
 export const sellableHelp = "실재고에서 확정 주문이 예약한 수량을 뺀 값입니다. 새 주문에 쓸 수 있는 수량입니다.";
 
 // A cell pinned at the left keeps its own face, so the cells scrolling under it do not show through, and takes the face
 // of the row for hover and selection. The tint of a changed row is drawn here too (the row's own tint is behind it).
+// Below 768px the cells are not pinned sideways (`max-md:static`); the head keeps its vertical pin (top-0 of TableHead) and drops
+// only the left offset (`max-md:left-auto`).
 const pinned = [
-  "sticky bg-surface-1 group-hover/row:bg-surface-2 group-aria-selected/row:bg-surface-3",
+  "sticky max-md:static bg-surface-1 group-hover/row:bg-surface-2 group-aria-selected/row:bg-surface-3",
   "group-hover/row:bg-none group-aria-selected/row:bg-none",
 ];
 const pinnedHead = "sticky z-nav bg-surface-2";
 // At 390px the product column is 160px (the name is cut with an ellipsis, as in the sheet) so 판매 가능 and 이력 fit without a scroll.
-const productWidthSmall = "max-md:w-40 max-md:min-w-40 max-md:max-w-40";
+// Narrower: 144px from 360px and 108px under 360px (the widths are fixed: an auto-layout cell does not shrink below its own text,
+// so a min/max range does not work). The ranges must not leave a gap or overlap: Tailwind's `max-[Npx]` is "narrower than N" and
+// `min-[Npx]` is "N or wider" (checked in the generated CSS), so 375 and 360 each belong to exactly one range. Tailwind writes
+// `max-[Npx]` before `max-md`, so with both on the same element `max-md` would win.
+const productWidthSmall = [
+  "max-md:min-[375px]:w-40 max-md:min-[375px]:min-w-40 max-md:min-[375px]:max-w-40",
+  "max-[375px]:min-[360px]:w-36 max-[375px]:min-[360px]:min-w-36 max-[375px]:min-[360px]:max-w-36",
+  "max-[360px]:w-27 max-[360px]:min-w-27 max-[360px]:max-w-27",
+];
 
 type StockTableProps = {
   rows: readonly StockBalance[];
@@ -46,14 +60,14 @@ export function StockTable({ rows, selectedId, pending, marks, onOpenHistory }: 
     <Table label="재고 목록" className={tableAboveFooter}>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead className={cn(pinnedHead, "left-0 min-w-50 max-w-50 xl:max-w-90", productWidthSmall)}>
+          <TableHead className={cn(pinnedHead, "left-0 max-md:left-auto min-w-50 max-w-50 xl:max-w-90", productWidthSmall)}>
             <span className="max-md:hidden">상품 · SKU</span>
             <span className="md:hidden">상품</span>
           </TableHead>
           <TableHead
             className={cn(
               pinnedHead,
-              "num border-l border-hairline max-md:w-32 max-xl:left-50 max-md:left-40",
+              "num border-l border-hairline max-md:w-32 max-xl:left-50 max-md:left-auto",
             )}
           >
             <span className="inline-flex items-center gap-1">
@@ -91,7 +105,7 @@ export function StockTable({ rows, selectedId, pending, marks, onOpenHistory }: 
                 </span>
                 <span className="block font-mono text-mono-sm leading-4 text-subtle">{row.product.sku}</span>
               </TableCell>
-              <TableCell className={cn(pinned, "num border-l border-hairline max-md:w-32 max-xl:left-50 max-md:left-40", markClass)}>
+              <TableCell className={cn(pinned, "num border-l border-hairline max-md:w-32 max-xl:left-50 max-md:left-auto", markClass)}>
                 {unknown ? (
                   <PendingValue lastConfirmed={row.available} state={unknown} placement="cell" />
                 ) : row.available === 0 ? (
@@ -121,7 +135,7 @@ export function StockTable({ rows, selectedId, pending, marks, onOpenHistory }: 
                   aria-label={`${row.product.sku} 변경 이력`}
                   aria-expanded={selectedId === id}
                   onClick={() => onOpenHistory(row)}
-                  className="max-md:w-11 max-md:px-0 max-md:no-underline max-md:hover:bg-surface-2"
+                  className="relative max-md:w-11 max-md:px-0 max-md:no-underline max-md:hover:bg-surface-2"
                 >
                   <Icon icon={Clock} />
                   <span className="max-md:sr-only">이력</span>

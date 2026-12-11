@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { onlineManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -783,6 +784,118 @@ describe("states outside the listbox", () => {
     // After the retry the focus is on the search, not lost with the alert.
     expect(document.activeElement).toBe(search());
   }, 10_000);
+
+  // Issue #86: the alert and its button stay mounted while the retry reads, so a keyboard press never drops the focus to the dialog.
+  async function failedAlert(user: ReturnType<typeof userEvent.setup>) {
+    api.apiFetch.mockImplementation(async () => lost);
+    render(<Harness context="receipt" />);
+    await user.click(trigger());
+    const alert = await within(await screen.findByRole("dialog")).findByRole("alert", {}, { timeout: 3000 });
+    return { alert, button: within(alert).getByRole("button", { name: "다시 불러오기" }) as HTMLButtonElement };
+  }
+
+  test("a keyboard retry that fails again keeps the focus on the same button, also while it reads", async () => {
+    const user = userEvent.setup();
+    const { alert, button } = await failedAlert(user);
+    button.focus();
+    const reads = paths().length;
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(paths().length).toBeGreaterThan(reads));
+    const afterFirstPress = paths().length;
+    // Under way: the same alert and the same button are still there, busy, with the focus on them.
+    expect(within(dialog()).getByRole("alert")).toBe(alert);
+    expect(within(alert).getByRole("button", { name: "다시 불러오기" })).toBe(button);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(alert.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(button);
+    // Pressing again while it reads sends nothing more (the library's own retry waits 500ms, so the count is read at once).
+    await user.keyboard("{Enter}");
+    expect(paths().length).toBe(afterFirstPress);
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull(), { timeout: 5000 });
+    expect(paths().length).toBeGreaterThan(reads);
+    // Failed again: the alert is the same one and the focus is still on the button.
+    expect(within(dialog()).getByRole("alert")).toBe(alert);
+    expect(document.activeElement).toBe(button);
+    expect(options()).toHaveLength(0);
+    // The failure is said once more in the status line.
+    expect(within(dialog()).getByText("상품 목록을 불러오지 못했습니다", { selector: "span" })).toBeTruthy();
+  }, 15_000);
+
+  test("a keyboard retry that works moves the focus to the search, like a mouse press does", async () => {
+    const user = userEvent.setup();
+    const { button } = await failedAlert(user);
+    button.focus();
+    api.apiFetch.mockImplementation(async (path: string) => serve(path));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(options()).toHaveLength(8));
+    expect(within(dialog()).queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(search());
+  }, 10_000);
+
+  test("a keyboard retry that works leaves the focus alone when the person has moved on meanwhile", async () => {
+    const user = userEvent.setup();
+    const { button } = await failedAlert(user);
+    button.focus();
+    api.apiFetch.mockImplementation(async (path: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return serve(path);
+    });
+    await user.keyboard("{Enter}");
+    const filter = within(dialog()).getByRole("radio", { name: "판매 가능" });
+    filter.focus();
+    await waitFor(() => expect(options().length).toBeGreaterThan(0));
+    expect(document.activeElement).toBe(filter);
+  }, 10_000);
+
+  test("a keyboard retry that ends in another view does not leave a focus move behind for a later alert closed by touch", async () => {
+    stubMedia({ "(pointer: coarse)": true });
+    const user = userEvent.setup();
+    const { button } = await failedAlert(user);
+    // The first view's retry works late; the filtered view (판매 가능) fails.
+    api.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes("stock_state")) return lost;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return serve(path);
+    });
+    button.focus();
+    await user.keyboard("{Enter}");
+    const filter = within(dialog()).getByRole("radio", { name: "판매 가능" });
+    filter.focus();
+    await user.keyboard("{Enter}");
+    // The first retry has answered by now; the second view shows its own failure.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const alert = await within(dialog()).findByRole("alert", {}, { timeout: 5000 });
+    api.apiFetch.mockImplementation(async (path: string) => serve(path));
+    // A touch press (detail > 0, coarse pointer) moves no focus; the old keyboard retry must not move it either.
+    await user.click(within(alert).getByRole("button", { name: "다시 불러오기" }));
+    await waitFor(() => expect(options().length).toBeGreaterThan(0));
+    expect(document.activeElement).not.toBe(search());
+  }, 15_000);
+
+  test("offline the retry does not leave the button busy for ever, the failure stays, and the read goes on when the network is back", async () => {
+    const user = userEvent.setup();
+    const { alert, button } = await failedAlert(user);
+    button.focus();
+    onlineManager.setOnline(false);
+    try {
+      api.apiFetch.mockImplementation(async (path: string) => serve(path));
+      await user.keyboard("{Enter}");
+      // Paused: nothing is read, but the person can press again, the failure is still said, and the focus stays.
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+      expect(within(dialog()).getByRole("alert")).toBe(alert);
+      expect(within(alert).getByRole("button", { name: "다시 불러오기" })).toBe(button);
+      expect(alert.textContent).toContain("상품 목록을 불러오지 못했습니다");
+      expect(options()).toHaveLength(0);
+      expect(document.activeElement).toBe(button);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+      expect(within(dialog()).getByRole("alert")).toBe(alert);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    await waitFor(() => expect(options()).toHaveLength(8));
+    expect(within(dialog()).queryByRole("alert")).toBeNull();
+  }, 15_000);
 });
 
 describe("motion", () => {
