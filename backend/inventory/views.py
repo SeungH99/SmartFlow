@@ -120,8 +120,8 @@ def read_receipt_body(data):
     """입고 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). (product_id: UUID, quantity: int, unit_cost: int 또는 None)를 돌려준다.
 
     수량과 매입 단가(unit_cost, 1.0 기능 7, 정수 원)는 JSON 정수만 받는다. 불리언, 소수(5.0 포함), 문자열은 모두 거절한다.
-    unit_cost가 없거나 null이면 여기서는 None으로 돌려주고 거절하지 않는다: 새 입고는 단가가 필수지만(ReceiptCreate의 work가 400을 낸다),
-    단가 기능 전에 저장된 키의 재시도(옛 화면이 보낸 {product_id, quantity})는 work 앞에서 저장된 결과를 재생해야 한다.
+    unit_cost가 없거나 null이면 여기서는 None으로 돌려주고 거절하지 않는다: 새 입고는 상품의 기본 매입가로 채우고 그것도 없으면 400이지만
+    (ReceiptCreate의 work가 정한다), 단가 기능 전에 저장된 키의 재시도(옛 화면이 보낸 {product_id, quantity})는 work 앞에서 저장된 결과를 재생해야 한다.
     """
     if not isinstance(data, dict):
         raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
@@ -161,9 +161,10 @@ class ReceiptCreate(OrganizationScopedMixin, APIView):
         product_id, quantity, unit_cost = read_receipt_body(request.data)
 
         def work():
-            # 새 입고는 매입 단가가 필수다. 저장된 키의 재생은 work 앞에서 끝나므로 단가 없는 옛 본문도 재생된다. 새 요청의 400은 저장되지 않는다.
-            if unit_cost is None:
-                raise InvalidInput([{"field": "/unit_cost", "message": "매입 단가를 입력하세요."}])
+            # 매입 단가를 생략하면(없음과 null이 같다) 상품의 기본 매입가를 쓰고(services.receive가 상품 행을 잠근 뒤 읽는다), 그것도 없으면 400이다.
+            # 해석한 값은 입고 행과 저장되는 응답(unit_cost, amount)에 담긴다: 같은 키의 재시도는 work 앞에서 저장된 응답을 재생하므로
+            # 그 사이에 기본 매입가가 바뀌어도 같은 결과다. 요청 본문의 해시는 보낸 그대로(단가 없음)라 단가 기능 전의 키 재시도도 재생된다.
+            # 새 요청의 400은 저장되지 않는다.
             result = services.receive(self.organization_id, self.membership, product_id, quantity, unit_cost)
             return 201, ReceiptSerializer(result).data
 

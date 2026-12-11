@@ -510,6 +510,71 @@ def test_register_with_a_default_price_and_without(admin):
     assert Product.objects.get(org_id=ORG_A_ID, sku="NEW-1").default_price == 12_300
 
 
+# ---------- 상품 기본 매입가(default_cost) ----------
+
+
+def test_register_with_a_default_cost_and_without(admin):
+    browser, token = admin
+
+    costed = send(browser, token, "post", BASE_A, {"sku": "NEW-1", "name": "기본 매입가 있음", "default_cost": 7_700}, new_key())
+    both = send(browser, token, "post", BASE_A, {"sku": "NEW-2", "name": "둘 다", "default_price": 9_900, "default_cost": 0}, new_key())
+    plain = send(browser, token, "post", BASE_A, {"sku": "NEW-3", "name": "없음"}, new_key())
+    explicit_null = send(browser, token, "post", BASE_A, {"sku": "NEW-4", "name": "null", "default_cost": None}, new_key())
+
+    assert [r.status_code for r in (costed, both, plain, explicit_null)] == [201, 201, 201, 201]
+    assert set(costed.json()) == ROW_KEYS
+    assert (costed.json()["default_cost"], costed.json()["default_price"]) == (7_700, None)
+    assert (both.json()["default_cost"], both.json()["default_price"]) == (0, 9_900)
+    assert plain.json()["default_cost"] is None and explicit_null.json()["default_cost"] is None
+    assert Product.objects.get(org_id=ORG_A_ID, sku="NEW-1").default_cost == 7_700
+
+
+@pytest.mark.parametrize("cost", [-1, 100_000_001, 1.5, 5.0, "5", "", True, [5]])
+def test_an_invalid_default_cost_is_400_on_the_field_and_nothing_is_created(admin, cost):
+    browser, token = admin
+    before = Product.objects.count()
+
+    problem = assert_problem(
+        send(browser, token, "post", BASE_A, {"sku": "BAD-1", "name": "틀린 값", "default_cost": cost}, new_key()), 400, "INVALID_INPUT"
+    )
+
+    assert [error["field"] for error in problem["errors"]] == ["/default_cost"]
+    assert Product.objects.count() == before
+    product = Product.objects.get(org_id=ORG_A_ID, sku=TWL)
+    problem = assert_problem(edit(browser, token, product.id, {"default_cost": cost}), 400, "INVALID_INPUT")
+    assert [error["field"] for error in problem["errors"]] == ["/default_cost"]
+    assert Product.objects.get(id=product.id).default_cost == 5600
+
+
+def test_edit_sets_changes_and_clears_the_default_cost_independently_of_the_default_price(admin, evidence):
+    browser, token = admin
+    product = Product.objects.get(org_id=ORG_A_ID, sku=TWL)
+    make_order(ORG_A_ID, [(TWL, 1)], status="CONFIRMED")  # 이력이 있어 SKU는 잠긴다.
+    assert (product.default_price, product.default_cost) == (8900, 5600)
+
+    changed = edit(browser, token, product.id, {"default_cost": 6100})
+    kept = edit(browser, token, product.id, {"name": "이름만 바꿈"})
+    price_only = edit(browser, token, product.id, {"default_price": 9100})
+    cleared = edit(browser, token, product.id, {"default_cost": None})
+    listed = browser.get(BASE_A, {"sku": TWL}).json()["results"][0]
+
+    assert changed.status_code == 200 and (changed.json()["default_cost"], changed.json()["default_price"]) == (6100, 8900)
+    # 키를 보내지 않으면 기본 매입가는 그대로다. 기본 판매가만 바꿔도 같다.
+    assert kept.status_code == 200 and kept.json()["default_cost"] == 6100
+    assert price_only.status_code == 200 and (price_only.json()["default_cost"], price_only.json()["default_price"]) == (6100, 9100)
+    assert cleared.status_code == 200 and cleared.json()["default_cost"] is None and cleared.json()["default_price"] == 9100
+    assert (listed["default_cost"], listed["default_price"]) == (None, 9100)
+    assert Product.objects.get(id=product.id).default_cost is None
+    evidence(
+        "A16",
+        "상품의 기본 매입가는 등록과 수정으로 정하고 지울 수 있으며(SKU가 잠긴 상품도) 키를 보내지 않거나 기본 판매가만 바꾸면 그대로다",
+        "200 6100, 200 6100(이름만 바꿈), 200 6100(판매가만 바꿈), 200 없음(지움), 목록 없음",
+        f"{changed.status_code} {changed.json()['default_cost']}, {kept.status_code} {kept.json()['default_cost']}(이름만 바꿈), "
+        f"{price_only.status_code} {price_only.json()['default_cost']}(판매가만 바꿈), "
+        f"{cleared.status_code} {_won_or_none(cleared.json()['default_cost'])}(지움), 목록 {_won_or_none(listed['default_cost'])}",
+    )
+
+
 @pytest.mark.parametrize("price", [-1, 100_000_001, 1.5, 5.0, "5", "", True, [5]])
 def test_an_invalid_default_price_is_400_on_the_field_and_nothing_is_created(admin, price):
     browser, token = admin
@@ -551,10 +616,11 @@ def test_edit_sets_changes_and_clears_the_default_price_even_when_the_sku_is_loc
     )
 
 
-def test_the_database_refuses_a_negative_default_price_and_unit_price(seeded):
+def test_the_database_refuses_a_negative_default_price_default_cost_and_unit_price(seeded):
     order = make_order(ORG_A_ID, [(TWL, 1)])
     for model, filter_, field in (
         (Product, {"org_id": ORG_A_ID, "sku": TWL}, "default_price"),
+        (Product, {"org_id": ORG_A_ID, "sku": TWL}, "default_cost"),
         (OrderLine, {"order": order}, "unit_price"),
     ):
         with pytest.raises(IntegrityError), transaction.atomic():
@@ -579,6 +645,9 @@ def test_the_stock_balance_rows_carry_the_default_price_for_the_sku_picker(brows
 
     by_sku = {row["product"]["sku"]: row["default_price"] for row in rows}
     assert by_sku[TWL] == 8900 and by_sku[MUG] is None and by_sku[PLW] == 32000
+    # 기본 매입가도 같은 행에 있다(입고 화면이 매입 단가를 채운다). 판매가와 따로 읽힌다.
+    costs = {row["product"]["sku"]: row["default_cost"] for row in rows}
+    assert costs[TWL] == 5600 and costs[MUG] == 4700 and costs[PLW] == 20500
     # 상품 투영(id, sku, name)에는 넣지 않는다: 행에 있다.
     assert set(rows[0]["product"]) == {"id", "sku", "name"}
     # 다른 조직의 기본 판매가는 보이지 않는다(조직마다 따로 쓴다).

@@ -112,7 +112,7 @@ def fingerprint():
     return {
         "orders": orders,
         "receipts": receipts,
-        "default_prices": sorted(Product.objects.values_list("org_id", "sku", "default_price")),
+        "default_prices": sorted(Product.objects.values_list("org_id", "sku", "default_price", "default_cost")),
         "balances": {org_id: balances_of(org_id) for org_id in BALANCES},
         "movement_types": sorted(
             Counter(StockMovement.objects.values_list("org_id", "type")).items(), key=lambda item: str(item)
@@ -573,6 +573,8 @@ def test_every_shipment_and_receipt_has_a_price_and_only_one_draft_line_has_none
     # 상품의 기본 판매가는 seed_demo 값이다.
     for product in Product.objects.all():
         assert product.default_price == reset_demo.DEMO_PRICES[product.sku][0]
+        # 기본 매입가도 시드 값이고 판매가보다 낮다(데모의 매입이 판매가보다 비싸게 보이지 않게).
+        assert product.default_cost == reset_demo.DEMO_PRICES[product.sku][1] < product.default_price
 
 
 def test_history_nets_to_zero_per_product_so_the_end_balances_stay_the_fixed_ones():
@@ -607,16 +609,29 @@ def test_reset_restores_the_default_prices_a_visitor_changed():
     assert Product.objects.get(org_id=ORG_A_ID, sku="MUG-350-CR").default_price == 7500
 
 
+def test_reset_restores_the_default_costs_a_visitor_changed():
+    reset()
+    Product.objects.filter(org_id=ORG_A_ID, sku="TWL-4080-GY").update(default_cost=1)
+    Product.objects.filter(org_id=ORG_A_ID, sku="MUG-350-CR").update(default_cost=None)
+
+    reset()
+
+    assert Product.objects.get(org_id=ORG_A_ID, sku="TWL-4080-GY").default_cost == 5600
+    assert Product.objects.get(org_id=ORG_A_ID, sku="MUG-350-CR").default_cost == 4700
+
+
 def test_seed_demo_fills_only_missing_default_prices_and_makes_no_transactions():
     call_command("seed_demo", stdout=io.StringIO())
-    Product.objects.filter(org_id=ORG_A_ID, sku="TWL-4080-GY").update(default_price=None)
-    Product.objects.filter(org_id=ORG_A_ID, sku="MUG-350-CR").update(default_price=123)
+    Product.objects.filter(org_id=ORG_A_ID, sku="TWL-4080-GY").update(default_price=None, default_cost=None)
+    Product.objects.filter(org_id=ORG_A_ID, sku="MUG-350-CR").update(default_price=123, default_cost=77)
 
     call_command("seed_demo", stdout=io.StringIO())
 
     # 비어 있던 값만 채우고, 방문자나 관리자가 고친 값은 그대로 둔다. 거래는 만들지 않는다(A7의 기대 잔고가 그대로다).
     assert Product.objects.get(org_id=ORG_A_ID, sku="TWL-4080-GY").default_price == 8900
     assert Product.objects.get(org_id=ORG_A_ID, sku="MUG-350-CR").default_price == 123
+    assert Product.objects.get(org_id=ORG_A_ID, sku="TWL-4080-GY").default_cost == 5600
+    assert Product.objects.get(org_id=ORG_A_ID, sku="MUG-350-CR").default_cost == 77
     assert not Receipt.objects.exists() and not StockMovement.objects.exists() and not SalesOrder.objects.exists()
 
 

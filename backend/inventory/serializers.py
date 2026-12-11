@@ -16,6 +16,8 @@ class StockBalanceSerializer(serializers.Serializer):
     is_active = serializers.BooleanField(source="product.is_active", read_only=True)
     # 1.0 기능 7: SKU 선택 모달이 주문 초안의 단가를 채우는 기본 판매가(없으면 null).
     default_price = serializers.IntegerField(source="product.default_price", read_only=True, allow_null=True)
+    # 입고 화면이 SKU를 고르면 매입 단가를 채우는 기본 매입가(없으면 null).
+    default_cost = serializers.IntegerField(source="product.default_cost", read_only=True, allow_null=True)
 
     def get_available(self, balance):
         return balance.on_hand - balance.reserved
