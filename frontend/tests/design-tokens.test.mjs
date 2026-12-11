@@ -189,10 +189,8 @@ test("라이트는 다크와 같은 semantic 이름을 모두 다시 매핑하�
 test("디자인 시스템 원본이 이 저장소에 있으면 라이트 블록이 원본과 같다", { skip: !existsSync(new URL("../../Design/ds/project/tokens.css", import.meta.url)) }, () => {
   const source = read("../../Design/ds/project/tokens.css");
   const original = declarations(source, /\[data-theme="light"\]\s*\{/);
-  // 그래프 색(chart-1, chart-2)과 그 primitive(orange-750)는 1.0 대시보드에서 이 저장소가 먼저 더했다(Decisions 164, 원본에는 아직 없다).
-  const { "--chart-1": chart1, "--chart-2": chart2, "--orange-750": orange, ...rest } = lightByAttribute;
-  assert.deepEqual(rest, original);
-  assert.deepEqual([chart1, chart2, orange], ["var(--sky-820)", "var(--orange-750)", "#c2570c"]);
+  // 그래프 색(chart-1, chart-2)과 그 primitive(orange-750)는 이 저장소가 먼저 더했고 2026-12-11에 원본에도 들어갔다(Decisions 164, 172).
+  assert.deepEqual(lightByAttribute, original);
 });
 
 // WCAG 상대 휘도 대비. 라이트 값을 옮기다 틀린 글자를 잡는 표본 검사다(전체 96쌍은 Design/contrast-check.md 9절).
