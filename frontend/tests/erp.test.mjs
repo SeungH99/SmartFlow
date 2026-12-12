@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   classifyWrite,
+  isOrderStatus,
   parseCustomerPage,
   parseOrderDetail,
   parseOrderPage,
@@ -190,7 +191,9 @@ test("parsed values are camel-cased copies of the documented fields", () => {
   assert.equal(detail.version, 2);
   assert.equal(detail.shippedAt, null);
   assert.equal(detail.confirmedAt, "2026-12-02T10:00:00Z");
-  assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3, unitPrice: null, lineAmount: null }]);
+  assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3, shippedQuantity: 0, unitPrice: null, lineAmount: null }]);
+  // 2.0 I-3, I-4: a body from before shipments and closing existed reads as no shipments and no close.
+  assert.deepEqual([detail.shipments, detail.closedAt, detail.closedBy, detail.closeNote], [[], null, null, null]);
   assert.deepEqual(parseShipBatch({ orders: [{ id: "o-1", version: 4 }] }), [{ id: "o-1", version: 4 }]);
 });
 
@@ -396,6 +399,13 @@ const table = [
     recheck: cell("rejected", true, false, true, "resubmit"),
   },
   {
+    // 2.0 I-4: a ship asked for more than a line had left. The check (a resend of the same key) gets the stored 409 back as the first send did: nothing was shipped.
+    row: "409 SHIP_QUANTITY_EXCEEDS_REMAINING",
+    results: [problem(409, "SHIP_QUANTITY_EXCEEDS_REMAINING", { shipRemaining: [{ lineId: "l-1", remaining: 3 }] })],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
     row: "403 AUTH_REQUIRED",
     results: [problem(403, "AUTH_REQUIRED")],
     first: cell("session-expired", true, false, false, "login"),
@@ -494,7 +504,9 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "draft-create": ["초안 저장", "POST", "orders/", "resend", true, "orders"],
     "draft-update": ["초안 저장", "PATCH", "orders/o-1/", "resend", false, "order-detail"],
     confirm: ["주문 확정", "POST", "orders/o-1/confirm/", "read-order", false, "order-detail"],
-    ship: ["출고", "POST", "orders/o-1/ship/", "read-order", false, "order-detail"],
+    // 2.0 I-4: a ship leaves PARTIALLY_SHIPPED after the second partial shipment as well, so the status cannot say whether it took effect: the check resends.
+    ship: ["출고", "POST", "orders/o-1/ship/", "resend", false, "order-detail"],
+    "close-remaining": ["잔량 취소", "POST", "orders/o-1/close-remaining/", "resend", false, "order-detail"],
     "ship-batch": ["출고", "POST", "orders/ship-batch/", "resend", false, "orders"],
     cancel: ["확정 취소", "POST", "orders/o-1/cancel/", "read-order", false, "order-detail"],
     "draft-delete": ["초안 삭제", "DELETE", "orders/o-1/", "resend", false, "orders"],
@@ -509,10 +521,12 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "member-update": ["구성원 변경", "PATCH", "members/o-1/", "resend", false, "members"],
     "member-reset-password": ["비밀번호 재설정", "POST", "members/o-1/reset-password/", "resend", false, "members"],
   });
-  // D18: confirm is done at CONFIRMED or beyond, ship only at SHIPPED. An edit is never read.
-  // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect.
-  assert.deepEqual(writeActions.confirm.doneStatuses, ["CONFIRMED", "SHIPPED", "CANCELLED"]);
-  assert.deepEqual(writeActions.ship.doneStatuses, ["SHIPPED"]);
+  // D18: confirm is done at CONFIRMED or beyond. An edit is never read.
+  // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect; so did a partly shipped, a shipped and a closed one.
+  assert.deepEqual(writeActions.confirm.doneStatuses, ["CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"]);
+  // 2.0 I-4 (E2-9): the ship and the close-remaining are checked by resending, so they read no status.
+  assert.equal(writeActions.ship.doneStatuses, undefined);
+  assert.equal(writeActions["close-remaining"].doneStatuses, undefined);
   assert.deepEqual(writeActions.cancel.doneStatuses, ["CANCELLED"]);
   assert.equal(writeActions["draft-update"].doneStatuses, undefined);
   assert.equal(writeActions.ship.path("a/b"), "orders/a%2Fb/ship/");
@@ -598,5 +612,72 @@ test("an order line carries its unit price and amount and the order its total; a
     assert.equal(parseOrderDetail({ ...priced, order_total: bad }), null, `total ${bad}`);
     assert.equal(parseOrderDetail({ ...priced, lines: [{ ...priced.lines[0], unit_price: bad }] }), null, `price ${bad}`);
     assert.equal(parseOrderDetail({ ...priced, lines: [{ ...priced.lines[0], line_amount: bad }] }), null, `amount ${bad}`);
+  }
+});
+
+
+// 2.0 I-4: every new status is read by the parsers (an order the screen cannot read is refused whole, E2-9), the lines carry what was shipped and
+// the detail carries the shipments and the close.
+const actor = { user_id: "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11", display_name: "박도윤" };
+const shipmentBody = {
+  id: "77777777-7777-4777-8777-777777777771", shipment_no: "SH-2026-000187", shipped_at: "2026-12-11T06:20:00Z", shipped_by: actor,
+  lines: [{ line_id: "66666666-6666-4666-8666-666666666666", product, quantity: 2 }],
+};
+
+test("every order status is accepted by the list and the detail parsers, and an unknown one still refuses the body", () => {
+  for (const status of ["DRAFT", "CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"]) {
+    assert.equal(isOrderStatus(status), true, status);
+    assert.equal(parseOrderPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...orderRow, status }] }).results[0].status, status);
+    assert.equal(parseOrderDetail({ ...orderDetail, status }).status, status);
+  }
+  for (const status of ["ARCHIVED", "partially_shipped", "", null, 4]) {
+    assert.equal(isOrderStatus(status), false, String(status));
+    assert.equal(parseOrderDetail({ ...orderDetail, status }), null, String(status));
+    assert.equal(parseOrderPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...orderRow, status }] }), null, String(status));
+  }
+});
+
+test("a partly shipped order reads the shipped quantity of each line, the shipments and no shipped_at", () => {
+  const body = {
+    ...orderDetail,
+    status: "PARTIALLY_SHIPPED",
+    version: 3,
+    lines: [{ ...orderDetail.lines[0], quantity: 3, shipped_quantity: 2 }],
+    shipments: [shipmentBody],
+  };
+  const detail = parseOrderDetail(body);
+  assert.equal(detail.status, "PARTIALLY_SHIPPED");
+  assert.equal(detail.shippedAt, null);
+  assert.deepEqual(detail.lines.map((line) => [line.quantity, line.shippedQuantity]), [[3, 2]]);
+  assert.deepEqual(detail.shipments, [
+    {
+      id: shipmentBody.id, shipmentNo: "SH-2026-000187", shippedAt: "2026-12-11T06:20:00Z", shippedBy: { userId: actor.user_id, displayName: "박도윤" },
+      lines: [{ lineId: "66666666-6666-4666-8666-666666666666", product, quantity: 2 }],
+    },
+  ]);
+  // A shipped quantity above the ordered one, a negative or a fractional one is not the server's answer.
+  for (const shipped_quantity of [4, -1, 1.5, "2", null]) {
+    assert.equal(parseOrderDetail({ ...body, lines: [{ ...body.lines[0], shipped_quantity }] }), null, String(shipped_quantity));
+  }
+  for (const shipments of [{}, "x", [{ ...shipmentBody, shipment_no: "" }], [{ ...shipmentBody, lines: [{ quantity: 1 }] }], [{ ...shipmentBody, shipped_by: { user_id: "u" } }]]) {
+    assert.equal(parseOrderDetail({ ...body, shipments }), null, JSON.stringify(shipments));
+  }
+});
+
+test("a shipped order stored before shipped_quantity existed reads every line as fully shipped", () => {
+  assert.deepEqual(parseOrderDetail({ ...orderDetail, status: "SHIPPED", shipped_at: "2026-12-02T11:00:00Z" }).lines.map((line) => line.shippedQuantity), [3]);
+  assert.deepEqual(parseOrderDetail({ ...orderDetail, status: "CONFIRMED" }).lines.map((line) => line.shippedQuantity), [0]);
+});
+
+test("a closed order reads when, by whom and the note of the close; the note may be null and the fields may be absent", () => {
+  const closed = {
+    ...orderDetail, status: "CLOSED", version: 4, closed_at: "2026-12-12T00:40:00Z", closed_by: actor, close_note: "거래처가 남은 수량을 취소함",
+    lines: [{ ...orderDetail.lines[0], shipped_quantity: 1 }],
+  };
+  const detail = parseOrderDetail(closed);
+  assert.deepEqual([detail.status, detail.closedAt, detail.closedBy, detail.closeNote], ["CLOSED", "2026-12-12T00:40:00Z", { userId: actor.user_id, displayName: "박도윤" }, "거래처가 남은 수량을 취소함"]);
+  assert.equal(parseOrderDetail({ ...closed, close_note: null }).closeNote, null);
+  for (const patch of [{ closed_at: "yesterday" }, { closed_by: { user_id: "u" } }, { close_note: 5 }]) {
+    assert.equal(parseOrderDetail({ ...closed, ...patch }), null, JSON.stringify(patch));
   }
 });

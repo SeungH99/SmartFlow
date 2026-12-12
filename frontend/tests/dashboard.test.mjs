@@ -44,6 +44,8 @@ test("a money answer is read as the server sent it", () => {
   assert.equal(data.topProducts.value[0].value, 1000);
   assert.deepEqual(data.excluded.value, { shipped: 1, received: 0 });
   assert.equal(data.awaitingShip.value.rows[0].at, "2026-12-09T01:00:00Z");
+  // 2.0 I-4: a 출고 대기 row says which of its two statuses it is in.
+  assert.equal(data.awaitingShip.value.rows[0].status, "CONFIRMED");
   assert.equal(data.outOfStock.value.rows[0].sku, "A-1");
   assert.equal(data.drafts.value.count, 0);
 });

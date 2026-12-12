@@ -87,16 +87,24 @@ test("the search text is trimmed and an empty one is no search", () => {
   assert.equal(parseListQuery(inventoryListSchema, "").search, "");
 });
 
-test("orders: the status fallback is ALL, and CONFIRMED for WAREHOUSE (G13)", () => {
+test("orders: the status fallback is ALL, and 출고 대기 (CONFIRMED,PARTIALLY_SHIPPED) for WAREHOUSE (G13, 2.0 I-4)", () => {
   assert.equal(parseListQuery(orderListSchema("ADMIN"), "").filters.status, "ALL");
   assert.equal(parseListQuery(orderListSchema("SALES"), "").filters.status, "ALL");
-  assert.equal(parseListQuery(orderListSchema("WAREHOUSE"), "").filters.status, "CONFIRMED");
+  assert.equal(parseListQuery(orderListSchema("WAREHOUSE"), "").filters.status, "CONFIRMED,PARTIALLY_SHIPPED");
   // ALL is an explicit value for WAREHOUSE, so the person can see every order.
   assert.equal(parseListQuery(orderListSchema("WAREHOUSE"), "status=ALL").filters.status, "ALL");
   assert.equal(parseListQuery(orderListSchema("WAREHOUSE"), "status=SHIPPED").filters.status, "SHIPPED");
   assert.equal(parseListQuery(orderListSchema("SALES"), "status=CANCELLED").filters.status, "CANCELLED");
   // A value that is not allowed falls back, it does not keep the bad text.
-  assert.equal(parseListQuery(orderListSchema("WAREHOUSE"), "status=BOGUS").filters.status, "CONFIRMED");
+  assert.equal(parseListQuery(orderListSchema("WAREHOUSE"), "status=BOGUS").filters.status, "CONFIRMED,PARTIALLY_SHIPPED");
+  // The two statuses a ship can start from, asked together, are one value of the filter; so are the new statuses (2.0 I-4, E2-10).
+  for (const status of ["CONFIRMED,PARTIALLY_SHIPPED", "PARTIALLY_SHIPPED", "CLOSED", "CONFIRMED"]) {
+    assert.equal(parseListQuery(orderListSchema("ADMIN"), `status=${encodeURIComponent(status)}`).filters.status, status);
+    assert.equal(parseListQuery(orderListSchema("ADMIN"), `status=${status}`).filters.status, status);
+  }
+  // Only the pair in this order is a value: another order or a pair that is not one of the filter's own falls back.
+  assert.equal(parseListQuery(orderListSchema("ADMIN"), "status=PARTIALLY_SHIPPED,CONFIRMED").filters.status, "ALL");
+  assert.equal(parseListQuery(orderListSchema("ADMIN"), "status=DRAFT,SHIPPED").filters.status, "ALL");
   assert.equal(parseListQuery(orderListSchema("ADMIN"), "status=confirmed").filters.status, "ALL");
 });
 
@@ -106,10 +114,11 @@ test("address: the first page (no cursor), an empty search and a filter at its f
   assert.equal(toUrlQuery(admin, parseListQuery(admin, "status=ALL")), "");
   assert.equal(toUrlQuery(admin, parseListQuery(admin, `status=CONFIRMED&q=so-2026&cursor=${cursorA}`)), `q=so-2026&status=CONFIRMED&cursor=${cursorA}`);
   const warehouse = orderListSchema("WAREHOUSE");
-  // WAREHOUSE keeps its status in the address (keepInUrl): a bare address is redirected to status=CONFIRMED, which would lose q and cursor.
-  assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, "")), "status=CONFIRMED");
+  // WAREHOUSE keeps its status in the address (keepInUrl): a bare address is redirected to the 출고 대기 filter, which would lose q and cursor.
+  assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, "")), "status=CONFIRMED%2CPARTIALLY_SHIPPED");
   assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, "status=ALL")), "status=ALL");
   assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, `status=CONFIRMED&q=so&cursor=${cursorB}`)), `q=so&status=CONFIRMED&cursor=${cursorB}`);
+  assert.equal(toUrlQuery(warehouse, parseListQuery(warehouse, `status=CONFIRMED,PARTIALLY_SHIPPED&q=so`)), "q=so&status=CONFIRMED%2CPARTIALLY_SHIPPED");
 });
 
 test("address round trip: writing a state and reading it back gives the state", () => {
@@ -127,8 +136,8 @@ test("API query: page_size is always sent, the cursor only when there is one, AL
   assert.equal(toApiQuery(admin, parseListQuery(admin, `status=ALL&cursor=${cursorA}`)), `cursor=${cursorA}&page_size=50`);
   assert.equal(toApiQuery(admin, parseListQuery(admin, `status=SHIPPED&q=so&cursor=${cursorB}`)), `q=so&status=SHIPPED&cursor=${cursorB}&page_size=50`);
   const warehouse = orderListSchema("WAREHOUSE");
-  // The default filter is sent as CONFIRMED (the API has no default), ALL is left out.
-  assert.equal(toApiQuery(warehouse, parseListQuery(warehouse, "")), "status=CONFIRMED&page_size=50");
+  // The default filter is sent as CONFIRMED,PARTIALLY_SHIPPED (the API has no default; the comma goes out as %2C), ALL is left out.
+  assert.equal(toApiQuery(warehouse, parseListQuery(warehouse, "")), "status=CONFIRMED%2CPARTIALLY_SHIPPED&page_size=50");
   assert.equal(toApiQuery(warehouse, parseListQuery(warehouse, "status=ALL")), "page_size=50");
   assert.equal(
     toApiQuery(inventoryListSchema, parseListQuery(inventoryListSchema, `sku=twl&stock_state=AVAILABLE&cursor=${cursorA}`)),
@@ -169,7 +178,7 @@ test("changing a filter or the search drops the cursor and keeps the rest", () =
 
 test("initial list: the reset target depends on the role, and a list that is already initial says so", () => {
   const warehouse = orderListSchema("WAREHOUSE");
-  assert.deepEqual(initialListState(warehouse), { cursor: null, search: "", filters: { status: "CONFIRMED" } });
+  assert.deepEqual(initialListState(warehouse), { cursor: null, search: "", filters: { status: "CONFIRMED,PARTIALLY_SHIPPED" } });
   assert.equal(isInitialList(warehouse, parseListQuery(warehouse, "")), true);
   assert.equal(isInitialList(warehouse, parseListQuery(warehouse, "status=ALL")), false);
   const admin = orderListSchema("ADMIN");
