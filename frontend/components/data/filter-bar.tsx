@@ -19,6 +19,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 //           `mode="debounce"` is the other way (ERP-S05, sheet: 「250ms 지연」, user decision 2026-12-08): the text is sent `delayMs`
 //            (250) after typing stops, Enter sends it at once, and there is no [검색] button. The input stays mounted and keeps the
 //            focus while the list reads again, and the text the person typed is never replaced by the committed value.
+//   toggle   one on/off button under its own label (ERP-S03 안전재고 [부족], 2.0 기능 3). Radix ToggleGroup type="multiple" with one item,
+//            so the item is a button with aria-pressed (the single group makes radios). Pressing the pressed one turns it off.
 //   status   the right side line, role="status" aria-live="polite": "재고를 불러오는 중", "1,284개 SKU · 12-06 14:20 기준".
 //            The loading sentence is announced at once, not after the 300ms rule.
 // The "/" key moves the focus to the search field when no text field has the focus (Decisions 128).
@@ -46,9 +48,18 @@ type SegmentProps = {
   onChange: (value: string) => void;
 };
 
+type ToggleProps = {
+  label: string;
+  // The one button's text, e.g. 부족.
+  text: string;
+  pressed: boolean;
+  onChange: (pressed: boolean) => void;
+};
+
 type FilterBarProps = {
   search?: SearchProps;
   segment?: SegmentProps;
+  toggle?: ToggleProps;
   status?: ReactNode;
 };
 
@@ -172,11 +183,24 @@ function Segment({ label, options, value, onChange }: SegmentProps) {
   );
 }
 
-export function FilterBar({ search, segment, status }: FilterBarProps) {
+function SingleToggle({ label, text, pressed, onChange }: ToggleProps) {
+  const labelId = useId();
+  return (
+    <div className="flex flex-col gap-2 max-md:w-full">
+      <span id={labelId} className="text-label text-muted">{label}</span>
+      <ToggleGroup type="multiple" aria-labelledby={labelId} value={pressed ? [text] : []} onValueChange={(next) => onChange(next.includes(text))}>
+        <ToggleGroupItem value={text}>{text}</ToggleGroupItem>
+      </ToggleGroup>
+    </div>
+  );
+}
+
+export function FilterBar({ search, segment, toggle, status }: FilterBarProps) {
   return (
     <div data-slot="filter-bar" className="flex flex-wrap items-end gap-3">
       {search && <SearchField {...search} />}
       {segment && <Segment {...segment} />}
+      {toggle && <SingleToggle {...toggle} />}
       <p
         role="status"
         aria-live="polite"

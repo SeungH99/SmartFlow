@@ -30,6 +30,7 @@ from organizations.management.commands.seed_demo import (
     DEMO_ORGANIZATIONS,
     DEMO_PRICES,
     DEMO_PRODUCTS,
+    DEMO_SAFETY_STOCK,
 )
 from organizations.models import Membership, Organization, User
 from sales import services as sales_services
@@ -227,7 +228,7 @@ class Command(BaseCommand):
         return orphans
 
     def restore_catalog(self, org_ids):
-        """조직 이름, 상품 목록과 이름·기본 판매가·기본 매입가·사용 여부, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
+        """조직 이름, 상품 목록과 이름·기본 판매가·기본 매입가·안전재고·사용 여부, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
         scenario_start = timezone.now() - datetime.timedelta(hours=HISTORY_FIRST_HOURS + HISTORY_RECEIPT_LEAD)
         for key, (org_id, name) in DEMO_ORGANIZATIONS.items():
             Organization.objects.filter(pk=org_id).update(name=name)
@@ -241,6 +242,8 @@ class Command(BaseCommand):
                     name=product_name,
                     default_price=DEMO_PRICES[sku][0],
                     default_cost=DEMO_PRICES[sku][1],
+                    # 안전재고도 시드 값으로 되돌린다(방문자가 바꿔 두면 재고 부족 영역이 시연과 달라진다).
+                    safety_stock=DEMO_SAFETY_STOCK[key].get(sku, 0),
                     is_active=True,
                 )
             # 방문자가 만들거나 바꾼 거래처를 시드 상태로 되돌린다. 주문은 앞에서 지웠으므로 거래처를 지울 수 있다.

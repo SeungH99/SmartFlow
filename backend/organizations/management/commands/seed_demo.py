@@ -59,6 +59,13 @@ DEMO_PRICES = {
     "CUP-200-WH": (4800, 3000),
     "MAT-6090-GR": (19000, 12000),
 }
+# 가상 상품의 안전재고(2.0 기능 3). 0은 알림을 쓰지 않는다. reset_demo의 최근 시나리오가 끝난 판매 가능 수량과 맞춰, 데모에서 재고 부족 영역과 S03의 [부족] 토글이
+# 비지 않게 한다(조직 a: MUG 45, BSK 2, RUG 0은 부족, TWL 100, PLW 35, PLT 48은 충분. 조직 b: TWL 30은 부족, CUP 25는 충분, MAT 0).
+# 두 조직이 같은 SKU를 같은 값으로 쓰지 않으므로 조직별로 둔다.
+DEMO_SAFETY_STOCK = {
+    "a": {"TWL-4080-GY": 50, "MUG-350-CR": 50, "PLW-5070-BG": 20, "BSK-RTN-M": 5, "PLT-26-WH": 30, "RUG-120-NV": 10},
+    "b": {"TWL-4080-GY": 40, "CUP-200-WH": 20, "MAT-6090-GR": 10},
+}
 # 가상 거래처(이름, 담당자, 연락처 메모, 사용 여부). 화면설계서의 거래처 장과 같은 이름을 쓴다. 이름은 조직 안에서 유일하다.
 DEMO_CUSTOMERS = {
     "a": (
@@ -110,7 +117,12 @@ class Command(BaseCommand):
                 product, created = Product.objects.get_or_create(
                     org=organizations[key],
                     sku=normalize_sku(sku),
-                    defaults={"name": name, "default_price": DEMO_PRICES[sku][0], "default_cost": DEMO_PRICES[sku][1]},
+                    defaults={
+                        "name": name,
+                        "default_price": DEMO_PRICES[sku][0],
+                        "default_cost": DEMO_PRICES[sku][1],
+                        "safety_stock": DEMO_SAFETY_STOCK[key].get(sku, 0),
+                    },
                 )
                 if product.default_price is None:
                     # 단가 기능(1.0 기능 7) 전에 만든 상품에는 기본 판매가만 채운다. 이미 값이 있으면(고쳤으면) 그대로 둔다.

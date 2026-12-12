@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changedFields, isBlankName, isBlankSku, productLeaveSummary, productsListPath, registrationDate } from "../lib/products.ts";
+import { changedFields, isBlankName, isBlankSku, productLeaveSummary, productsListPath, readSafetyStock, registrationDate, safetyStockInputText } from "../lib/products.ts";
 import { initialListState } from "../lib/list-query.ts";
 import { productListSchema } from "../lib/products.ts";
 
@@ -56,6 +56,34 @@ test("the default cost is sent when it changed (null clears it), independently o
   // A row from before the field counts as none; an input that was not read changes nothing.
   assert.equal(changedFields({ sku: "MUG-1", name: "머그", hasHistory: true }, { sku: "MUG-1", name: "머그", defaultCost: null }), null);
   assert.equal(changedFields(row, { sku: "MUG-1", name: "머그", defaultPrice: 7500 }), null);
+});
+
+test("the safety stock is sent when it changed (0 clears it) and left out when the field was not read", () => {
+  const row = { sku: "MUG-1", name: "머그", hasHistory: true, safetyStock: 50 };
+  assert.equal(changedFields(row, { sku: "MUG-1", name: "머그", safetyStock: 50 }), null);
+  assert.deepEqual(changedFields(row, { sku: "MUG-1", name: "머그", safetyStock: 80 }), { safety_stock: 80 });
+  assert.deepEqual(changedFields(row, { sku: "MUG-1", name: "머그", safetyStock: 0 }), { safety_stock: 0 });
+  assert.equal(changedFields(row, { sku: "MUG-1", name: "머그" }), null);
+  // A row from before the field counts as 0.
+  const bare = { sku: "MUG-1", name: "머그", hasHistory: true };
+  assert.equal(changedFields(bare, { sku: "MUG-1", name: "머그", safetyStock: 0 }), null);
+  assert.deepEqual(changedFields(bare, { sku: "MUG-1", name: "머그잔", safetyStock: 12 }), { name: "머그잔", safety_stock: 12 });
+});
+
+test("the safety stock field reads a whole number, an empty field is 0 and the rest is told what the field takes", () => {
+  assert.deepEqual(readSafetyStock(""), { ok: true, value: 0 });
+  assert.deepEqual(readSafetyStock("  "), { ok: true, value: 0 });
+  assert.deepEqual(readSafetyStock("0"), { ok: true, value: 0 });
+  assert.deepEqual(readSafetyStock("1,500"), { ok: true, value: 1500 });
+  assert.deepEqual(readSafetyStock("2,147,483,647"), { ok: true, value: 2147483647 });
+  for (const bad of ["2147483648", "9999999999999", "1.5", "-1", "abc", "1e3"]) {
+    const result = readSafetyStock(bad);
+    assert.equal(result.ok, false, bad);
+    assert.equal(result.message, "0 이상 2,147,483,647 이하의 정수로 입력하세요.");
+  }
+  assert.equal(safetyStockInputText(0), "");
+  assert.equal(safetyStockInputText(undefined), "");
+  assert.equal(safetyStockInputText(1500), "1,500");
 });
 
 test("blank means only spaces; the leave summary names what would be lost", () => {

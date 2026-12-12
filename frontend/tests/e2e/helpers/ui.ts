@@ -28,6 +28,11 @@ function endsWithNumber(value: number): RegExp {
   return new RegExp(`(^|\\D)${value}$`);
 }
 
+// 판매 가능 칸: 숫자 뒤에 2.0 기능 3의 부족 캡션 「안전재고 n 미만」이 붙을 수 있다(시드 상품은 안전재고가 있다).
+function availableText(value: number): RegExp {
+  return new RegExp(`(^|\\D)${value}(안전재고 [\\d,]+ 미만)?$`);
+}
+
 export type Stock = { onHand: number; reserved: number; available: number };
 
 // 재고 화면을 새로 열어 이 상품의 판매 가능, 실재고, 예약을 확인한다. 열 순서는 판매 가능 · 실재고 · 예약이다.
@@ -36,7 +41,7 @@ export async function expectStock(page: Page, product: Product, stock: Stock): P
   const row = stockRow(page, product);
   await expect(row).toBeVisible();
   const cells = row.locator("td");
-  await expect(cells.nth(1)).toHaveText(endsWithNumber(stock.available));
+  await expect(cells.nth(1)).toHaveText(availableText(stock.available));
   await expect(cells.nth(2)).toHaveText(endsWithNumber(stock.onHand));
   await expect(cells.nth(3)).toHaveText(endsWithNumber(stock.reserved));
   if (stock.available === 0) await expect(cells.nth(1)).toContainText("판매 불가");

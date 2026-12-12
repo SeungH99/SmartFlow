@@ -14,6 +14,8 @@ export type ProductRow = Product & {
   created_at: string;
   default_price: number | null;
   default_cost: number | null;
+  // 2.0 I-2: 안전재고(0이면 알림 없음).
+  safety_stock: number;
 };
 
 // 1.0 기능 7: 확정은 모든 품목에 판매 단가가, 새 입고는 매입 단가가 있어야 한다. 헬퍼가 따로 받지 않을 때 보내는 값(원)이다.
@@ -21,7 +23,8 @@ export const defaultUnitPrice = 1000;
 export const defaultUnitCost = 600;
 // 거래처 화면(1.0 기능 4)의 행과 주문이 담는 거래처 요약.
 export type CustomerRow = { id: string; name: string; contact_name: string; contact_memo: string; is_active: boolean; created_at: string };
-export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number };
+// safety_stock과 is_low_stock은 2.0 I-2의 값이다(서버가 계산한다).
+export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number; safety_stock: number; is_low_stock: boolean };
 export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED" | "CANCELLED";
 export type Order = {
   id: string;
@@ -255,7 +258,7 @@ export class ApiClient {
 
   async updateProduct(
     productId: string,
-    body: { sku?: string; name?: string; is_active?: boolean; default_price?: number | null; default_cost?: number | null },
+    body: { sku?: string; name?: string; is_active?: boolean; default_price?: number | null; default_cost?: number | null; safety_stock?: number },
   ): Promise<ProductRow> {
     return this.write(`products/${productId}/`, body, "patch");
   }

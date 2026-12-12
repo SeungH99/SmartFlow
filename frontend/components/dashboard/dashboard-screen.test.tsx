@@ -47,6 +47,13 @@ function moneyBody(period: Period = 30, overrides: Record<string, unknown> = {})
         count: 12,
         rows: [{ id: "o-1", order_no: "SO-2026-001301", status: "CONFIRMED", line_count: 3, first_product_name: "극세사 수건 40×80 그레이", total_quantity: 96, confirmed_at: "2026-12-08T05:02:00Z" }],
       },
+      low_stock: {
+        count: 4,
+        rows: [
+          { product: { id: "p-5", sku: "BOX-STR-500", name: "밀폐 보관용기 500ml 4개입" }, available: 120, safety_stock: 150 },
+          { product: { id: "p-6", sku: "PLW-5070-BG", name: "메모리폼 베개 50×70 베이지" }, available: 36, safety_stock: 50 },
+        ],
+      },
       out_of_stock: { count: 3, rows: [{ product: { id: "p-9", sku: "MUG-350-CR", name: "머그잔 350 크림" }, updated_at: "2026-12-09T23:41:00Z" }] },
       drafts: { count: 4, rows: [{ id: "o-2", order_no: "SO-2026-001322", line_count: 2, first_product_name: "극세사 수건 40×80 그레이", total_quantity: 60, updated_at: "2026-12-10T00:12:00Z" }] },
     },
@@ -73,6 +80,7 @@ const quietBody = () =>
     excluded: { shipped: 0, received: 0 },
     areas: {
       awaiting_ship: { count: 0, rows: [] },
+      low_stock: { count: 0, rows: [] },
       out_of_stock: { count: 0, rows: [] },
       drafts: { count: 0, rows: [] },
     },
@@ -136,9 +144,37 @@ describe("정상(ADMIN, 30일)", () => {
     expect(dashboardCalls()).toEqual([]);
   });
 
-  test("영역 순서: 상위 5 다음에 ADMIN은 출고 대기, 판매 불가, 초안 주문", () => {
+  test("영역 순서: 상위 5 다음에 ADMIN은 출고 대기, 재고 부족, 판매 불가, 초안 주문", () => {
     screenFor({ initial: initialOf(moneyBody()) });
-    expect(headings()).toEqual(["일별 매출과 매입", "상품별 매출 상위 5", "출고 대기12건", "판매 불가3개", "초안 주문4건"]);
+    expect(headings()).toEqual(["일별 매출과 매입", "상품별 매출 상위 5", "출고 대기12건", "재고 부족4개", "판매 불가3개", "초안 주문4건"]);
+  });
+
+  test("재고 부족 영역: 상품 링크와 SKU, 판매 가능, 안전재고, 전체 보기는 [부족] 토글이 켜진 재고 목록으로 간다", () => {
+    screenFor({ initial: initialOf(moneyBody()) });
+    const area = within(document.querySelector<HTMLElement>("[data-area=lowStock]")!);
+    expect(area.getByRole("link", { name: "밀폐 보관용기 500ml 4개입" }).getAttribute("href")).toBe("/o/org-1/inventory?sku=BOX-STR-500&product=p-5");
+    expect(area.getByText("BOX-STR-500")).toBeTruthy();
+    expect(area.getByRole("link", { name: "재고 부족 전체 보기" }).getAttribute("href")).toBe("/o/org-1/inventory?stock_state=AVAILABLE&low_stock=1");
+    const table = area.getByRole("region", { name: "재고 부족 목록" });
+    // 1440: 상품 · 판매 가능 · 안전재고 열. 390: 판매 가능 아래 「안전재고 n」(768px 미만에서만 보이는 칸).
+    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["상품", "판매 가능", "안전재고", "판매 가능"]);
+    const first = within(table).getAllByRole("row")[1];
+    expect(within(first).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["밀폐 보관용기 500ml 4개입BOX-STR-500", "120", "150", "120안전재고 150"]);
+  });
+
+  test("재고 부족 영역에 할 일이 없으면 한 줄 문장이고 전체 보기가 없다", () => {
+    screenFor({ initial: initialOf(quietBody()) });
+    const area = within(document.querySelector<HTMLElement>("[data-area=lowStock]")!);
+    expect(area.getByText("안전재고 아래인 상품이 없습니다.")).toBeTruthy();
+    expect(area.queryByRole("link")).toBeNull();
+    expect(area.queryByRole("table")).toBeNull();
+  });
+
+  test("서버가 재고 부족 영역을 보내지 않으면(2.0 이전 서버) 그 영역은 없다", () => {
+    const body = moneyBody();
+    delete (body.areas as Record<string, unknown>).low_stock;
+    screenFor({ initial: initialOf(body) });
+    expect(headings().slice(2)).toEqual(["출고 대기12건", "판매 불가3개", "초안 주문4건"]);
   });
 
   test("상위 5는 상품 이름 링크(재고 화면의 그 SKU), SKU, 값이고 이 화면은 값을 더하지 않는다", () => {
@@ -167,9 +203,9 @@ describe("정상(ADMIN, 30일)", () => {
     expect(drafts.getByRole("link", { name: "초안 주문 전체 보기" }).getAttribute("href")).toBe("/o/org-1/orders?status=DRAFT");
   });
 
-  test("SALES는 판매 불가 다음에 초안 주문이고 출고 대기는 없다", () => {
+  test("SALES는 판매 불가, 재고 부족, 초안 주문 순서이고 출고 대기는 없다", () => {
     screenFor({ role: "SALES", initial: initialOf(moneyBody()) });
-    expect(headings().slice(2)).toEqual(["판매 불가3개", "초안 주문4건"]);
+    expect(headings().slice(2)).toEqual(["판매 불가3개", "재고 부족4개", "초안 주문4건"]);
     expect(kpis()[0]).toContain("매출");
   });
 });
@@ -255,7 +291,7 @@ describe("기간에 거래가 없을 때", () => {
     expect(kpis()).toEqual(["매출0원직전 30일 기록 없음", "매입0원직전 30일 기록 없음", "출고 주문 수0건직전 30일 기록 없음"]);
     expect(screen.getByText("이 기간에 출고·입고가 없습니다.")).toBeTruthy();
     expect(screen.getByText("이 기간에 출고가 없습니다.")).toBeTruthy();
-    expect(headings()).toEqual(["일별 매출과 매입", "상품별 매출 상위 5", "출고 대기0건", "판매 불가0개", "초안 주문0건"]);
+    expect(headings()).toEqual(["일별 매출과 매입", "상품별 매출 상위 5", "출고 대기0건", "재고 부족0개", "판매 불가0개", "초안 주문0건"]);
     expect(screen.getByText("출고를 기다리는 주문이 없습니다.")).toBeTruthy();
     expect(screen.getByText("판매 가능 수량이 0인 상품이 없습니다.")).toBeTruthy();
     expect(screen.getByText("확정을 기다리는 초안이 없습니다.")).toBeTruthy();
@@ -305,14 +341,19 @@ describe("영역 실패", () => {
   test("서버가 알린 영역만 그 안에서 danger 알림과 다시 읽기를 두고 나머지는 그대로다", async () => {
     const unavailable = { code: "DASHBOARD_UNAVAILABLE", status: 503, request_id: "req-3b90d1f7" };
     const body = moneyBody(30, { trend: null });
-    body.areas = { ...body.areas, out_of_stock: null } as unknown as typeof body.areas;
-    (body as Record<string, unknown>).unavailable = { trend: unavailable, out_of_stock: { ...unavailable, request_id: "req-7e2a41c9" } };
+    body.areas = { ...body.areas, out_of_stock: null, low_stock: null } as unknown as typeof body.areas;
+    (body as Record<string, unknown>).unavailable = {
+      trend: unavailable,
+      out_of_stock: { ...unavailable, request_id: "req-7e2a41c9" },
+      low_stock: { ...unavailable, request_id: "req-5c18d0a2" },
+    };
     const user = userEvent.setup();
     screenFor({ initial: initialOf(body) });
 
     const alerts = screen.getAllByRole("alert");
     expect(alerts.map((alert) => alert.textContent)).toEqual([
       expect.stringContaining("일별 매출과 매입 그래프를 불러오지 못했습니다"),
+      expect.stringContaining("재고 부족 목록을 불러오지 못했습니다"),
       expect.stringContaining("판매 불가 목록을 불러오지 못했습니다"),
     ]);
     expect(alerts[0].textContent).toContain("req-3b90d1f7");
@@ -350,7 +391,7 @@ describe("읽는 중", () => {
     expect(document.querySelectorAll("[data-slot=kpi] [data-slot=skeleton]").length).toBeGreaterThanOrEqual(6);
     expect(screen.getByText("불러오는 중입니다")).toBeTruthy();
     // 추세와 상위 5의 틀은 자리 확보용이라 보조 기술에는 숨긴다(aria-hidden).
-    expect(headings()).toEqual(["출고 대기", "판매 불가", "초안 주문"]);
+    expect(headings()).toEqual(["출고 대기", "재고 부족", "판매 불가", "초안 주문"]);
   });
 
   test("할 일 영역의 행 스켈레톤은 300ms 뒤에 나온다", async () => {
@@ -361,7 +402,7 @@ describe("읽는 중", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
     });
-    expect(document.querySelectorAll("[data-slot=list-loading]").length).toBe(3);
+    expect(document.querySelectorAll("[data-slot=list-loading]").length).toBe(4);
   });
 });
 
@@ -394,7 +435,7 @@ describe("창고 담당(금액 없음)", () => {
       "입고 수량520개직전 30일 기록 없음",
       "출고 주문 수99건직전 30일보다 13% 많음 (88건)",
     ]);
-    expect(headings()).toEqual(["일별 출고 수량과 입고 수량", "상품별 출고 수량 상위 5", "출고 대기12건", "판매 불가3개"]);
+    expect(headings()).toEqual(["일별 출고 수량과 입고 수량", "상품별 출고 수량 상위 5", "출고 대기12건", "재고 부족4개", "판매 불가3개"]);
     expect(screen.getByText("140개")).toBeTruthy();
     expect(screen.queryByText(/부가세/)).toBeNull();
     expect(screen.queryByText(/원$/)).toBeNull();

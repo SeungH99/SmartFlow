@@ -400,9 +400,9 @@ def test_areas_by_role(get):
     sales = get("sales-a").json()["areas"]
     warehouse = get("warehouse-a").json()["areas"]
 
-    assert set(admin) == {"awaiting_ship", "out_of_stock", "drafts"}
-    assert set(sales) == {"out_of_stock", "drafts"}
-    assert set(warehouse) == {"awaiting_ship", "out_of_stock"}
+    assert set(admin) == {"awaiting_ship", "low_stock", "out_of_stock", "drafts"}
+    assert set(sales) == {"low_stock", "out_of_stock", "drafts"}
+    assert set(warehouse) == {"awaiting_ship", "low_stock", "out_of_stock"}
 
 
 def test_auth_and_membership_rules(browser, seeded):
@@ -558,4 +558,4 @@ def test_query_count_does_not_grow_with_the_data(browser, seeded):
         assert browser.get(URL_A, {"period": "90"}).status_code == 200
 
     assert len(large) == len(small)
-    assert len(large) <= 30  # 세션, 사용자, 멤버십, 집계 6곳과 영역 격리용 SAVEPOINT 쌍(27건이었다)
+    assert len(large) <= 31  # 세션, 사용자, 멤버십, 집계 6곳과 영역 격리용 SAVEPOINT 쌍(27건이었다. 재고 부족 영역이 쿼리 둘과 SAVEPOINT 쌍을 더해 31건이다)

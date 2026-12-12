@@ -186,6 +186,21 @@ def generate(skus, orders):
         timings,
         "잔고",
     )
+
+    # 안전재고(2.0 기능 3, E2-28 측정용). 위 난수열을 건드리지 않도록 따로 만든 난수로 정한다(기존 데이터가 그대로 같다).
+    # 60%는 사용 안 함(0), 30%는 판매 가능의 절반(충분), 10%는 판매 가능보다 1~500 큰 값(부족)이다.
+    safety_rng = random.Random(SEED + 93)
+    start = time.perf_counter()
+    safety_rows = []
+    for i, pid in enumerate(product_ids):
+        available = receipt_qty[i] - shipped[i] - reserved[i]
+        roll = safety_rng.random()
+        if roll >= 0.9:
+            safety_rows.append(Product(id=pid, safety_stock=available + safety_rng.randint(1, 500)))
+        elif roll >= 0.6:
+            safety_rows.append(Product(id=pid, safety_stock=max(1, available // 2)))
+    Product.objects.bulk_update(safety_rows, ["safety_stock"], batch_size=BATCH)
+    timings.append(("안전재고 갱신", len(safety_rows), time.perf_counter() - start))
     return timings, time.perf_counter() - started
 
 

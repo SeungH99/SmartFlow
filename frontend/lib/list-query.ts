@@ -105,10 +105,12 @@ export function toApiQuery(schema: ListSchema, state: ListState): string {
 
 // The two lists of T4 (Rulings G12, G13, G15). Both list 50 rows a page.
 // S03: sku is a prefix search; stock_state is AVAILABLE or OUT_OF_STOCK, absent means all.
+// low_stock (2.0 기능 3, the [부족] toggle): "1" keeps only the products the server found below their safety stock; absent means off.
+// It is an AND with stock_state and the search (Decisions 183).
 export const inventoryListSchema: ListSchema = {
   pageSize: 50,
   search: "sku",
-  filters: { stock_state: { allowed: ["AVAILABLE", "OUT_OF_STOCK"] } },
+  filters: { stock_state: { allowed: ["AVAILABLE", "OUT_OF_STOCK"] }, low_stock: { allowed: ["1"] } },
 };
 
 // S05: status is DRAFT, CONFIRMED, SHIPPED, CANCELLED or ALL. Absent means CONFIRMED for WAREHOUSE and ALL for the others.

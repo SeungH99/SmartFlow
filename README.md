@@ -138,6 +138,14 @@
 | I1g | 원본 주문번호 기능 전에 저장된 생성 키(본문에 필드 없음)는 같은 본문으로 다시 보내면 저장된 응답을 재생하고 주문이 늘지 않는다 | 재생 201 저장된 응답, 주문 0건, 필드를 더한 같은 키는 409 IDEMPOTENCY_KEY_CONFLICT | 재생 201 저장된 응답, 주문 0건, 필드를 더한 같은 키는 409 IDEMPOTENCY_KEY_CONFLICT | `docker compose exec -T backend pytest tests/test_order_external_no.py::test_a_create_key_stored_before_the_field_existed_still_replays` | [test_order_external_no.py](backend/tests/test_order_external_no.py) |
 | I1h | 같은 원본 주문번호(대소문자만 다름)를 두 요청이 동시에 생성하면 정확히 하나만 201이고 나머지는 409이며 주문은 1건이다 | 201 1건, 409 1건, 주문 1건 | 201 1건, 409 1건, 주문 1건 | `docker compose exec -T backend pytest tests/test_order_external_no.py::test_two_creates_with_the_same_number_at_once_let_exactly_one_through` | [test_order_external_no.py](backend/tests/test_order_external_no.py) |
 | I1i | 서로 다른 두 초안을 동시에 같은 원본 주문번호로 수정하면 정확히 하나만 200이고 나머지는 409이며 진 쪽은 바뀌지 않는다 | 200 1건, 409 1건, 번호를 가진 주문 1건, 진 쪽 version 1 | 200 1건, 409 1건, 번호를 가진 주문 1건, 진 쪽 version 1 | `docker compose exec -T backend pytest tests/test_order_external_no.py::test_two_updates_to_the_same_number_at_once_let_exactly_one_through` | [test_order_external_no.py](backend/tests/test_order_external_no.py) |
+| I2 | 상품 등록은 안전재고를 생략하면 0(사용 안 함)이고 보내면 그 값이며, 목록과 응답이 같은 값을 담는다 | 201 0, 201 40, 201 0, 목록 {NEW-1: 0, NEW-2: 40, NEW-3: 0} | 201 0, 201 40, 201 0, 목록 {NEW-1: 0, NEW-2: 40, NEW-3: 0} | `docker compose exec -T backend pytest tests/test_safety_stock.py::test_a_new_product_defaults_to_no_alert_and_takes_a_safety_stock` | [test_safety_stock.py](backend/tests/test_safety_stock.py) |
+| I2b | 상품 수정은 안전재고를 정하고 0으로 끄며, 키를 보내지 않으면 그대로 둔다 | 200 120, 200 120(이름만 바꿈), 200 0(끔) | 200 120, 200 120(이름만 바꿈), 200 0(끔) | `docker compose exec -T backend pytest tests/test_safety_stock.py::test_an_update_sets_and_clears_the_safety_stock_and_leaves_it_when_omitted` | [test_safety_stock.py](backend/tests/test_safety_stock.py) |
+| I2c | 안전재고 열은 DB 기본값 0이라 이 열을 모르는 이전 코드의 상품 INSERT가 그대로 통한다 | 기본값 0, NOT NULL, 이전 코드 INSERT 뒤 값 0 | 기본값 0, NOT NULL, 이전 코드 INSERT 뒤 값 0 | `docker compose exec -T backend pytest tests/test_safety_stock.py::test_the_column_has_a_db_default_so_old_code_can_still_insert_products` | [test_safety_stock.py](backend/tests/test_safety_stock.py) |
+| I2d | 안전재고 기능 전에 저장된 상품 수정 키는 같은 본문으로 다시 보내면 저장된 응답을 재생하고 상품은 바뀌지 않으며, 안전재고를 더한 같은 키는 키 충돌이다 | 재생 200 저장된 응답, 상품 그대로, 안전재고를 더한 같은 키는 409 IDEMPOTENCY_KEY_CONFLICT | 재생 200 저장된 응답, 상품 그대로, 안전재고를 더한 같은 키는 409 IDEMPOTENCY_KEY_CONFLICT | `docker compose exec -T backend pytest tests/test_safety_stock.py::test_an_update_key_stored_before_the_feature_still_replays` | [test_safety_stock.py](backend/tests/test_safety_stock.py) |
+| I2e | low_stock=1은 판매 가능이 안전재고보다 작은 사용 중 상품만 담는다(같으면 제외, 안전재고 0 제외, 사용 안 함 제외, 판매 가능 0은 포함) | MUG-350-CR, RUG-120-NV 2건 | MUG-350-CR, RUG-120-NV 2건 | `docker compose exec -T backend pytest tests/test_safety_stock.py::test_the_low_stock_filter_keeps_only_low_active_rows_and_skips_zero_and_inactive` | [test_safety_stock.py](backend/tests/test_safety_stock.py) |
+| I2f | low_stock=1은 stock_state, 검색과 AND다(부족 + 판매 가능, 부족 + 판매 불가, 부족 + 검색, 충분한 상품 검색) | MUG-350-CR RUG-120-NV, PLW-5070-BG, MUG-350-CR, 0건 | MUG-350-CR RUG-120-NV, PLW-5070-BG, MUG-350-CR, 0건 | `docker compose exec -T backend pytest tests/test_safety_stock.py::test_the_low_stock_filter_is_an_and_with_the_other_filters` | [test_safety_stock.py](backend/tests/test_safety_stock.py) |
+| I2g | 대시보드 재고 부족 영역은 판매 가능 1 이상이고 안전재고 미만인 상품만 판매 가능이 적은 순으로 보이고, 판매 불가 영역과 겹치지 않는다 | BSK-RTN-M 2/5, MUG-350-CR 45/50, 판매 불가 영역과 겹침 0건 | BSK-RTN-M 2/5, MUG-350-CR 45/50, 판매 불가 영역과 겹침 0건 | `docker compose exec -T backend pytest tests/test_safety_stock.py::test_the_area_lists_low_stock_with_available_at_least_one_and_the_least_available_first` | [test_safety_stock.py](backend/tests/test_safety_stock.py) |
+| I2h | reset_demo는 방문자가 바꾼 안전재고를 시드 값으로 되돌린다 | MUG-350-CR 50, TWL-4080-GY 50, MAT-6090-GR(b) 10 | MUG-350-CR 50, TWL-4080-GY 50, MAT-6090-GR(b) 10 | `docker compose exec -T backend pytest tests/test_reset_demo.py::test_reset_restores_the_safety_stocks_a_visitor_changed` | [test_reset_demo.py](backend/tests/test_reset_demo.py) |
 | I3 | 전량 출고가 출고 건 한 개와 품목마다 출고 품목 한 행, shipped_quantity, SHIP 원장의 shipment를 한 번에 만든다 | 출고 건 1, 출고 품목 3, shipped_quantity 2/3/1, SHIP 3행 모두 같은 출고 건, 번호 SH-연도-000001 | 출고 건 1, 출고 품목 3, shipped_quantity 2/3/1, SHIP 3행 모두 같은 출고 건, 번호 SH-연도-000001 | `docker compose exec -T backend pytest tests/test_shipments.py::test_single_ship_creates_one_shipment_with_a_row_per_order_line` | [test_shipments.py](backend/tests/test_shipments.py) |
 | I3b | 일괄 출고 20건이 출고 건 20개를 연속 번호로 만들고 번호 조회는 한 번이다 | 출고 건 20, 번호 000001~000020 연속, 번호 MAX 조회 1회 | 출고 건 20, 번호 000001~000020 연속, 번호 MAX 조회 1회 | `docker compose exec -T backend pytest tests/test_shipments.py::test_batch_of_twenty_creates_twenty_shipments_with_consecutive_numbers` | [test_shipments.py](backend/tests/test_shipments.py) |
 | I3c | 백필이 SHIPPED 주문마다 출고 건 한 개를 조직별, UTC 연도별 번호로 만들고 SHIP 원장과 shipped_quantity를 채운다 | 출고 건 4, 출고 품목 5, shipment가 채워진 SHIP 5행, 불변식 통과 | 출고 건 4, 출고 품목 5, shipment가 채워진 SHIP 5행, 불변식 통과 | `docker compose exec -T backend pytest tests/test_shipment_backfill.py::test_backfill_makes_one_shipment_per_shipped_order_numbered_per_org_and_utc_year` | [test_shipment_backfill.py](backend/tests/test_shipment_backfill.py) |
@@ -319,6 +327,7 @@ bash scripts/a9-perf.sh
 | --- | --- | --- |
 | 데이터 | `python -m perf.seed_perf` | 상품 10,000개, 잔고 10,000행, 입고 10,000건, 주문 6,000건(초안·확정·출고 1/3씩), 품목 12,014행, 원장 22,084행을 만듭니다. 고정 난수 씨앗과 결정적 UUID라 같은 데이터가 나오고, 시작할 때 이 조직의 행만 지우고 다시 만들어 여러 번 실행해도 같습니다(스크립트가 두 번 돌려 행 수가 같은지 확인합니다). 끝에 `VACUUM (ANALYZE)`로 통계를 갱신합니다. |
 | 목록 | `python -m perf.measure --base http://gateway:80 --host-header localhost --explain` | 세션 로그인 뒤 게이트웨이를 거쳐 `stock-balances`, `orders`, `stock-movements`(각 50행)를 잽니다. |
+| 재고 부족 | `python -m perf.measure_low_stock --base http://gateway:80 --host-header localhost` | 2.0 I-2의 재고 부족 쿼리(`low_stock=1` 목록, 대시보드 영역 `low_stock`)를 같은 방식으로 잽니다. 스크립트 `a9-perf.sh`에는 들어 있지 않고 같은 프로젝트에서 따로 실행합니다. |
 | 경합 | `python -m perf.contention --base http://backend:8000 --host-header backend --rounds 20` | 같은 SKU 10건 동시 확정을 두 시나리오로 시험합니다. |
 
 측정 방법
@@ -368,6 +377,19 @@ bash scripts/a9-perf.sh
 - `stock-balances`의 키 조회는 정렬 키가 `product.sku`라 조인을 거칩니다. 첫 쪽은 조직의 모든 잔고를 해시 조인해 top-N 정렬하고(10,000행 약 6ms), 깊은 cursor는 상품을 SKU 조건으로 거른 뒤 정렬합니다(약 1ms, 상품 테이블을 훑으므로 행 수에는 여전히 선형이지만 계수가 작습니다). 10만 SKU와 누적 이력은 `A9_SKUS=100000`으로 같은 스크립트를 돌려 확인할 수 있습니다(실측하지 않았습니다).
 - 경합: 같은 잔고 행에 대한 쓰기는 직렬화되므로 10건이 한 번에 몰리면 요청 p95가 순차 기준(약 63ms)의 약 5배(약 330ms)로 늘고, 라운드 전체는 약 300~370ms입니다. 라운드 전체가 열 건에 약 300ms라서 요청당 직렬 구간을 약 30ms로 보면, 한 SKU에 동시에 몰리는 확정이 약 15건을 넘을 때 p95가 500ms를 넘을 수 있습니다(추정이고 실측하지 않았습니다). 조치 후보: 같은 SKU의 연속 확정을 짧게 유지(트랜잭션 안에서 외부 호출 금지, 현재 그렇게 되어 있음), 필요하면 요청 큐잉이나 낙관적 재시도. 지금은 조치 없이 기록합니다.
 - 측정은 한 사용자, 한 호스트, 루프백에 가까운 네트워크, 개발 서버(운영은 gunicorn)입니다. 운영 환경과 같은 값이 아니라 상대 비교와 회귀 탐지에 씁니다.
+
+재고 부족 쿼리(2.0 I-2, 이슈 #93, Eng Review E2-28)
+
+`perf.seed_perf`는 상품의 약 39%(3,944개)에 안전재고를 정합니다(60% 사용 안 함, 30% 판매 가능의 절반, 10% 판매 가능보다 큰 값이라 부족 955개). 기존 데이터를 바꾸지 않도록 따로 만든 난수를 씁니다. 같은 1만 SKU 데이터, 같은 방법(웜 100회 x 5반복, 게이트웨이 경유)으로 잰 값입니다(2026-12-12, 개발 서버).
+
+| 항목 | 값 | 문턱 |
+| --- | --- | --- |
+| 대시보드 영역 `low_stock`(영역 함수, 프로세스 안 100회, 쿼리 둘) | p50 15.6ms, p95 17.3ms, max 17.8ms (쿼리 7.0ms와 6.0ms) | 100ms 이내, 통과 |
+| `stock-balances?low_stock=1` 목록 p95 | 52.5ms (기준 목록 p95 53.5ms의 0.98배) | 기준의 1.5배 이내, 통과 |
+| `stock-balances?low_stock=1&stock_state=AVAILABLE` 목록 p95 | 53.1ms (0.99배) | 1.5배 이내, 통과 |
+| 대시보드 응답 전체 | p50 91.6ms, p95 101.4ms, 쿼리 34개 | 참고(문턱 없음) |
+
+계획은 조직으로 좁힌 조인 쿼리(`StockBalance`와 `Product`, `on_hand - reserved < safety_stock`)이고 인덱스와 복제 열은 두지 않았습니다. 두 쿼리 모두 해시 조인과 순차 스캔이고 조직 잔고 10,000행을 모두 읽어도 6ms 안팎이라 문턱까지 한참 남습니다. 문턱을 넘으면 `Product.safety_stock`을 `StockBalance`에 복제하는 방안(E2-28 b)으로 갑니다.
 
 ## 운영 구성
 

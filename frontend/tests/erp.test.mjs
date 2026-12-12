@@ -6,6 +6,8 @@ import {
   parseOrderDetail,
   parseOrderPage,
   parseProductPage,
+  parseProductRow,
+  parseStockBalance,
   parseReceipt,
   parseShipBatch,
   parseSkuPickerPage,
@@ -142,14 +144,27 @@ test("a response with every field of the documented shape parses, and any missin
 test("a product row of the product screen is a camel-cased copy and keeps the inactive state", () => {
   assert.deepEqual(parseProductPage({ count: 1, next_cursor: null, previous_cursor: "Ab-_9Zz0", results: [{ ...productRow, is_active: false, has_history: true }] }), {
     count: 1, nextCursor: null, previousCursor: "Ab-_9Zz0",
-    results: [{ ...product, isActive: false, hasHistory: true, createdAt: "2026-11-18T01:00:00Z", defaultPrice: null, defaultCost: null }],
+    results: [{ ...product, isActive: false, hasHistory: true, createdAt: "2026-11-18T01:00:00Z", defaultPrice: null, defaultCost: null, safetyStock: 0 }],
   });
+});
+
+test("the safety stock (2.0 기능 3) is a whole number, absent is 0, and anything else makes the body unreadable", () => {
+  assert.equal(parseProductRow({ ...productRow, safety_stock: 150 }).safetyStock, 150);
+  assert.equal(parseProductRow({ ...productRow, safety_stock: 0 }).safetyStock, 0);
+  assert.equal(parseProductRow(productRow).safetyStock, 0);
+  for (const bad of [-1, 1.5, "10", true]) assert.equal(parseProductRow({ ...productRow, safety_stock: bad }), null, JSON.stringify(bad));
+  const balance = { ...balancePage.results[0], safety_stock: 40, is_low_stock: true };
+  assert.deepEqual([parseStockBalance(balance).safetyStock, parseStockBalance(balance).isLowStock], [40, true]);
+  assert.deepEqual([parseStockBalance(balancePage.results[0]).safetyStock, parseStockBalance(balancePage.results[0]).isLowStock], [0, false]);
+  for (const bad of [{ safety_stock: -3 }, { safety_stock: "5" }, { is_low_stock: "yes" }, { is_low_stock: 1 }]) {
+    assert.equal(parseStockBalance({ ...balancePage.results[0], ...bad }), null, JSON.stringify(bad));
+  }
 });
 
 test("parsed values are camel-cased copies of the documented fields", () => {
   assert.deepEqual(parseStockBalancePage(balancePage), {
     count: 1, nextCursor: null, previousCursor: null,
-    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z", isActive: true, defaultPrice: null, defaultCost: null }],
+    results: [{ product, onHand: 1, reserved: 0, available: 1, updatedAt: "2026-12-02T09:00:00Z", isActive: true, defaultPrice: null, defaultCost: null, safetyStock: 0, isLowStock: false }],
   });
   const movements = parseStockMovementPage(movementPage);
   assert.equal(movements.nextCursor, "Ab-_9Zz0");

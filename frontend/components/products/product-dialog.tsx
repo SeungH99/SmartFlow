@@ -34,7 +34,10 @@ import {
   productLeaveSummary,
   productNameMaxLength,
   productsListHref,
+  readSafetyStock,
   requiredMessages,
+  safetyStockInputText,
+  safetyStockMessages,
   skuMaxLength,
 } from "@/lib/products";
 import { useWrite, type UseWrite, type WriteOutcome } from "@/lib/use-write";
@@ -74,7 +77,7 @@ type Props = {
   onResult: (result: ProductResult) => void;
 };
 
-type ServerErrors = { sku?: string; name?: string; defaultPrice?: string; defaultCost?: string; other: string[] };
+type ServerErrors = { sku?: string; name?: string; defaultPrice?: string; defaultCost?: string; safetyStock?: string; other: string[] };
 
 const skuHelpText = "저장하면 대문자로 바뀌고, 이 조직 안에서 하나뿐이어야 합니다.";
 const skuLockedText = "입고·주문 이력이 있어 SKU를 바꿀 수 없습니다.";
@@ -92,6 +95,7 @@ function readServerErrors(outcome: WriteOutcome): ServerErrors | null {
     else if (error.field === "/name" && errors.name === undefined) errors.name = error.message;
     else if (error.field === "/default_price" && errors.defaultPrice === undefined) errors.defaultPrice = error.message;
     else if (error.field === "/default_cost" && errors.defaultCost === undefined) errors.defaultCost = error.message;
+    else if (error.field === "/safety_stock" && errors.safetyStock === undefined) errors.safetyStock = error.message;
     else if (error.message) errors.other.push(error.message);
   }
   if (
@@ -99,6 +103,7 @@ function readServerErrors(outcome: WriteOutcome): ServerErrors | null {
     errors.name === undefined &&
     errors.defaultPrice === undefined &&
     errors.defaultCost === undefined &&
+    errors.safetyStock === undefined &&
     errors.other.length === 0
   ) {
     const fallback = problem.detail || problem.title;
@@ -192,7 +197,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   const { organization, userId } = useShell();
   const orgId = organization.id;
   const narrow = useNarrow();
-  const ids = { sku: useId(), skuHelp: useId(), skuError: useId(), name: useId(), nameError: useId(), price: useId(), priceHelp: useId(), priceError: useId(), cost: useId(), costHelp: useId(), costError: useId(), status: useId() };
+  const ids = { sku: useId(), skuHelp: useId(), skuError: useId(), name: useId(), nameError: useId(), price: useId(), priceHelp: useId(), priceError: useId(), cost: useId(), costHelp: useId(), costError: useId(), safety: useId(), safetyHelp: useId(), safetyError: useId(), status: useId() };
   const editing = mode === "edit" && product !== null;
 
   // 열 때마다 새로 시작한다(부모가 key로 다시 만든다). 수정은 서버가 준 행이 시작값이고, 상태 전환이 성공하면 돌려받은 행으로 바뀐다.
@@ -205,6 +210,9 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   // 기본 매입가: 기본 판매가와 같은 모양의 글자. 비면 기본 매입가 없음(null).
   const [costText, setCostText] = useState(priceInputText(product?.defaultCost));
   const [costBlurred, setCostBlurred] = useState(false);
+  // 안전재고(2.0 기능 3): 천 단위 쉼표가 붙은 글자. 비우거나 0이면 사용 안 함(0)이다.
+  const [safetyText, setSafetyText] = useState(safetyStockInputText(product?.safetyStock));
+  const [safetyBlurred, setSafetyBlurred] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [serverErrors, setServerErrors] = useState<ServerErrors | null>(null);
   // 서버가 이 SKU를 이미 쓰는 상품이 있다고 했다(409). SKU 칸을 고치면 사라진다.
@@ -276,6 +284,8 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
   const priceError = serverErrors?.defaultPrice ?? (!price.ok && (submitted || priceBlurred) ? price.message : null);
   const cost = parsePrice(costText);
   const costError = serverErrors?.defaultCost ?? (!cost.ok && (submitted || costBlurred) ? cost.message : null);
+  const safety = readSafetyStock(safetyText);
+  const safetyError = serverErrors?.safetyStock ?? (!safety.ok && (submitted || safetyBlurred) ? safety.message : null);
 
   // 입력이 남아 있는지(닫기 전에 폐기 확인을 물을지): 등록은 무엇이든 적었으면, 수정은 저장하지 않은 바뀐 칸이 있으면.
   // 결과를 모르는 요청이 저장돼 있으면 입력은 그 요청이 쥐고 있어 잃을 것이 없다(입고 화면의 DirtyGuard와 같다).
@@ -288,10 +298,12 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
           name,
           defaultPrice: price.ok ? price.value : undefined,
           defaultCost: cost.ok ? cost.value : undefined,
+          safetyStock: safety.ok ? safety.value : undefined,
         }) !== null ||
         !price.ok ||
-        !cost.ok
-      : sku.trim() !== "" || name.trim() !== "" || priceText.trim() !== "" || costText.trim() !== "";
+        !cost.ok ||
+        !safety.ok
+      : sku.trim() !== "" || name.trim() !== "" || priceText.trim() !== "" || costText.trim() !== "" || safetyText.trim() !== "";
 
   // 서버가 SKU 중복으로 거절하면 SKU 칸에도 오류를 건다(SB-ERP-S10-1440-create 409 그림). 입력을 고치면 사라진다.
   const skuFieldError = skuError ?? (skuTaken ? "이미 있는 SKU입니다" : null);
@@ -343,6 +355,7 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
       else if (errors?.name !== undefined) focusField(ids.name);
       else if (errors?.defaultPrice !== undefined) focusField(ids.price);
       else if (errors?.defaultCost !== undefined) focusField(ids.cost);
+      else if (errors?.safetyStock !== undefined) focusField(ids.safety);
       return;
     }
     if (resultKind === "business-conflict" || resultKind === "rejected") {
@@ -367,12 +380,12 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
       validation.fail(messages.join(" "), empty, messages.length);
       return;
     }
-    if (!price.ok || !cost.ok) {
-      // 틀린 기본 판매가·기본 매입가(소수, 음수, 글자, 상한 초과)는 서버에 보내지 않는다. 틀린 칸을 한 번에 읽고(수는 틀린 칸의 수) 포커스는 첫 틀린 칸이며
+    if (!price.ok || !cost.ok || !safety.ok) {
+      // 틀린 기본 판매가·기본 매입가·안전재고(소수, 음수, 글자, 상한 초과)는 서버에 보내지 않는다. 틀린 칸을 한 번에 읽고(수는 틀린 칸의 수) 포커스는 첫 틀린 칸이며
       // 칸 아래 문구가 알린다. 값이 있으므로 흔들지 않는다.
-      const messages = [!price.ok && `기본 판매가: ${price.message}`, !cost.ok && `기본 매입가: ${cost.message}`].filter(Boolean);
+      const messages = [!price.ok && `기본 판매가: ${price.message}`, !cost.ok && `기본 매입가: ${cost.message}`, !safety.ok && `안전재고: ${safety.message}`].filter(Boolean);
       validation.fail(messages.join(" "), [], messages.length);
-      focusField(!price.ok ? ids.price : ids.cost);
+      focusField(!price.ok ? ids.price : !cost.ok ? ids.cost : ids.safety);
       return;
     }
     validation.clear();
@@ -385,12 +398,14 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
         name,
         ...(price.value === null ? {} : { default_price: price.value }),
         ...(cost.value === null ? {} : { default_cost: cost.value }),
+        // 비우거나 0이면 보내지 않는다(사용 안 함은 서버의 기본값이다).
+        ...(safety.value === 0 ? {} : { safety_stock: safety.value }),
       };
       handle(await create.submit(body), "created");
       return;
     }
     if (!current) return;
-    const body = changedFields(current, { sku, name, defaultPrice: price.value, defaultCost: cost.value });
+    const body = changedFields(current, { sku, name, defaultPrice: price.value, defaultCost: cost.value, safetyStock: safety.value });
     if (body === null) {
       // 바뀐 것이 없다: 눌러도 닫기만 한다(비활성이 아니다).
       onOpenChange(false);
@@ -606,6 +621,41 @@ export function ProductDialog({ mode, product, open, onOpenChange, onCloseAutoFo
           />
           <span aria-hidden="true" className="pointer-events-none absolute right-3 text-caption text-subtle">
             원
+          </span>
+        </div>
+      </Field>
+      <Field
+        id={ids.safety}
+        label="안전재고"
+        required={false}
+        optionalLabel="(선택) · 개"
+        help={narrow ? safetyStockMessages.helpNarrow : safetyStockMessages.help}
+        helpId={ids.safetyHelp}
+        error={safetyError}
+        errorId={ids.safetyError}
+      >
+        <div data-shake className="relative flex items-center">
+          <Input
+            id={ids.safety}
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            readOnly={anyLocked}
+            aria-invalid={safetyError ? true : undefined}
+            aria-describedby={safetyError ? `${ids.safetyHelp} ${ids.safetyError}` : ids.safetyHelp}
+            value={safetyText}
+            onChange={(event) => {
+              setSafetyText(cleanPriceInput(event.target.value));
+              setServerErrors((previous) => (previous ? { ...previous, safetyStock: undefined } : previous));
+            }}
+            onBlur={() => {
+              setSafetyBlurred(true);
+              setSafetyText((current) => formatPriceInput(current));
+            }}
+            className="num pr-8"
+          />
+          <span aria-hidden="true" className="pointer-events-none absolute right-3 text-caption text-subtle">
+            개
           </span>
         </div>
       </Field>

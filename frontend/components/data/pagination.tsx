@@ -33,10 +33,12 @@ type PaginationProps = Omit<ComponentProps<"div">, "children"> & {
   nextCursor: string | null;
   // The counting word after the total: "개" for SKUs, "건" for orders.
   unit: string;
+  // The word before the number. "총" by default; the stock list says "부족" while the [부족] toggle is on (SB-ERP-S03-1440-lowstock).
+  totalLabel?: string;
   onCursorChange: (cursor: string) => void;
 };
 
-export function Pagination({ count, previousCursor, nextCursor, unit, onCursorChange, className, ...props }: PaginationProps) {
+export function Pagination({ count, previousCursor, nextCursor, unit, totalLabel = "총", onCursorChange, className, ...props }: PaginationProps) {
   // A list with no rows has no pager (the empty state speaks).
   if (count <= 0) return null;
   const atStart = previousCursor === null;
@@ -55,7 +57,7 @@ export function Pagination({ count, previousCursor, nextCursor, unit, onCursorCh
       )}
       {...props}
     >
-      <span className="tabular-nums">{`총 ${formatCount(count)}${unit}`}</span>
+      <span className="tabular-nums">{`${totalLabel} ${formatCount(count)}${unit}`}</span>
       <nav aria-label="페이지" className="flex items-center gap-1 max-md:gap-2">
         <Button
           variant="ghost"

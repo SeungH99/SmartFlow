@@ -6,7 +6,7 @@ from django.core.management import call_command
 
 from catalog.models import Product
 from inventory.models import Receipt, StockBalance, StockMovement
-from organizations.management.commands.seed_demo import DEMO_PRODUCTS
+from organizations.management.commands.seed_demo import DEMO_PRODUCTS, DEMO_SAFETY_STOCK
 from organizations.models import Organization
 
 pytestmark = pytest.mark.django_db
@@ -47,6 +47,19 @@ def test_seed_creates_products_and_zero_balances_per_organization():
     assert "Products: 9 created, 0 reused." in output
     assert "Stock balances: 9 created, 0 reused." in output
     assert "Demo organizations and accounts are ready." in output
+
+
+def test_seed_gives_the_demo_products_their_safety_stock_and_a_rerun_keeps_a_changed_one():
+    seed()
+
+    for key, org_id in (("a", ORG_A_ID), ("b", ORG_B_ID)):
+        for sku, _ in DEMO_PRODUCTS[key]:
+            assert Product.objects.get(org_id=org_id, sku=sku).safety_stock == DEMO_SAFETY_STOCK[key].get(sku, 0)
+    Product.objects.filter(org_id=ORG_A_ID, sku="MUG-350-CR").update(safety_stock=7)
+
+    seed()
+
+    assert Product.objects.get(org_id=ORG_A_ID, sku="MUG-350-CR").safety_stock == 7
 
 
 def test_seed_rerun_keeps_counts_and_reports_reuse():

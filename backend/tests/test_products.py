@@ -36,7 +36,7 @@ pytestmark = pytest.mark.django_db
 
 BASE_A = f"/api/v1/organizations/{ORG_A_ID}/products/"
 BASE_B = f"/api/v1/organizations/{ORG_B_ID}/products/"
-ROW_KEYS = {"id", "sku", "name", "is_active", "has_history", "created_at", "default_price", "default_cost"}
+ROW_KEYS = {"id", "sku", "name", "is_active", "has_history", "created_at", "default_price", "default_cost", "safety_stock"}
 BSK = "BSK-RTN-M"
 RUG = "RUG-120-NV"
 

@@ -18,6 +18,7 @@ function moneyBody(extra = {}) {
     excluded: { shipped: 1, received: 0 },
     areas: {
       awaiting_ship: { count: 1, rows: [{ id: "o1", order_no: "SO-1", status: "CONFIRMED", line_count: 2, first_product_name: "상품", total_quantity: 3, confirmed_at: "2026-12-09T01:00:00Z" }] },
+      low_stock: { count: 2, rows: [{ product: { id: "p2", sku: "B-2", name: "부족 상품" }, available: 2, safety_stock: 5 }, { product: { id: "p3", sku: "C-3", name: "다른 상품" }, available: 45, safety_stock: 50 }] },
       out_of_stock: { count: 1, rows: [{ product: { id: "p1", sku: "A-1", name: "상품" }, updated_at: "2026-12-09T01:00:00Z" }] },
       drafts: { count: 0, rows: [] },
     },
@@ -45,6 +46,26 @@ test("a money answer is read as the server sent it", () => {
   assert.equal(data.awaitingShip.value.rows[0].at, "2026-12-09T01:00:00Z");
   assert.equal(data.outOfStock.value.rows[0].sku, "A-1");
   assert.equal(data.drafts.value.count, 0);
+});
+
+test("the 재고 부족 area (2.0 기능 3) keeps the server's available and safety stock, and a server without it has none", () => {
+  const data = parseDashboard(moneyBody(), true);
+  assert.equal(data.lowStock.value.count, 2);
+  assert.deepEqual(data.lowStock.value.rows[0], { productId: "p2", sku: "B-2", name: "부족 상품", available: 2, safetyStock: 5 });
+  // A server from before the feature sends no such area: the screen draws none.
+  const old = moneyBody();
+  delete old.areas.low_stock;
+  assert.equal(parseDashboard(old, true).lowStock, null);
+  // An area that failed is a failed block, the others stay.
+  const failed = parseDashboard(moneyBody({ unavailable: { low_stock: unavailable } }), true);
+  assert.deepEqual(failed.lowStock, { ok: false, problem: { code: "DASHBOARD_UNAVAILABLE", status: 503, requestId: "req-1" } });
+  assert.equal(failed.outOfStock.ok, true);
+  // A row with a missing or fractional number is not the documented shape.
+  for (const bad of [{ available: 1.5, safety_stock: 5 }, { available: 2 }, { available: 2, safety_stock: "5" }]) {
+    const body = moneyBody();
+    body.areas.low_stock = { count: 1, rows: [{ product: { id: "p2", sku: "B-2", name: "x" }, ...bad }] };
+    assert.equal(parseDashboard(body, true), null, JSON.stringify(bad));
+  }
 });
 
 test("a WAREHOUSE answer has quantity keys and no money keys, and a money key there is not read", () => {

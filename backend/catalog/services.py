@@ -83,14 +83,21 @@ def _save_checked(product, **kwargs):
         raise
 
 
-def create_product(organization_id, sku, name, default_price=None, default_cost=None):
-    """상품 한 건(기본 판매가 default_price와 기본 매입가 default_cost는 선택, 1.0 기능 7)과 잔고 행(실재고 0, 예약 0)을 함께 만든다. 같은 SKU가 이미 있으면 저장되는 409 SKU_ALREADY_EXISTS다.
+def create_product(organization_id, sku, name, default_price=None, default_cost=None, safety_stock=0):
+    """상품 한 건(기본 판매가 default_price와 기본 매입가 default_cost는 선택, 1.0 기능 7. 안전재고 safety_stock은 선택, 0이 사용 안 함, 2.0 기능 3)과 잔고 행(실재고 0, 예약 0)을 함께 만든다. 같은 SKU가 이미 있으면 저장되는 409 SKU_ALREADY_EXISTS다.
 
     조직 행을 잠가 같은 조직의 SKU 만들기와 바꾸기를 직렬화하므로 확인과 쓰기 사이에 같은 SKU가 끼어들지 못한다.
     """
     Organization.objects.select_for_update(no_key=True).get(id=organization_id)
     ensure_sku_free(organization_id, sku)
-    product = Product(org_id=organization_id, sku=sku, name=name, default_price=default_price, default_cost=default_cost)
+    product = Product(
+        org_id=organization_id,
+        sku=sku,
+        name=name,
+        default_price=default_price,
+        default_cost=default_cost,
+        safety_stock=safety_stock,
+    )
     try:
         with transaction.atomic():
             product.save(force_insert=True)
@@ -103,7 +110,8 @@ def create_product(organization_id, sku, name, default_price=None, default_cost=
 
 
 def update_product(organization_id, product_id, changes):
-    """상품명과 기본 판매가는 언제나, SKU는 이력이 없을 때만, 사용 여부는 예약이 없을 때만 바꾼다. changes는 검증을 마친 {sku?, name?, is_active?, default_price?, default_cost?}다.
+    """상품명과 기본 판매가는 언제나, SKU는 이력이 없을 때만, 사용 여부는 예약이 없을 때만 바꾼다. changes는 검증을 마친 {sku?, name?, is_active?, default_price?, default_cost?, safety_stock?}다.
+    안전재고(2.0 기능 3)는 언제나 바꿀 수 있다(읽기 전용 파생값이라 잔고 쓰기와 겹쳐도 정합성에 영향이 없다). 생략하면 그대로다.
     기본 판매가(1.0 기능 7)는 이미 저장된 주문 단가를 바꾸지 않는다. None으로 지울 수 있다.
 
     - SKU: 이력(입고, 주문 품목, 재고 이동)이 하나라도 있고 값이 다르면 400(/sku, 저장 안 함). 같은 값은 그대로 둔다.
@@ -130,6 +138,9 @@ def update_product(organization_id, product_id, changes):
     if "default_cost" in changes and changes["default_cost"] != product.default_cost:
         product.default_cost = changes["default_cost"]
         update_fields.append("default_cost")
+    if "safety_stock" in changes and changes["safety_stock"] != product.safety_stock:
+        product.safety_stock = changes["safety_stock"]
+        update_fields.append("safety_stock")
     if "is_active" in changes and changes["is_active"] != product.is_active:
         if not changes["is_active"]:
             balance = StockBalance.objects.select_for_update().filter(org_id=organization_id, product_id=product.id).first()

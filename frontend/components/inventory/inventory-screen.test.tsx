@@ -22,7 +22,8 @@ const orgId = "org-1";
 const userId = "user-1";
 
 // ---- fixtures ---------------------------------------------------------------------------------------------------
-function balance(n: number, onHand: number, reserved: number): StockBalance {
+// safetyStock 0 is no alert. A row the server found below its safety stock carries isLowStock (the screen never works it out).
+function balance(n: number, onHand: number, reserved: number, safetyStock = 0, isLowStock = false): StockBalance {
   return {
     product: { id: `p-${n}`, sku: `TWL-${4000 + n}`, name: `수건 ${n}호` },
     onHand,
@@ -32,6 +33,8 @@ function balance(n: number, onHand: number, reserved: number): StockBalance {
     isActive: true,
     defaultPrice: null,
     defaultCost: null,
+    safetyStock,
+    isLowStock,
   };
 }
 
@@ -47,6 +50,8 @@ const rawBalance = (row: StockBalance) => ({
   reserved: row.reserved,
   available: row.available,
   updated_at: row.updatedAt,
+  safety_stock: row.safetyStock,
+  is_low_stock: row.isLowStock,
 });
 // The API body: snake_case keys, the cursors as next_cursor and previous_cursor.
 const rawPage = (page: Page<StockBalance>) => ({
@@ -1346,4 +1351,101 @@ describe("stock adjustment", () => {
 
 test("initialListState is the plain list", () => {
   expect(initialListState(inventoryListSchema).cursor).toBeNull();
+});
+
+// ---- 2.0 기능 3: 안전재고, 부족 캡션, [부족] 토글 ---------------------------------------------------------------------
+describe("low stock (안전재고)", () => {
+  // 수건 1호: 판매 가능 1,200 (안전재고 1,500 미만). 수건 2호: 판매 불가 0 (안전재고 40 미만). 수건 3호: 판매 가능 70, 안전재고 50이라 부족 아님.
+  const lowRows = [balance(1, 1240, 40, 1500, true), balance(2, 300, 300, 40, true), balance(3, 80, 10, 50, false)];
+  const captionOf = (sku: string) => rowOf(sku).querySelector<HTMLElement>("[data-slot=low-stock-caption]");
+
+  test("a row the server found low carries 「안전재고 n 미만」 under its 판매 가능 number, in the warning colour with a hidden triangle", () => {
+    screenFor({ initial: initialOk(pageOf(lowRows)) });
+    const caption = captionOf("TWL-4001")!;
+    expect(caption.textContent).toBe("안전재고 1,500 미만");
+    expect(caption.className).toContain("text-warning-text");
+    expect(caption.className).toContain("text-caption");
+    expect(caption.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    // 판매 가능 숫자(16/500 strong)가 그 칸에서 가장 눈에 띄는 값이고 캡션은 그 아래 보조다.
+    const cell = caption.closest("td")!;
+    const number = within(cell).getByText("1,200");
+    expect(number.className).toContain("text-strong");
+    expect(number.className).toContain("text-num-key");
+    expect(number.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test("a low row with nothing to sell keeps the 판매 불가 badge and the 0, and adds the caption (the badge values are not widened)", () => {
+    screenFor({ initial: initialOk(pageOf(lowRows)) });
+    const row = rowOf("TWL-4002");
+    expect(within(row).getByText("판매 불가")).toBeTruthy();
+    expect(captionOf("TWL-4002")!.textContent).toBe("안전재고 40 미만");
+    expect(screen.queryByText("부족", { selector: "[data-slot=badge]" })).toBeNull();
+  });
+
+  test("a row that is not low has no caption, whatever its safety stock is: the screen never compares the numbers itself", () => {
+    screenFor({ initial: initialOk(pageOf(lowRows)) });
+    expect(captionOf("TWL-4003")).toBeNull();
+    // The server says low for 20 < 100 but the flag is what counts: a row with the flag off has no caption even if the numbers would say low.
+    cleanup();
+    screenFor({ initial: initialOk(pageOf([balance(4, 100, 80, 100, false)])) });
+    expect(captionOf("TWL-4004")).toBeNull();
+  });
+
+  test("the 안전재고 [부족] toggle is a pressed button; pressing it writes ?low_stock=1 and reads the list with it", async () => {
+    screenFor();
+    const toggle = screen.getByRole("button", { name: "부족" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    await userEvent.click(toggle);
+    expect(window.location.search).toBe("?low_stock=1");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("low_stock=1");
+    expect(screen.getByRole("button", { name: "부족" }).getAttribute("aria-pressed")).toBe("true");
+    // The label is 「안전재고」 and the toolbar is named by it.
+    expect(screen.getByRole("toolbar", { name: "안전재고" })).toBeTruthy();
+  });
+
+  test("pressing the pressed toggle again turns it off: the address and the request lose low_stock", async () => {
+    screenFor({ initial: initialOk(pageOf(lowRows)), search: "?low_stock=1" });
+    const toggle = screen.getByRole("button", { name: "부족" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    await userEvent.click(toggle);
+    expect(window.location.search).toBe("");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).not.toContain("low_stock");
+    expect(screen.getByRole("button", { name: "부족" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  test("the toggle is an AND with the stock state and the search: all three are in the address and in the request", async () => {
+    screenFor({ search: "?sku=TWL&stock_state=AVAILABLE" });
+    await userEvent.click(screen.getByRole("button", { name: "부족" }));
+    expect(new URLSearchParams(window.location.search).toString()).toBe("sku=TWL&stock_state=AVAILABLE&low_stock=1");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    const query = new URLSearchParams(listPaths()[0].split("?")[1]);
+    expect([query.get("sku"), query.get("stock_state"), query.get("low_stock")]).toEqual(["TWL", "AVAILABLE", "1"]);
+    // Changing the stock state keeps the toggle.
+    await userEvent.click(screen.getByRole("radio", { name: "판매 불가" }));
+    expect(new URLSearchParams(window.location.search).get("low_stock")).toBe("1");
+  });
+
+  test("with the toggle on the status line and the pager say 부족", () => {
+    screenFor({ initial: initialOk(pageOf([lowRows[0], lowRows[1]], 2)), search: "?low_stock=1" });
+    expect(status().textContent).toMatch(/^부족 2개 · 12-08 14:00 기준$/);
+    expect(document.querySelector("[data-slot=pagination]")!.textContent).toContain("부족 2개");
+  });
+
+  test("a toggle with no result: 「조건에 맞는 재고가 없습니다」, the sentence, the state and the total, and the reset turns the toggle off", async () => {
+    routes.balances = (path) => {
+      if (path.includes("page_size=1")) return ok(rawPage(pageOf([rows[0]], 1284)));
+      if (path.includes("low_stock=1")) return ok(rawPage(pageOf([])));
+      return ok(rawPage(pageOf(rows, 3)));
+    };
+    screenFor({ initial: initialOk(pageOf([])), search: "?stock_state=AVAILABLE&low_stock=1" });
+    expect(screen.getByText("조건에 맞는 재고가 없습니다")).toBeTruthy();
+    expect(await screen.findByText("안전재고 아래인 상품이 없습니다. 상태: 판매 가능 · 부족 · 1,284개 중 0개")).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "필터 초기화" }));
+    expect(window.location.search).toBe("");
+    expect(await screen.findByText("필터를 초기화했습니다. 3개 SKU")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "부족" }).getAttribute("aria-pressed")).toBe("false");
+  });
 });

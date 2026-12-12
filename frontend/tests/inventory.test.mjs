@@ -7,6 +7,10 @@ import {
   adjustReasonOptions,
   belowReservedCode,
   confirmedOrdersOfSkuHref,
+  lowStockAfter,
+  lowStockAreaHref,
+  lowStockCaption,
+  lowStockListHref,
   mergeMovements,
   movementTypeLabels,
   readFailureCause,
@@ -206,4 +210,21 @@ test("the leave summary names what is typed", () => {
   assert.equal(adjustLeaveSummary({ counted: "", reason: "OTHER", note: "x" }), "입력 중인 재고 조정(기타)");
   assert.equal(adjustLeaveSummary({ counted: "5", reason: null, note: "" }), "입력 중인 재고 조정(실사 5개)");
   assert.equal(adjustLeaveSummary({ counted: "", reason: null, note: "메모" }), "재고 조정에 입력한 내용");
+});
+
+test("the low stock caption and the link of the area go to the same list (2.0 기능 3)", () => {
+  assert.equal(lowStockCaption(150), "안전재고 150 미만");
+  assert.equal(lowStockCaption(1500), "안전재고 1,500 미만");
+  assert.equal(lowStockListHref("org 1"), "/o/org%201/inventory?low_stock=1");
+  // The dashboard area counts 판매 가능 1 or more only, so its link narrows the list to the same rows.
+  assert.equal(lowStockAreaHref("org 1"), "/o/org%201/inventory?stock_state=AVAILABLE&low_stock=1");
+});
+
+test("a row patched with the server's numbers keeps its low stock flag in step (2.0 기능 3)", () => {
+  const row = { isActive: true, safetyStock: 50 };
+  assert.equal(lowStockAfter(row, 49), true);
+  assert.equal(lowStockAfter(row, 50), false);
+  assert.equal(lowStockAfter(row, 0), true);
+  assert.equal(lowStockAfter({ isActive: true, safetyStock: 0 }, 0), false);
+  assert.equal(lowStockAfter({ isActive: false, safetyStock: 50 }, 3), false);
 });

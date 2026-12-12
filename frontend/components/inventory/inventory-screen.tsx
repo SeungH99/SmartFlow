@@ -20,6 +20,7 @@ import { canAdjustStock, canRegisterReceipt } from "@/lib/auth";
 import { parseReceipt, parseStockBalancePage, type Page, type Receipt, type StockAdjustment, type StockBalance } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import {
+  lowStockAfter,
   readFailureCause,
   stockBalancesPath,
   stockTotalPath,
@@ -85,11 +86,13 @@ const listColumns = [
   { header: <span className="sr-only">이력</span>, width: 44 },
 ];
 
+// 「SKU 앞부분: TWL · 상태: 판매 가능 · 부족」. The [부족] toggle (2.0 기능 3) is written as the word 부족 at the end (SB-ERP-S03-1440-lowstock).
 function describeFilter(list: ListState): string {
   const parts: string[] = [];
   if (list.search) parts.push(`SKU 앞부분: ${list.search}`);
   const state = list.filters.stock_state;
   if (state) parts.push(`상태: ${stateLabels[state]}`);
+  if (list.filters.low_stock === "1") parts.push("부족");
   return parts.join(" · ");
 }
 
@@ -151,6 +154,8 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
   const cursorRejected = list.cursor !== null && rawFailure !== null && isCursorRejected(rawFailure.problem);
   const failure = cursorRejected ? null : rawFailure;
   const failedAt = holding ? initial.at : query.errorUpdatedAt;
+
+  const lowStock = list.filters.low_stock === "1";
 
   // The unfiltered count, for 「N건 중 0건」 in the filter-found-nothing state only.
   const filtered = !isInitialList(inventoryListSchema, list);
@@ -366,11 +371,11 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     const available = onHand - reserved;
     queryClient.setQueriesData<Page<StockBalance>>({ queryKey: queryKey(scope, "stock-balances") }, (old) =>
       old
-        ? { ...old, results: old.results.map((row) => (row.product.id === productId ? { ...row, onHand, reserved, available } : row)) }
+        ? { ...old, results: old.results.map((row) => (row.product.id === productId ? { ...row, onHand, reserved, available, isLowStock: lowStockAfter(row, available) } : row)) }
         : old,
     );
     setPanel((current) =>
-      current && current.row.product.id === productId ? { ...current, row: { ...current.row, onHand, reserved, available } } : current,
+      current && current.row.product.id === productId ? { ...current, row: { ...current.row, onHand, reserved, available, isLowStock: lowStockAfter(current.row, available) } } : current,
     );
   }
 
@@ -387,7 +392,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     const { onHand, reserved, available } = receipt.balance;
     queryClient.setQueriesData<Page<StockBalance>>({ queryKey: queryKey(scope, "stock-balances") }, (old) =>
       old
-        ? { ...old, results: old.results.map((row) => (row.product.id === receipt.product.id ? { ...row, onHand, reserved, available } : row)) }
+        ? { ...old, results: old.results.map((row) => (row.product.id === receipt.product.id ? { ...row, onHand, reserved, available, isLowStock: lowStockAfter(row, available) } : row)) }
         : old,
     );
     // 날아가는 읽기는 쓰기보다 먼저 보낸 것이라 옛 수량이 마지막 답이 될 수 있다: 취소하고 쓰기 뒤의 새 읽기로 바꾼다(refreshAfterWrite).
@@ -405,7 +410,9 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
   }, [flash, saved, checkFailed]);
 
   // ---- drawing -------------------------------------------------------------------------------------------------
-  const status = busy ? "재고를 불러오는 중" : (notice ?? (data && !failure ? <ListStatus count={data.count} at={query.dataUpdatedAt} /> : undefined));
+  const status = busy
+    ? "재고를 불러오는 중"
+    : (notice ?? (data && !failure ? <ListStatus count={data.count} at={query.dataUpdatedAt} lowStock={lowStock} /> : undefined));
   const initialList = !filtered;
   const showFlash = flash ?? saved;
   // The docked 440px panel is drawn (not the narrow 360px one, not the Sheet, and not after it was closed).
@@ -477,6 +484,12 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
             value: list.filters.stock_state ?? "ALL",
             onChange: (next) => commit(withFilterChange(list, { filters: { stock_state: next === "ALL" ? undefined : next } })),
           }}
+          toggle={{
+            label: "안전재고",
+            text: "부족",
+            pressed: lowStock,
+            onChange: (pressed) => commit(withFilterChange(list, { filters: { low_stock: pressed ? "1" : undefined } })),
+          }}
           status={status}
         />
 
@@ -498,10 +511,8 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
               />
             ) : (
               <ListNoResults
-                title="조건에 맞는 SKU가 없습니다"
-                summary={
-                  total.data ? `${describeFilter(list)} · ${formatCount(total.data.count)}건 중 0건` : describeFilter(list)
-                }
+                title={lowStock ? "조건에 맞는 재고가 없습니다" : "조건에 맞는 SKU가 없습니다"}
+                summary={noResultsSummary(list, lowStock, total.data?.count)}
                 onReset={resetFilters}
               />
             )
@@ -526,6 +537,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
                       previousCursor={data.previousCursor}
                       nextCursor={data.nextCursor}
                       unit="개"
+                      totalLabel={lowStock ? "부족" : undefined}
                       onCursorChange={(cursor) => commit({ ...list, cursor })}
                     />
                   </>
@@ -560,11 +572,18 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
   );
 }
 
-function ListStatus({ count, at }: { count: number; at: number }) {
+// 「안전재고 아래인 상품이 없습니다. 상태: 판매 가능 · 부족 · 1,284개 중 0개」 while [부족] is on (SB-ERP-S03-1440-lowstock), the older wording otherwise.
+function noResultsSummary(list: ListState, lowStock: boolean, total: number | undefined): string {
+  if (!lowStock) return total !== undefined ? `${describeFilter(list)} · ${formatCount(total)}건 중 0건` : describeFilter(list);
+  const rest = [describeFilter(list), total !== undefined ? `${formatCount(total)}개 중 0개` : ""].filter(Boolean).join(" · ");
+  return ["안전재고 아래인 상품이 없습니다.", rest].filter(Boolean).join(" ");
+}
+
+function ListStatus({ count, at, lowStock }: { count: number; at: number; lowStock: boolean }) {
   return (
     // One inline box: the status line is a flex container, which would trim the spaces around loose text.
     <span>
-      {`${formatCount(count)}개 SKU · `}
+      {lowStock ? `부족 ${formatCount(count)}개 · ` : `${formatCount(count)}개 SKU · `}
       <KoreaTime value={at} style="list" />
       {" 기준"}
     </span>

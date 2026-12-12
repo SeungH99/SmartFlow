@@ -8,6 +8,7 @@ import { PageHead } from "@/components/app-shell/page-head";
 import { useShell } from "@/components/app-shell/shell-context";
 import { TopBars, TrendChart, TrendTable, chartHeight, seriesNames } from "@/components/data/dashboard-charts";
 import { ListEmpty, ListError, ListLoading } from "@/components/data/list-states";
+import { Quantity } from "@/components/data/quantity";
 import { KoreaTime } from "@/components/data/time";
 import { Icon } from "@/components/icon";
 import { useNarrow } from "@/components/use-narrow";
@@ -33,6 +34,7 @@ import {
   type Area,
   type Block,
   type Dashboard,
+  type LowStockRow,
   type Metric,
   type OrderRow,
   type Period,
@@ -40,6 +42,7 @@ import {
   type Unavailable,
 } from "@/lib/dashboard";
 import { formatCount } from "@/lib/format";
+import { lowStockAreaHref } from "@/lib/inventory";
 import { itemSummary, orderDetailHref } from "@/lib/orders";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { skeletonDelayMs, useDelayedFlag } from "@/lib/use-delayed-flag";
@@ -392,19 +395,21 @@ function TopPanel({ data, money, orgId, narrow, onRetry, retrying }: { data: Das
 
 // ---- 할 일 표 영역 ----------------------------------------------------------------------------------------------------------
 
-type AreaKey = "awaitingShip" | "outOfStock" | "drafts";
+type AreaKey = "awaitingShip" | "lowStock" | "outOfStock" | "drafts";
 
-// 역할마다 첫째가 그 역할의 다음 행동이다(Decisions 153): WAREHOUSE 출고 대기 -> 판매 불가, SALES 판매 불가 -> 초안, ADMIN 출고 대기 -> 판매 불가 -> 초안.
+// 역할마다 첫째가 그 역할의 다음 행동이다(Decisions 153, 186): WAREHOUSE 출고 대기 -> 재고 부족 -> 판매 불가, SALES 판매 불가 -> 재고 부족 -> 초안,
+// ADMIN 출고 대기 -> 재고 부족 -> 판매 불가 -> 초안(승인 대기 발주 영역은 발주 기능과 함께 앞에 더해진다).
 function areaOrder(role: string): AreaKey[] {
-  if (role === "WAREHOUSE") return ["awaitingShip", "outOfStock"];
-  if (role === "SALES") return ["outOfStock", "drafts"];
-  return ["awaitingShip", "outOfStock", "drafts"];
+  if (role === "WAREHOUSE") return ["awaitingShip", "lowStock", "outOfStock"];
+  if (role === "SALES") return ["outOfStock", "lowStock", "drafts"];
+  return ["awaitingShip", "lowStock", "outOfStock", "drafts"];
 }
 
-const areaTitles: Record<AreaKey, string> = { awaitingShip: "출고 대기", outOfStock: "판매 불가", drafts: "초안 주문" };
-const areaUnits: Record<AreaKey, string> = { awaitingShip: "건", outOfStock: "개", drafts: "건" };
+const areaTitles: Record<AreaKey, string> = { awaitingShip: "출고 대기", lowStock: "재고 부족", outOfStock: "판매 불가", drafts: "초안 주문" };
+const areaUnits: Record<AreaKey, string> = { awaitingShip: "건", lowStock: "개", outOfStock: "개", drafts: "건" };
 const areaEmpty: Record<AreaKey, string> = {
   awaitingShip: "출고를 기다리는 주문이 없습니다.",
+  lowStock: "안전재고 아래인 상품이 없습니다.",
   outOfStock: "판매 가능 수량이 0인 상품이 없습니다.",
   drafts: "확정을 기다리는 초안이 없습니다.",
 };
@@ -413,6 +418,7 @@ function areaListHref(kind: AreaKey, orgId: string): string {
   const id = encodeURIComponent(orgId);
   if (kind === "awaitingShip") return `/o/${id}/orders?status=CONFIRMED`;
   if (kind === "drafts") return `/o/${id}/orders?status=DRAFT`;
+  if (kind === "lowStock") return lowStockAreaHref(orgId);
   return `/o/${id}/inventory?stock_state=OUT_OF_STOCK`;
 }
 
@@ -447,7 +453,7 @@ function AreaSkeleton({ title }: { title: string }) {
 }
 
 function TodoArea({ kind, data, orgId, onRetry, retrying }: { kind: AreaKey; data: Dashboard; orgId: string; onRetry: () => void; retrying: boolean }) {
-  const block = data[kind] as Block<Area<OrderRow | StockRow>> | null;
+  const block = data[kind] as Block<Area<OrderRow | StockRow | LowStockRow>> | null;
   if (!block) return null;
   const title = areaTitles[kind];
   if (!block.ok) {
@@ -464,6 +470,8 @@ function TodoArea({ kind, data, orgId, onRetry, retrying }: { kind: AreaKey; dat
       <AreaHead kind={kind} count={count} href={count > 0 ? areaListHref(kind, orgId) : null} />
       {rows.length === 0 ? (
         <p className="text-muted">{areaEmpty[kind]}</p>
+      ) : kind === "lowStock" ? (
+        <LowStockTable rows={rows as LowStockRow[]} orgId={orgId} />
       ) : kind === "outOfStock" ? (
         <OutOfStockTable rows={rows as StockRow[]} orgId={orgId} />
       ) : (
@@ -522,6 +530,45 @@ function OrderTable({ kind, rows, orgId }: { kind: "awaitingShip" | "drafts"; ro
             </TableRow>
           );
         })}
+      </TableBody>
+    </Table>
+  );
+}
+
+// 재고 부족 영역(2.0 기능 3, SB-ERP-S09-1440-areas 4번, SB-ERP-S09-390-areas 2번): 상품(링크, 아래 SKU) · 판매 가능 · 안전재고. 판매 가능은 참고 값 모양의
+// text-strong 16/500이다. 판매 가능이 적은 순이고 판매 가능 0은 판매 불가 영역이 맡는다(서버가 나눠 보낸다). 768px 미만은 두 줄 행이다: 오른쪽에 판매 가능, 그 아래 「안전재고 n」(caption).
+function LowStockTable({ rows, orgId }: { rows: LowStockRow[]; orgId: string }) {
+  return (
+    <Table label="재고 부족 목록">
+      <TableHeader>
+        <TableRow className="hover:bg-transparent">
+          <TableHead>상품</TableHead>
+          <TableHead className="num w-28 max-md:hidden">판매 가능</TableHead>
+          <TableHead className="num w-28 max-md:hidden">안전재고</TableHead>
+          <TableHead className="num w-px md:hidden">판매 가능</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((row) => (
+          <TableRow key={row.productId}>
+            <TableCell className="py-2">
+              <a href={stockProductHref(orgId, row.sku, row.productId)} className={linkClass}>
+                {row.name}
+              </a>
+              <span className="block font-mono text-mono-sm text-muted">{row.sku}</span>
+            </TableCell>
+            <TableCell className="num max-md:hidden">
+              <Quantity value={row.available} size="key" tone="strong" />
+            </TableCell>
+            <TableCell className="num max-md:hidden">
+              <Quantity value={row.safetyStock} />
+            </TableCell>
+            <TableCell className="w-px py-2 text-right md:hidden">
+              <Quantity value={row.available} size="key" tone="strong" className="block" />
+              <span className="block text-caption whitespace-nowrap text-muted tabular-nums">{`안전재고 ${formatCount(row.safetyStock)}`}</span>
+            </TableCell>
+          </TableRow>
+        ))}
       </TableBody>
     </Table>
   );

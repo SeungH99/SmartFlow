@@ -1,6 +1,7 @@
 // ERP-S03 (stock list and history panel): request paths, wording and the receipt hand-off from ERP-S04.
 // Pure and erasable TypeScript: node --test imports it directly (relative imports with the .ts extension, no enum).
 
+import { formatCount } from "./format.ts";
 import { historyPageSize, inventoryListSchema, toApiQuery, type ListState } from "./list-query.ts";
 import type { AdjustReason, MovementType, StockMovement } from "./erp.ts";
 
@@ -23,6 +24,29 @@ export function stockMovementsPath(orgId: string, productId: string, cursor: str
   const query = new URLSearchParams({ product_id: productId, page_size: String(historyPageSize) });
   if (cursor !== null) query.set("cursor", cursor);
   return `${base(orgId)}stock-movements/?${query.toString()}`;
+}
+
+// 2.0 기능 3 (SB-ERP-S03-1440-lowstock 4번): the caption under a low row's 판매 가능 number. The number is the server's `safety_stock`.
+export function lowStockCaption(safetyStock: number): string {
+  return `안전재고 ${formatCount(safetyStock)} 미만`;
+}
+
+// The [부족] toggle's address (`?low_stock=1`) and the area link of ERP-S09 (「재고 부족 전체 보기」) go to the same list.
+export function lowStockListHref(orgId: string): string {
+  return `${stockListPath(orgId)}?low_stock=1`;
+}
+
+// ERP-S09's 재고 부족 area counts only rows with 판매 가능 1 or more (판매 가능 0 belongs to 판매 불가, 3-D), so its 「전체 보기」 link adds
+// stock_state=AVAILABLE: the list it opens has the same rows as the area's count.
+export function lowStockAreaHref(orgId: string): string {
+  return `${stockListPath(orgId)}?stock_state=AVAILABLE&low_stock=1`;
+}
+
+// A row patched at once with the server's confirmed numbers (an adjustment, a receipt, a 409 STOCK_CHANGED) keeps its 부족 flag in step
+// until the list is read again: the server's rule (사용 중 and 판매 가능 below a safety stock above 0) applied to those same numbers.
+// Without it the caption could stay next to a number that is no longer low, for good if the re-read fails.
+export function lowStockAfter(row: { isActive: boolean; safetyStock: number }, available: number): boolean {
+  return row.isActive && row.safetyStock > 0 && available < row.safetyStock;
 }
 
 // DESIGN HistoryPanel: the change type is one of five words (the API value stays out of the screen).
