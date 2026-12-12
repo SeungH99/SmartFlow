@@ -11,4 +11,5 @@ urlpatterns = [
     path("orders/<order_id>/confirm/", views.OrderConfirm.as_view()),
     path("orders/<order_id>/cancel/", views.OrderCancel.as_view()),
     path("orders/<order_id>/ship/", views.OrderShip.as_view()),
+    path("orders/<order_id>/close-remaining/", views.OrderCloseRemaining.as_view()),
 ]

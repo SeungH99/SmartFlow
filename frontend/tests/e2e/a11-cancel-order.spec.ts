@@ -21,7 +21,7 @@ test("확정 취소로 예약이 풀려 판매 가능이 돌아오고, 다시 �
   await page.goto(`${orgBase}/orders/${order.id}`);
   await expect(page.getByRole("heading", { level: 1, name: `주문 ${order.order_no} 확정` })).toBeVisible();
   // 영업 담당은 출고하지 않는다: 이 화면의 동작은 [확정 취소] 하나다.
-  await expect(page.getByRole("button", { name: "전체 출고" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "출고", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "확정 취소" }).click();
   const dialog = page.getByRole("dialog", { name: `주문 ${order.order_no} 확정을 취소할까요?` });
   await expect(dialog.getByRole("button", { name: "돌아가기" })).toBeFocused();
@@ -100,7 +100,7 @@ test("창고 담당에게는 확정 취소와 초안 삭제 버튼이 없고 서
   const page = await pageAs("warehouse");
   await page.goto(`${orgBase}/orders/${confirmed.id}`);
   await expect(page.getByRole("heading", { level: 1, name: `주문 ${confirmed.order_no} 확정` })).toBeVisible();
-  await expect(page.getByRole("button", { name: "전체 출고" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "출고", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "확정 취소" })).toHaveCount(0);
   await page.goto(`${orgBase}/orders/${draft.id}`);
   await expect(page.getByRole("heading", { level: 1, name: `주문 ${draft.order_no} 초안` })).toBeVisible();

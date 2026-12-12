@@ -141,7 +141,7 @@ def test_confirm_reserves_one_line_and_writes_one_reserve_movement(sales, eviden
     body = response.json()
     assert set(body) == {
         "id", "order_no", "status", "version", "customer", "external_order_no", "lines", "order_total", "created_at", "updated_at",
-        "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "shipments", "movements_url",
+        "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "shipments", "movements_url",
     }  # fmt: skip
     assert body["id"] == str(order.id) and body["status"] == "CONFIRMED" and body["version"] == 2
     assert body["confirmed_at"] == body["updated_at"] and ISO_Z.match(body["confirmed_at"])

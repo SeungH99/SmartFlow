@@ -30,6 +30,7 @@ import {
   type ListState,
 } from "@/lib/list-query";
 import {
+  awaitingShipStatus,
   canCreateOrder,
   orderNewHref,
   ordersListPath,
@@ -66,11 +67,16 @@ type Props = {
   initial: OrdersInitialRead;
 };
 
+// 2.0 I-4 (SB-ERP-S05-1440-external, E2-10): eight options. 「출고 대기」 is the confirmed and the partly shipped orders together (not a status of its own), 「확정」 and
+// 「일부 출고」 are each one status. Below 768px they are a select.
 const statusOptions = [
   { value: "ALL", label: "전체" },
   { value: "DRAFT", label: "초안" },
+  { value: awaitingShipStatus, label: "출고 대기" },
   { value: "CONFIRMED", label: "확정" },
+  { value: "PARTIALLY_SHIPPED", label: "일부 출고" },
   { value: "SHIPPED", label: "출고 완료" },
+  { value: "CLOSED", label: "종결" },
   { value: "CANCELLED", label: "취소됨" },
 ] as const;
 
@@ -109,7 +115,8 @@ function describeFilter(list: ListState): string {
 
 // 초기화 뒤 포커스는 필터 그룹의 눌린 버튼이다(Decisions 51). The [필터 초기화] button is gone by then, so the focus is put there.
 function focusPressedSegment() {
-  document.querySelector<HTMLElement>("[data-slot='toggle-group-item'][data-state='on']")?.focus();
+  // Below 768px the status filter is a select (2.0 I-4), which takes the focus the same way.
+  document.querySelector<HTMLElement>("[data-slot='toggle-group-item'][data-state='on'], [data-slot='filter-bar'] select")?.focus();
 }
 
 export function OrdersScreen({ initialState, initial }: Props) {
@@ -319,6 +326,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
         segment={{
           label: "주문 상태",
           options: statusOptions,
+          narrowAsSelect: true,
           value: list.filters.status ?? "ALL",
           onChange: (next) => commit(withFilterChange(list, { filters: { status: next } })),
         }}

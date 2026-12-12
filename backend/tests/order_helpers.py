@@ -37,6 +37,8 @@ def make_order(
     unit_price=1000,
     shipments=True,
     external_order_no=None,
+    shipped=None,
+    close_note=None,
 ):
     """주문과 품목을 만든다.
 
@@ -46,6 +48,9 @@ def make_order(
     customer는 주문에 붙일 Customer(없으면 거래처 없음), external_order_no는 주문에 붙일 원본 주문번호(없으면 없음, 2.0 기능 5)다. unit_price는 모든 품목의 판매 단가(1.0 기능 7)이고 기본은 1,000원이다(None이면 단가 없음).
     lines의 항목이 (sku, quantity, unit_price) 세 값이면 그 품목만 그 단가다. ledger=True이면 원장이 말하는 순변화를 잔고에도 반영한다(CHECK를 지키도록 on_hand가 모자라면 올린다).
     정확한 잔고가 필요한 테스트는 호출 뒤에 직접 맞춘다. order_id를 주면 그 UUID가 주문 id다(id 순서를 정해야 할 때).
+    PARTIALLY_SHIPPED와 CLOSED(2.0 I-4)는 shipped({sku: 이미 출고한 수량})가 필요하다: 출고 건 한 개(출고 시각은 확정 20분 뒤)에 shipped가 있는 품목마다 출고 품목,
+    shipped_quantity, SHIP 원장 행을 만들고 shipped_at, shipped_by_user는 비워 둔다. CLOSED는 거기에 잔량이 있는 품목마다 잔량만큼 RELEASE 행(잔량 0인 품목은 없음)을 더하고
+    종결 시각(확정 30분 뒤), 종결한 사용자(user), 사유 메모(close_note)를 채운다. 어느 쪽이든 shipped에 없는 품목은 출고 0이고 잔량이 하나는 있어야 한다.
     SHIPPED는 출고 건 한 개(번호는 서비스와 같은 규칙, 출고 시각의 UTC 연도), 품목마다 출고 품목 한 행, shipped_quantity = 수량,
     SHIP 원장 행의 shipment를 함께 만든다. shipments=False이면 출고 건 도입 전(백필 전)의 모양으로 만든다: SHIPPED여도 출고 건이 없고
     shipped_quantity는 0이며 SHIP 행의 shipment는 비어 있다.
@@ -56,6 +61,12 @@ def make_order(
     updated_at = updated_at or created_at
     confirmed_at = created_at + datetime.timedelta(minutes=10) if status != OrderStatus.DRAFT else None
     shipped_at = created_at + datetime.timedelta(minutes=20) if status == OrderStatus.SHIPPED else None
+    partial = status in (OrderStatus.PARTIALLY_SHIPPED, OrderStatus.CLOSED)
+    first_shipped_at = created_at + datetime.timedelta(minutes=20)
+    closed_at = created_at + datetime.timedelta(minutes=30) if status == OrderStatus.CLOSED else None
+    shipped = shipped or {}
+    if partial and not any(shipped.get(sku) for sku, *_ in lines):
+        raise ValueError("PARTIALLY_SHIPPED, CLOSED needs shipped quantities")
     cancelled_at = created_at + datetime.timedelta(minutes=20) if status == OrderStatus.CANCELLED else None
     extra = {"id": order_id} if order_id is not None else {}
     order = SalesOrder.objects.create(
@@ -72,16 +83,19 @@ def make_order(
         cancelled_at=cancelled_at,
         cancelled_by_user=user if status == OrderStatus.CANCELLED else None,
         cancel_note=cancel_note if status == OrderStatus.CANCELLED else None,
+        closed_at=closed_at,
+        closed_by_user=user if status == OrderStatus.CLOSED else None,
+        close_note=close_note if status == OrderStatus.CLOSED else None,
         customer=customer,
         external_order_no=external_order_no,
     )
     shipment = None
-    if status == OrderStatus.SHIPPED and shipments:
+    if (status == OrderStatus.SHIPPED or partial) and shipments:
         shipment = Shipment.objects.create(
             org_id=org_id,
-            shipment_no=next_sequence_no(Shipment, "shipment_no", "SH", org_id, shipped_at),
+            shipment_no=next_sequence_no(Shipment, "shipment_no", "SH", org_id, shipped_at or first_shipped_at),
             order=order,
-            shipped_at=shipped_at,
+            shipped_at=shipped_at or first_shipped_at,
             shipped_by_user=user,
         )
     for position, (sku, quantity, *own_price) in enumerate(lines, start=1):
@@ -93,10 +107,11 @@ def make_order(
             quantity=quantity,
             position=position,
             unit_price=own_price[0] if own_price else unit_price,
-            shipped_quantity=quantity if shipment is not None else 0,
+            shipped_quantity=(shipped.get(sku, 0) if partial else quantity) if shipment is not None else 0,
         )
-        if shipment is not None:
-            ShipmentLine.objects.create(org_id=org_id, shipment=shipment, order_line=line, quantity=quantity)
+        out = line.shipped_quantity
+        if shipment is not None and out:
+            ShipmentLine.objects.create(org_id=org_id, shipment=shipment, order_line=line, quantity=out)
         if status == OrderStatus.DRAFT or not ledger:
             continue
         add_movement(order, line, MovementType.RESERVE, 0, quantity, user, confirmed_at)
@@ -107,6 +122,14 @@ def make_order(
             add_movement(order, line, MovementType.SHIP, -quantity, -quantity, user, shipped_at, shipment=shipment)
             balance.reserved -= quantity
             balance.on_hand = max(balance.on_hand - quantity, balance.reserved)
+        if partial:
+            if out:
+                add_movement(order, line, MovementType.SHIP, -out, -out, user, first_shipped_at, shipment=shipment)
+                balance.reserved -= out
+                balance.on_hand = max(balance.on_hand - out, balance.reserved)
+            if status == OrderStatus.CLOSED and quantity > out:
+                add_movement(order, line, MovementType.RELEASE, 0, out - quantity, user, closed_at)
+                balance.reserved -= quantity - out
         if status == OrderStatus.CANCELLED:
             add_movement(order, line, MovementType.RELEASE, 0, -quantity, user, cancelled_at)
             balance.reserved -= quantity

@@ -95,20 +95,40 @@ function ReleaseLines({ lines, narrow }: { lines: readonly CancelLine[]; narrow:
   );
 }
 
-function StateConflictPanel({ conflict, action }: { conflict: StateConflictView; action: "cancel" | "delete" }) {
+// 현재 상태를 문장에 쓰는 말(「출고된」, 「일부 출고된」). 알 수 없는 상태는 「바뀐」이다.
+const stateAdjectives: Partial<Record<OrderStatus, string>> = {
+  SHIPPED: "출고된",
+  PARTIALLY_SHIPPED: "일부 출고된",
+  CLOSED: "종결된",
+  CANCELLED: "취소된",
+};
+
+export function StateConflictPanel({ conflict, action }: { conflict: StateConflictView; action: "cancel" | "delete" | "close" }) {
   const { currentStatus } = conflict;
   const sentence =
     action === "cancel"
       ? currentStatus === "SHIPPED"
         ? "다른 사용자가 이 주문을 먼저 출고했습니다. 최신 상세를 불러왔고 이미 출고된 주문은 취소할 수 없습니다."
-        : currentStatus === "CANCELLED"
-          ? "다른 사용자가 이 주문을 먼저 취소했습니다. 최신 상세를 불러왔습니다."
-          : "다른 곳에서 이 주문이 바뀌었습니다. 최신 상세를 불러왔습니다."
-      : currentStatus === "CONFIRMED"
-        ? "다른 사용자가 이 주문을 먼저 확정했습니다. 확정된 주문은 삭제할 수 없고 확정 취소만 할 수 있습니다."
-        : currentStatus === "DRAFT"
-          ? "다른 곳에서 고쳐 버전이 달라졌습니다. 최신 초안을 불러왔습니다. 확인한 뒤 다시 삭제하세요."
-          : `${currentStatus === "SHIPPED" ? "출고된" : "취소된"} 주문은 삭제할 수 없습니다. 최신 상세를 불러왔습니다.`;
+        : currentStatus === "PARTIALLY_SHIPPED"
+          ? "다른 사용자가 이 주문을 먼저 일부 출고했습니다. 최신 상세를 불러왔고 일부 나간 주문은 확정 취소가 아니라 남은 수량 취소만 할 수 있습니다."
+          : currentStatus === "CLOSED"
+            ? "다른 사용자가 이 주문을 먼저 종결했습니다. 최신 상세를 불러왔고 종결된 주문은 취소할 수 없습니다."
+            : currentStatus === "CANCELLED"
+              ? "다른 사용자가 이 주문을 먼저 취소했습니다. 최신 상세를 불러왔습니다."
+              : "다른 곳에서 이 주문이 바뀌었습니다. 최신 상세를 불러왔습니다."
+      : action === "close"
+        ? currentStatus === "SHIPPED"
+          ? "다른 사람이 방금 남은 수량을 모두 출고했습니다. 최신 상태를 다시 읽었습니다."
+          : currentStatus === "CLOSED"
+            ? "다른 사람이 이 주문을 먼저 종결했습니다. 최신 상태를 다시 읽었습니다."
+            : currentStatus === "PARTIALLY_SHIPPED"
+              ? "다른 곳에서 이 주문이 먼저 바뀌었습니다. 최신 상태를 다시 읽었습니다. 확인한 뒤 다시 취소하세요."
+              : "다른 곳에서 이 주문이 바뀌었습니다. 최신 상태를 다시 읽었습니다."
+        : currentStatus === "CONFIRMED"
+          ? "다른 사용자가 이 주문을 먼저 확정했습니다. 확정된 주문은 삭제할 수 없고 확정 취소만 할 수 있습니다."
+          : currentStatus === "DRAFT"
+            ? "다른 곳에서 고쳐 버전이 달라졌습니다. 최신 초안을 불러왔습니다. 확인한 뒤 다시 삭제하세요."
+            : `${stateAdjectives[currentStatus] ?? "바뀐"} 주문은 삭제할 수 없습니다. 최신 상세를 불러왔습니다.`;
   return (
     <InlineAlert
       tone="warning"

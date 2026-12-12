@@ -385,7 +385,7 @@ describe("one check, and the block that follows", () => {
   });
 });
 
-describe("confirm and ship read the order before the check", () => {
+describe("confirm reads the order before the check; ship and close-remaining resend (2.0 I-4, E2-9)", () => {
   const order = (status: string) => ({
     kind: "success", status: 200,
     data: {
@@ -396,10 +396,10 @@ describe("confirm and ship read the order before the check", () => {
 
   for (const [action, status, decided] of [
     ["confirm", "CONFIRMED", true],
+    ["confirm", "PARTIALLY_SHIPPED", true],
     ["confirm", "SHIPPED", true],
+    ["confirm", "CLOSED", true],
     ["confirm", "DRAFT", false],
-    ["ship", "SHIPPED", true],
-    ["ship", "CONFIRMED", false],
   ] as const) {
     it(`${action} on an order that reads ${status} ${decided ? "succeeds without sending again" : "sends the stored request once more"}`, async () => {
       const readOrder = vi.fn().mockResolvedValue(order(status));
@@ -413,6 +413,27 @@ describe("confirm and ship read the order before the check", () => {
       expect(hook.result.current.state.status).toBe("settled");
       expect(hook.result.current.state.outcome?.confirmedByRead).toBe(decided ? true : undefined);
       if (!decided) expect(apiWrite.mock.calls[1][1].idempotencyKey).toBe(apiWrite.mock.calls[0][1].idempotencyKey);
+      expect(hook.store.load(hook.scope)).toBeNull();
+    });
+  }
+
+  // A partial shipment leaves the order PARTIALLY_SHIPPED after the first one and after the second one, so the status says nothing about a lost request:
+  // the check is a resend with the stored key and body, whatever the order reads, and the order is not read at all.
+  for (const [action, status] of [["ship", "SHIPPED"], ["ship", "PARTIALLY_SHIPPED"], ["ship", "CONFIRMED"], ["close-remaining", "CLOSED"], ["close-remaining", "PARTIALLY_SHIPPED"]] as const) {
+    it(`${action} on an order that reads ${status} is checked by sending the stored request once more, never by reading`, async () => {
+      const readOrder = vi.fn().mockResolvedValue(order(status));
+      apiWrite.mockResolvedValueOnce(lost).mockResolvedValueOnce(created);
+      const hook = setup({ action, target: "o-1", readOrder });
+      await submit(hook, { version: 1 });
+      await recheck(hook);
+
+      expect(readOrder).not.toHaveBeenCalled();
+      expect(apiWrite).toHaveBeenCalledTimes(2);
+      expect(apiWrite.mock.calls[1][1].idempotencyKey).toBe(apiWrite.mock.calls[0][1].idempotencyKey);
+      expect(apiWrite.mock.calls[1][1].body).toEqual(apiWrite.mock.calls[0][1].body);
+      expect(apiWrite.mock.calls[1][0]).toBe(`/api/v1/organizations/org-1/orders/o-1/${action === "ship" ? "ship" : "close-remaining"}/`);
+      expect(hook.result.current.state.status).toBe("settled");
+      expect(hook.result.current.state.outcome?.confirmedByRead).toBeUndefined();
       expect(hook.store.load(hook.scope)).toBeNull();
     });
   }
@@ -431,7 +452,7 @@ describe("confirm and ship read the order before the check", () => {
 
     apiWrite.mockReset();
     apiWrite.mockResolvedValueOnce(lost);
-    const expired = setup({ action: "ship", target: "o-1", readOrder: async () => problem(403, "AUTH_REQUIRED") });
+    const expired = setup({ action: "confirm", target: "o-1", readOrder: async () => problem(403, "AUTH_REQUIRED") });
     await submit(expired, { version: 1 });
     await recheck(expired);
     expect(apiWrite).toHaveBeenCalledTimes(1);

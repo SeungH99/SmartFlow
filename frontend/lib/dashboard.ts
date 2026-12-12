@@ -49,6 +49,8 @@ export type OrderRow = {
   lineCount: number;
   firstProductName: string | null;
   totalQuantity: number;
+  // 출고 대기 rows say which of the two statuses they are in (CONFIRMED or PARTIALLY_SHIPPED, 2.0 I-4); the drafts have none (null).
+  status: string | null;
   // confirmed_at (출고 대기) or updated_at (초안).
   at: string;
 };
@@ -143,7 +145,7 @@ function readOrderRows(value: unknown, timeKey: "confirmed_at" | "updated_at"): 
       !isRecord(raw) || !isText(raw.id) || !isText(raw.order_no) || !isInt(raw.line_count) ||
       !(raw.first_product_name === null || isText(raw.first_product_name)) || !isInt(raw.total_quantity) || !isText(raw[timeKey])
     ) return null;
-    rows.push({ id: raw.id, orderNo: raw.order_no, lineCount: raw.line_count, firstProductName: raw.first_product_name, totalQuantity: raw.total_quantity, at: raw[timeKey] });
+    rows.push({ id: raw.id, orderNo: raw.order_no, lineCount: raw.line_count, firstProductName: raw.first_product_name, totalQuantity: raw.total_quantity, status: isText(raw.status) ? raw.status : null, at: raw[timeKey] });
   }
   return rows;
 }
