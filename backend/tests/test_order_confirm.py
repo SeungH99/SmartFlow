@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 from django.db import connection
-from django.db.models import F, Sum
+from django.db.models import F
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 
@@ -19,9 +19,9 @@ from catalog.models import Product
 from idempotency.models import IdempotencyRecord
 from inventory import services as inventory_services
 from inventory.models import MovementType, Receipt, StockBalance, StockMovement
-from order_helpers import direct_receipt_no, make_order
+from order_helpers import assert_books_balance, direct_receipt_no, make_order  # noqa: F401
 from organizations.models import Membership, Role
-from sales.models import OrderLine, SalesOrder
+from sales.models import OrderLine, SalesOrder, Shipment, ShipmentLine
 
 from test_auth import (  # noqa: F401
     ORG_A_ID,
@@ -108,18 +108,6 @@ def draft(*pairs, version=1):
     return make_order(ORG_A_ID, list(pairs), version=version)
 
 
-def assert_books_balance():
-    """상품별 원장 변화량 합계가 잔고와 같고, 확정된 주문의 품목은 RESERVE 정확히 1행, DRAFT는 0행이다."""
-    for balance in StockBalance.objects.all():
-        total = StockMovement.objects.filter(org_id=balance.org_id, product_id=balance.product_id).aggregate(
-            on_hand=Sum("on_hand_delta"), reserved=Sum("reserved_delta")
-        )
-        assert (balance.on_hand, balance.reserved) == (total["on_hand"] or 0, total["reserved"] or 0)
-    for line in OrderLine.objects.select_related("order"):
-        reserves = StockMovement.objects.filter(order_line=line, type=MovementType.RESERVE).count()
-        assert reserves == (0 if line.order.status == "DRAFT" else 1)
-
-
 def snapshot():
     """주문, 품목, 잔고, 원장 행 전체와 키 행 수. 변화가 없음을 통째로 비교한다."""
     return (
@@ -128,6 +116,8 @@ def snapshot():
         list(StockBalance.objects.order_by("org_id", "product_id").values()),
         list(StockMovement.objects.order_by("id").values()),
         IdempotencyRecord.objects.count(),
+        list(Shipment.objects.order_by("id").values()),
+        list(ShipmentLine.objects.order_by("id").values()),
     )
 
 
@@ -151,7 +141,7 @@ def test_confirm_reserves_one_line_and_writes_one_reserve_movement(sales, eviden
     body = response.json()
     assert set(body) == {
         "id", "order_no", "status", "version", "customer", "lines", "order_total", "created_at", "updated_at",
-        "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
+        "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "shipments", "movements_url",
     }  # fmt: skip
     assert body["id"] == str(order.id) and body["status"] == "CONFIRMED" and body["version"] == 2
     assert body["confirmed_at"] == body["updated_at"] and ISO_Z.match(body["confirmed_at"])

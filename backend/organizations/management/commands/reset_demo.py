@@ -33,7 +33,7 @@ from organizations.management.commands.seed_demo import (
 )
 from organizations.models import Membership, Organization, User
 from sales import services as sales_services
-from sales.models import OrderLine, OrderStatus, SalesOrder
+from sales.models import OrderLine, OrderStatus, SalesOrder, Shipment, ShipmentLine
 
 # 시나리오를 실행하는 계정. 입고와 출고는 ADMIN 또는 WAREHOUSE, 주문 작성과 확정은 ADMIN 또는 SALES가 한다.
 ACTORS = {
@@ -197,9 +197,14 @@ class Command(BaseCommand):
         return sessions
 
     def delete_activity(self, org_ids):
-        """데모 조직의 주문, 입고, 원장, 멱등 키를 지운다. FK가 모두 PROTECT라 참조하는 쪽부터 지운다."""
+        """데모 조직의 주문, 출고 건, 입고, 원장, 멱등 키를 지운다. FK가 모두 PROTECT라 참조하는 쪽부터 지운다.
+
+        순서: 멱등 키, 원장(출고 건을 가리킨다), 출고 품목, 출고 건, 입고, 주문 품목, 주문.
+        """
         IdempotencyRecord.objects.filter(org_id__in=org_ids).delete()
         StockMovement.objects.filter(org_id__in=org_ids).delete()
+        ShipmentLine.objects.filter(org_id__in=org_ids).delete()
+        Shipment.objects.filter(org_id__in=org_ids).delete()
         Receipt.objects.filter(org_id__in=org_ids).delete()
         OrderLine.objects.filter(org_id__in=org_ids).delete()
         SalesOrder.objects.filter(org_id__in=org_ids).delete()

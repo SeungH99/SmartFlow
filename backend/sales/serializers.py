@@ -7,7 +7,7 @@ from config.money import line_amount
 from config.serializer_fields import UtcDateTimeField
 from customers.serializers import CustomerRefSerializer
 from inventory.serializers import ActorSerializer
-from sales.models import OrderLine, SalesOrder
+from sales.models import OrderLine, SalesOrder, Shipment, ShipmentLine
 
 
 def annotate_order_summary(queryset):
@@ -32,8 +32,14 @@ def order_detail_queryset(queryset=None):
     """
     if queryset is None:
         queryset = SalesOrder.objects.all()
+    # 출고 건과 그 품목도 미리 읽는다(쿼리 2개 추가, 출고 건 수와 무관: 2.0 계획 E2-29의 N+1 점검).
+    shipment_lines = ShipmentLine.objects.select_related("order_line__product").order_by("order_line__position", "order_line_id")
+    shipments = Shipment.objects.select_related("shipped_by_user").prefetch_related(
+        Prefetch("lines", queryset=shipment_lines)
+    ).order_by("shipped_at", "shipment_no")
     return queryset.select_related("cancelled_by_user", "customer").prefetch_related(
-        Prefetch("lines", queryset=OrderLine.objects.select_related("product").order_by("position", "id"))
+        Prefetch("lines", queryset=OrderLine.objects.select_related("product").order_by("position", "id")),
+        Prefetch("shipments", queryset=shipments),
     )
 
 
@@ -72,6 +78,24 @@ class OrderLineSerializer(serializers.Serializer):
         return line_amount(line.quantity, line.unit_price)
 
 
+class ShipmentLineSerializer(serializers.Serializer):
+    """출고 건의 품목: 어느 주문 품목에서 몇 개를 내보냈는지. line_id는 주문 상세의 lines[].id와 같다."""
+
+    line_id = serializers.UUIDField(source="order_line_id", read_only=True)
+    product = ProductSerializer(source="order_line.product", read_only=True)
+    quantity = serializers.IntegerField(read_only=True)
+
+
+class ShipmentSerializer(serializers.Serializer):
+    """주문 상세의 출고 건(2.0 기능 6): 번호, 시각, 출고자, 품목과 수량. 출고자는 원장 행위자와 같은 모양이다."""
+
+    id = serializers.UUIDField(read_only=True)
+    shipment_no = serializers.CharField(read_only=True)
+    shipped_at = UtcDateTimeField(read_only=True)
+    shipped_by = ActorSerializer(source="shipped_by_user", read_only=True)
+    lines = ShipmentLineSerializer(many=True, read_only=True)
+
+
 class OrderDetailSerializer(serializers.Serializer):
     """주문 상세(R22). GET orders/{id}/와 쓰기 응답(생성, 수정, 확정, 출고)이 같은 모양을 쓴다.
 
@@ -94,6 +118,8 @@ class OrderDetailSerializer(serializers.Serializer):
     cancelled_at = UtcDateTimeField(read_only=True)
     cancelled_by = ActorSerializer(source="cancelled_by_user", read_only=True, allow_null=True)
     cancel_note = serializers.CharField(read_only=True, allow_null=True)
+    # 2.0 기능 6: 출고 건 목록(출고 시각 오름차순). 출고한 적이 없는 주문은 빈 배열이다.
+    shipments = ShipmentSerializer(many=True, read_only=True)
     movements_url = serializers.SerializerMethodField()
 
     def get_order_total(self, order):

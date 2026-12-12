@@ -10,6 +10,7 @@
 - 상품 10,000개(PRF-000001...)와 잔고 10,000행
 - 상품마다 입고 1건(RECEIPT 원장 1행, 수량 200~5,000)
 - 주문 6,000건(초안, 확정, 출고를 1/3씩, 품목 1~3개) 그리고 그에 맞는 RESERVE, SHIP 원장
+  출고 주문마다 출고 건 한 개(SH-2026-{순번})와 품목마다 출고 품목 한 행을 만들고 shipped_quantity와 SHIP 원장의 shipment를 채운다(2.0 I-3).
   잔고의 실재고와 예약은 원장이 말하는 합과 같다(CHECK 제약과 정합성 유지).
 끝나면 VACUUM (ANALYZE)로 죽은 튜플을 정리하고 플래너 통계를 갱신한다(재실행 뒤 bloat나 낡은 통계가 측정을 흔들지 않게 한다).
 """
@@ -31,7 +32,7 @@ from catalog.models import Product  # noqa: E402
 from idempotency.models import IdempotencyRecord  # noqa: E402
 from inventory.models import MovementType, Receipt, StockBalance, StockMovement  # noqa: E402
 from organizations.models import Membership, Organization, Role, User  # noqa: E402
-from sales.models import OrderLine, OrderStatus, SalesOrder  # noqa: E402
+from sales.models import OrderLine, OrderStatus, SalesOrder, Shipment, ShipmentLine  # noqa: E402
 
 NAMESPACE = uuid.UUID("a9a9a9a9-0000-4000-8000-00000000a9a9")
 SEED = 20261209
@@ -45,9 +46,11 @@ def ident(kind, number):
 
 
 def wipe(org_id):
-    """이 조직의 행만 외래 키 순서대로 지운다(원장 -> 품목 -> 주문 -> 입고 -> 잔고 -> 상품)."""
+    """이 조직의 행만 외래 키 순서대로 지운다(원장 -> 출고 품목 -> 출고 건 -> 품목 -> 주문 -> 입고 -> 잔고 -> 상품)."""
     with connection.cursor() as cursor:
-        for model in (IdempotencyRecord, StockMovement, OrderLine, SalesOrder, Receipt, StockBalance, Product):
+        for model in (
+            IdempotencyRecord, StockMovement, ShipmentLine, Shipment, OrderLine, SalesOrder, Receipt, StockBalance, Product,
+        ):
             cursor.execute(f"DELETE FROM {model._meta.db_table} WHERE org_id = %s", [org_id])
 
 
@@ -99,7 +102,7 @@ def generate(skus, orders):
     # 주문과 품목, 원장. 잔고용 합계(shipped, reserved)를 함께 센다.
     shipped = [0] * skus
     reserved = [0] * skus
-    order_rows, line_rows = [], []
+    order_rows, line_rows, shipment_rows, shipment_line_rows = [], [], [], []
     cycle = (OrderStatus.DRAFT, OrderStatus.CONFIRMED, OrderStatus.SHIPPED)
     for n in range(1, orders + 1):
         status = cycle[n % 3]
@@ -108,6 +111,14 @@ def generate(skus, orders):
         shipped_at = confirmed_at + datetime.timedelta(minutes=20) if status == OrderStatus.SHIPPED else None
         updated_at = shipped_at or confirmed_at or created_at
         order_id = ident("order", n)
+        shipment_id = ident("shipment", n) if status == OrderStatus.SHIPPED else None
+        if shipment_id is not None:
+            shipment_rows.append(
+                Shipment(
+                    id=shipment_id, org_id=org.id, shipment_no=f"SH-2026-{len(shipment_rows) + 1:06d}", order_id=order_id,
+                    shipped_at=shipped_at, shipped_by_user=user,
+                )
+            )
         order_rows.append(
             SalesOrder(
                 id=order_id, org_id=org.id, order_no=f"SO-2026-{n:06d}", status=status,
@@ -126,9 +137,18 @@ def generate(skus, orders):
                     continue
             position += 1
             line_id = ident("line", f"{n}-{position}")
-            line_rows.append(OrderLine(id=line_id, org_id=org.id, order_id=order_id, product_id=product_ids[index], quantity=qty, position=position))
+            line_rows.append(
+                OrderLine(
+                    id=line_id, org_id=org.id, order_id=order_id, product_id=product_ids[index], quantity=qty, position=position,
+                    shipped_quantity=qty if shipment_id is not None else 0,
+                )
+            )
             if status == OrderStatus.DRAFT:
                 continue
+            if shipment_id is not None:
+                shipment_line_rows.append(
+                    ShipmentLine(id=ident("shipment-line", f"{n}-{position}"), org_id=org.id, shipment_id=shipment_id, order_line_id=line_id, quantity=qty)
+                )
             movements.append(
                 StockMovement(
                     id=ident("movement-reserve", f"{n}-{position}"), org_id=org.id, product_id=product_ids[index],
@@ -144,7 +164,7 @@ def generate(skus, orders):
                     StockMovement(
                         id=ident("movement-ship", f"{n}-{position}"), org_id=org.id, product_id=product_ids[index],
                         type=MovementType.SHIP, on_hand_delta=-qty, reserved_delta=-qty, actor_user=user,
-                        occurred_at=shipped_at, order_line_id=line_id,
+                        occurred_at=shipped_at, order_line_id=line_id, shipment_id=shipment_id,
                     )
                 )
         if position == 0:
@@ -152,7 +172,9 @@ def generate(skus, orders):
                 f"주문 {n}번에 담을 재고가 없습니다. SKU 수({skus})가 주문 수({orders})에 비해 너무 적습니다. --skus를 늘리거나 --orders를 줄이세요."
             )
     insert(SalesOrder, order_rows, timings, "주문")
+    insert(Shipment, shipment_rows, timings, "출고 건")
     insert(OrderLine, line_rows, timings, "주문 품목")
+    insert(ShipmentLine, shipment_line_rows, timings, "출고 품목")
     insert(StockMovement, movements, timings, "원장")
 
     insert(
@@ -168,7 +190,10 @@ def generate(skus, orders):
 
 
 def report_sizes():
-    tables = [m._meta.db_table for m in (Product, StockBalance, Receipt, StockMovement, SalesOrder, OrderLine)]
+    tables = [
+        m._meta.db_table
+        for m in (Product, StockBalance, Receipt, StockMovement, SalesOrder, OrderLine, Shipment, ShipmentLine)
+    ]
     with connection.cursor() as cursor:
         # 지우고 다시 만든 직후의 죽은 튜플(bloat)을 정리하고 통계를 갱신한다. VACUUM은 트랜잭션 밖에서만 돈다.
         cursor.execute("VACUUM (ANALYZE) " + ", ".join(tables))

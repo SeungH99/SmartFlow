@@ -115,12 +115,19 @@ class OrderLine(models.Model):
     position = models.PositiveSmallIntegerField()
     # 1.0 기능 7: 판매 단가(정수 원). 초안은 비어도 저장되고(NULL) 확정은 모든 품목에 단가가 있어야 한다. 확정 뒤에는 품목이 바뀌지 않는다.
     unit_price = models.BigIntegerField(null=True)
+    # 2.0 기능 6: 지금까지 출고한 수량. 출고 건 쓰기(주문 행 잠금 아래)만 올린다. 잔량은 quantity - shipped_quantity다.
+    # 열 기본값(db_default)이 있어야 배포 창에 새 열을 모르는 옛 코드가 품목을 써도 실패하지 않는다(2.0 계획 E2-3).
+    shipped_quantity = models.IntegerField(default=0, db_default=0)
 
     class Meta:
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(unit_price__isnull=True) | models.Q(unit_price__gte=0),
                 name="order_line_unit_price_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(shipped_quantity__gte=0) & models.Q(shipped_quantity__lte=models.F("quantity")),
+                name="order_line_shipped_quantity_range",
             ),
             models.CheckConstraint(
                 condition=models.Q(quantity__gte=1) & models.Q(quantity__lte=MAX_LINE_QUANTITY),
@@ -133,4 +140,47 @@ class OrderLine(models.Model):
             models.UniqueConstraint(fields=["org", "order", "product"], name="order_line_order_product_uniq"),
             # StockMovement의 (org_id, product_id, order_line_id) 복합 FK가 참조한다.
             models.UniqueConstraint(fields=["org", "product", "id"], name="order_line_org_product_id_uniq"),
+            # ShipmentLine의 (org_id, order_line_id) 복합 FK가 참조한다.
+            models.UniqueConstraint(fields=["org", "id"], name="order_line_org_id_uniq"),
+        ]
+
+
+class Shipment(models.Model):
+    """출고 건(2.0 기능 6). 주문의 출고 한 번이다. 지금은 전량 출고가 주문마다 한 건을 만든다.
+
+    번호는 SH-{UTC 연도}-{6자리}이고 조직별, 해마다 1부터다(config.numbering). 번호를 만드는 쓰기는 조직 행을 먼저 잠근다.
+    (org_id, order_id) -> sales_salesorder (org_id, id), (org_id, shipped_by_user_id) -> Membership 복합 FK는 마이그레이션의 RunSQL이 건다.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    org = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    shipment_no = models.CharField(max_length=32)
+    order = models.ForeignKey(SalesOrder, on_delete=models.PROTECT, related_name="shipments")
+    shipped_at = models.DateTimeField()
+    shipped_by_user = models.ForeignKey(User, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["org", "shipment_no"], name="shipment_org_shipment_no_uniq"),
+            # ShipmentLine과 StockMovement의 복합 FK가 참조한다.
+            models.UniqueConstraint(fields=["org", "id"], name="shipment_org_id_uniq"),
+        ]
+
+
+class ShipmentLine(models.Model):
+    """출고 품목: 출고 건 하나가 주문 품목 하나에서 내보낸 수량(1 이상). 한 출고 건에 같은 주문 품목은 한 번이다.
+
+    출고 품목이 출고 건과 같은 주문의 품목이라는 것은 서비스와 원장 불변식 테스트(assert_books_balance)가 지킨다(2.0 계획 E2-4).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    org = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    shipment = models.ForeignKey(Shipment, on_delete=models.PROTECT, related_name="lines")
+    order_line = models.ForeignKey(OrderLine, on_delete=models.PROTECT, related_name="shipment_lines")
+    quantity = models.IntegerField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(quantity__gte=1), name="shipment_line_quantity_positive"),
+            models.UniqueConstraint(fields=["shipment", "order_line"], name="shipment_line_shipment_order_line_uniq"),
         ]

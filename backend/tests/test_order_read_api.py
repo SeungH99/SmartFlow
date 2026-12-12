@@ -9,6 +9,7 @@ from django.test.utils import CaptureQueriesContext
 
 from inventory.models import StockMovement
 from order_helpers import T_ORDER, make_order
+from test_order_confirm import receive_direct
 
 from test_auth import (  # noqa: F401
     ORG_A_ID,
@@ -269,7 +270,7 @@ def test_detail_exact_body_for_draft(browser, seeded):
     sign_in(browser, "warehouse-a")
     body = browser.get(f"{BASE_A}orders/{order.id}/").json()
     assert list(body) == [
-        "id", "order_no", "status", "version", "customer", "lines", "order_total", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
+        "id", "order_no", "status", "version", "customer", "lines", "order_total", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "shipments", "movements_url",
     ]
     assert body["id"] == str(order.id) and body["order_no"] == "SO-2026-000007"
     assert body["status"] == "DRAFT" and body["version"] == 4
@@ -335,7 +336,31 @@ def test_detail_query_count_is_constant(browser, seeded):
     small = make_order(ORG_A_ID, [(TWL, 1)])
     large = make_order(ORG_A_ID, [(TWL, 1), (MUG, 2), (PLW, 3), (BSK, 4), (PLT, 5)])
     count_small = query_count(browser, f"{BASE_A}orders/{small.id}/")
-    assert query_count(browser, f"{BASE_A}orders/{large.id}/") == count_small == 5  # 세션, 사용자, 멤버십, 주문, 품목과 상품
+    # 세션, 사용자, 멤버십, 주문, 품목과 상품, 출고 건(출고한 적이 없으면 출고 품목은 읽지 않는다)
+    assert query_count(browser, f"{BASE_A}orders/{large.id}/") == count_small == 6
+
+
+def test_detail_query_count_is_constant_with_shipments(browser, seeded):
+    """2.0 I-3(E2-29): 출고 건과 출고 품목은 미리 읽어 출고 건 수와 품목 수에 쿼리 수가 묶이지 않는다."""
+    from sales.models import Shipment, ShipmentLine
+
+    for sku in (TWL, MUG, PLW, BSK, PLT):
+        receive_direct(sku, 20)
+    sign_in(browser, "admin-a")
+    small = make_order(ORG_A_ID, [(TWL, 1)], status="SHIPPED", version=3)
+    large = make_order(ORG_A_ID, [(TWL, 1), (MUG, 2), (PLW, 3), (BSK, 4), (PLT, 5)], status="SHIPPED", version=3)
+    count_small = query_count(browser, f"{BASE_A}orders/{small.id}/")
+    # 같은 주문에 출고 건을 더 붙여도(부분 출고가 생기는 2.0 이후의 모양) 쿼리 수는 같다.
+    first = Shipment.objects.get(order=large)
+    for number in range(2, 5):
+        extra = Shipment.objects.create(
+            org_id=ORG_A_ID, shipment_no=f"SH-2026-9000{number:02d}", order=large, shipped_at=first.shipped_at,
+            shipped_by_user=first.shipped_by_user,
+        )
+        for line in large.lines.all():
+            ShipmentLine.objects.create(org_id=ORG_A_ID, shipment=extra, order_line=line, quantity=1)
+    assert query_count(browser, f"{BASE_A}orders/{large.id}/") == count_small == 7  # 위 6개에 출고 품목
+    assert len(browser.get(f"{BASE_A}orders/{large.id}/").json()["shipments"]) == 4
 
 
 # ---------- stock-movements: 주문 출처 ----------

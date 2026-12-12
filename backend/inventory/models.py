@@ -102,6 +102,12 @@ class StockMovement(models.Model):
     order_line = models.ForeignKey(
         "sales.OrderLine", null=True, on_delete=models.PROTECT, db_constraint=False, db_index=False
     )
+    # 2.0 기능 6: SHIP 행이 속한 출고 건. 열은 shipment_id이고 db_constraint=False라 Django는 단일 열 FK를 만들지 않는다.
+    # 무결성은 복합 FK stock_movement_org_shipment_fk(inventory 0008의 RunSQL)가 조직 격리까지 맡는다.
+    # "SHIP은 출고 건이 있다" CHECK는 이 이슈에 없다(배포가 DB를 되돌리지 않아 옛 코드의 출고가 막히므로 반품 이슈가 건다, 2.0 계획 E2-3).
+    shipment = models.ForeignKey(
+        "sales.Shipment", null=True, on_delete=models.PROTECT, db_constraint=False, db_index=False
+    )
     # ADJUST에만 있다(stock_movement_adjust_detail). 사유 「기타」는 메모가 꼭 있다.
     adjust_reason = models.CharField(max_length=16, null=True)
     adjust_note = models.CharField(max_length=MAX_ADJUST_NOTE, null=True)
@@ -169,10 +175,16 @@ class StockMovement(models.Model):
                 condition=models.Q(receipt__isnull=False),
                 name="stock_movement_receipt_type_uniq",
             ),
+            # RESERVE와 RELEASE는 품목 행당 하나다. SHIP은 출고 건마다 하나라서 아래 유일 제약이 따로 맡는다(2.0 계획 E2-4).
             models.UniqueConstraint(
                 fields=["org", "order_line", "type"],
-                condition=models.Q(order_line__isnull=False),
+                condition=models.Q(type__in=["RESERVE", "RELEASE"]),
                 name="stock_movement_order_line_type_uniq",
+            ),
+            models.UniqueConstraint(
+                fields=["org", "order_line", "shipment"],
+                condition=models.Q(type="SHIP"),
+                name="stock_movement_ship_uniq",
             ),
         ]
         indexes = [

@@ -4,12 +4,14 @@ import datetime
 import uuid
 
 from catalog.models import Product
+from django.db.models import Sum
 from django.utils import timezone
 
+from config.numbering import next_sequence_no
 from inventory.models import MovementType, StockBalance, StockMovement
 from inventory.services import next_receipt_no
 from organizations.models import Membership, Role
-from sales.models import OrderLine, OrderStatus, SalesOrder
+from sales.models import OrderLine, OrderStatus, SalesOrder, Shipment, ShipmentLine
 
 T_ORDER = datetime.datetime(2026, 12, 2, 9, 0, 0, tzinfo=datetime.timezone.utc)
 
@@ -33,6 +35,7 @@ def make_order(
     cancel_note=None,
     customer=None,
     unit_price=1000,
+    shipments=True,
 ):
     """주문과 품목을 만든다.
 
@@ -42,6 +45,9 @@ def make_order(
     customer는 주문에 붙일 Customer(없으면 거래처 없음)다. unit_price는 모든 품목의 판매 단가(1.0 기능 7)이고 기본은 1,000원이다(None이면 단가 없음).
     lines의 항목이 (sku, quantity, unit_price) 세 값이면 그 품목만 그 단가다. ledger=True이면 원장이 말하는 순변화를 잔고에도 반영한다(CHECK를 지키도록 on_hand가 모자라면 올린다).
     정확한 잔고가 필요한 테스트는 호출 뒤에 직접 맞춘다. order_id를 주면 그 UUID가 주문 id다(id 순서를 정해야 할 때).
+    SHIPPED는 출고 건 한 개(번호는 서비스와 같은 규칙, 출고 시각의 UTC 연도), 품목마다 출고 품목 한 행, shipped_quantity = 수량,
+    SHIP 원장 행의 shipment를 함께 만든다. shipments=False이면 출고 건 도입 전(백필 전)의 모양으로 만든다: SHIPPED여도 출고 건이 없고
+    shipped_quantity는 0이며 SHIP 행의 shipment는 비어 있다.
     """
     status = OrderStatus(status)
     if user is None:
@@ -67,6 +73,15 @@ def make_order(
         cancel_note=cancel_note if status == OrderStatus.CANCELLED else None,
         customer=customer,
     )
+    shipment = None
+    if status == OrderStatus.SHIPPED and shipments:
+        shipment = Shipment.objects.create(
+            org_id=org_id,
+            shipment_no=next_sequence_no(Shipment, "shipment_no", "SH", org_id, shipped_at),
+            order=order,
+            shipped_at=shipped_at,
+            shipped_by_user=user,
+        )
     for position, (sku, quantity, *own_price) in enumerate(lines, start=1):
         product = Product.objects.get(org_id=org_id, sku=sku)
         line = OrderLine.objects.create(
@@ -76,7 +91,10 @@ def make_order(
             quantity=quantity,
             position=position,
             unit_price=own_price[0] if own_price else unit_price,
+            shipped_quantity=quantity if shipment is not None else 0,
         )
+        if shipment is not None:
+            ShipmentLine.objects.create(org_id=org_id, shipment=shipment, order_line=line, quantity=quantity)
         if status == OrderStatus.DRAFT or not ledger:
             continue
         add_movement(order, line, MovementType.RESERVE, 0, quantity, user, confirmed_at)
@@ -84,7 +102,7 @@ def make_order(
         balance.reserved += quantity
         balance.on_hand = max(balance.on_hand, balance.reserved)
         if status == OrderStatus.SHIPPED:
-            add_movement(order, line, MovementType.SHIP, -quantity, -quantity, user, shipped_at)
+            add_movement(order, line, MovementType.SHIP, -quantity, -quantity, user, shipped_at, shipment=shipment)
             balance.reserved -= quantity
             balance.on_hand = max(balance.on_hand - quantity, balance.reserved)
         if status == OrderStatus.CANCELLED:
@@ -94,7 +112,7 @@ def make_order(
     return order
 
 
-def add_movement(order, line, movement_type, on_hand_delta, reserved_delta, user, occurred_at):
+def add_movement(order, line, movement_type, on_hand_delta, reserved_delta, user, occurred_at, shipment=None):
     return StockMovement.objects.create(
         org_id=order.org_id,
         product_id=line.product_id,
@@ -104,4 +122,63 @@ def add_movement(order, line, movement_type, on_hand_delta, reserved_delta, user
         actor_user=user,
         occurred_at=occurred_at,
         order_line=line,
+        shipment=shipment,
     )
+
+
+def assert_books_balance(org_id=None):
+    """재고 쓰기 시나리오의 끝에서 부르는 원장 불변식(2.0 계획 E2-26). org_id가 없으면 모든 조직을 본다.
+
+    1. 상품마다 잔고 on_hand, reserved = 원장 변화량 합계.
+    2. 주문 품목마다 RESERVE는 DRAFT가 아니면 정확히 1행(DRAFT는 0행)이고 RESERVE = SHIP + RELEASE + 남은 예약이다.
+       남은 예약은 CONFIRMED, PARTIALLY_SHIPPED에서 quantity - shipped_quantity, 그 밖의 상태는 0이다.
+    3. shipped_quantity = SHIP 합계 = 그 품목의 출고 품목 수량 합계이고, SHIPPED 주문은 모든 품목이 전량 출고돼 있다.
+    4. RETURN 합계는 SHIP 합계를 넘지 않는다.
+    5. SHIP 원장 행은 출고 건이 있고, (품목, 출고 건)마다 출고 품목 수량 = SHIP -on_hand_delta 합계이며 출고 품목은 출고 건과 같은 주문의 품목이다.
+    6. 출고 건은 출고 품목이 하나 이상 있다.
+    """
+    scope = {} if org_id is None else {"org_id": org_id}
+    for balance in StockBalance.objects.filter(**scope):
+        total = StockMovement.objects.filter(org_id=balance.org_id, product_id=balance.product_id).aggregate(
+            on_hand=Sum("on_hand_delta"), reserved=Sum("reserved_delta")
+        )
+        assert (balance.on_hand, balance.reserved) == (total["on_hand"] or 0, total["reserved"] or 0), balance
+
+    for line in OrderLine.objects.filter(**scope).select_related("order"):
+        rows = StockMovement.objects.filter(order_line=line)
+
+        def total(movement_type, column):
+            return rows.filter(type=movement_type).aggregate(total=Sum(column))["total"] or 0
+
+        reserve_rows = rows.filter(type=MovementType.RESERVE).count()
+        reserved = total(MovementType.RESERVE, "reserved_delta")
+        shipped = -total(MovementType.SHIP, "on_hand_delta")
+        released = -total(MovementType.RELEASE, "reserved_delta")
+        returned = total("RETURN", "on_hand_delta")
+        line_shipments = ShipmentLine.objects.filter(order_line=line).aggregate(total=Sum("quantity"))["total"] or 0
+        status = line.order.status
+        assert reserve_rows == (0 if status == OrderStatus.DRAFT else 1), line
+        remaining = line.quantity - line.shipped_quantity if status in ("CONFIRMED", "PARTIALLY_SHIPPED") else 0
+        assert reserved == shipped + released + remaining, (line, reserved, shipped, released, remaining)
+        assert line.shipped_quantity == shipped == line_shipments, (line, line.shipped_quantity, shipped, line_shipments)
+        if status == OrderStatus.SHIPPED:
+            assert line.shipped_quantity == line.quantity, line
+        assert returned <= shipped, line
+
+    for movement in StockMovement.objects.filter(type=MovementType.SHIP, **scope):
+        assert movement.shipment_id is not None, movement
+    pairs = (
+        StockMovement.objects.filter(type=MovementType.SHIP, **scope)
+        .values("order_line_id", "shipment_id")
+        .annotate(total=Sum("on_hand_delta"))
+    )
+    ledger_by_pair = {(row["order_line_id"], row["shipment_id"]): -row["total"] for row in pairs}
+    shipment_by_pair = {
+        (row.order_line_id, row.shipment_id): row.quantity for row in ShipmentLine.objects.filter(**scope)
+    }
+    assert shipment_by_pair == ledger_by_pair
+
+    for shipment in Shipment.objects.filter(**scope).prefetch_related("lines__order_line"):
+        lines = list(shipment.lines.all())
+        assert lines, shipment
+        assert all(item.order_line.order_id == shipment.order_id for item in lines), shipment
