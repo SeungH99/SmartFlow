@@ -245,6 +245,29 @@ def out_of_stock(org_id):
     return {"count": balances.count(), "rows": rows}
 
 
+def low_stock(org_id):
+    """판매 가능이 1 이상이고 안전재고보다 작은 사용 중 상품, 판매 가능이 적은 순(2.0 기능 3).
+
+    판매 가능 0은 위 out_of_stock이 맡아 같은 상품이 두 영역에 뜨지 않는다(3-D). 안전재고 0(사용 안 함)은 판매 가능 >= 1 < 0이 거짓이라 자연히 빠지고,
+    safety_stock > 0 조건은 읽는 사람을 위해 둔다. 조직으로 좁힌 조인 쿼리이며 별도 인덱스와 복제 열은 두지 않는다(E2-28, 측정은 README).
+    """
+    balances = (
+        StockBalance.objects.filter(org_id=org_id, product__is_active=True, product__safety_stock__gt=0)
+        .alias(available=F("on_hand") - F("reserved"))
+        .filter(available__gte=1, available__lt=F("product__safety_stock"))
+    )
+    page = balances.select_related("product").order_by("available", "product__sku", "product_id")[:AREA_ROWS]
+    rows = [
+        {
+            "product": {"id": str(balance.product_id), "sku": balance.product.sku, "name": balance.product.name},
+            "available": balance.on_hand - balance.reserved,
+            "safety_stock": balance.product.safety_stock,
+        }
+        for balance in page
+    ]
+    return {"count": balances.count(), "rows": rows}
+
+
 def build_dashboard(org_id, role, period, request_id):
     """응답 본문. 영역 하나가 실패해도(집계 오류) 나머지는 그대로 보내고 실패한 영역만 unavailable로 알린다."""
     now = current_time()
@@ -297,6 +320,8 @@ def build_dashboard(org_id, role, period, request_id):
         areas = {}
         if role in (Role.ADMIN, Role.WAREHOUSE):
             areas["awaiting_ship"] = section("awaiting_ship", lambda: awaiting_ship(org_id))
+        # 영역 순서는 화면(S09)이 역할별로 정한다. 재고 부족은 모든 역할이 본다(2.0 기능 3).
+        areas["low_stock"] = section("low_stock", lambda: low_stock(org_id))
         areas["out_of_stock"] = section("out_of_stock", lambda: out_of_stock(org_id))
         if role in MONEY_ROLES:
             areas["drafts"] = section("drafts", lambda: drafts(org_id))

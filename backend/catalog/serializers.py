@@ -22,6 +22,8 @@ class ProductRowSerializer(serializers.Serializer):
     default_price = serializers.IntegerField(read_only=True, allow_null=True)
     # 기본 매입가(정수 원, 없으면 null). 입고에서 매입 단가를 생략하면 이 값을 쓴다.
     default_cost = serializers.IntegerField(read_only=True, allow_null=True)
+    # 2.0 기능 3: 안전재고(개). 0이면 재고 부족 알림을 쓰지 않는다.
+    safety_stock = serializers.IntegerField(read_only=True)
     # 입고, 주문 품목, 재고 이동 중 하나라도 있으면 true: SKU가 잠기고 삭제할 수 없다.
     has_history = serializers.BooleanField(read_only=True)
     created_at = UtcDateTimeField(read_only=True)

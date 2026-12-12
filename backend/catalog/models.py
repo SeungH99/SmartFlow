@@ -23,6 +23,9 @@ class Product(models.Model):
     default_price = models.BigIntegerField(null=True)
     # 기본 매입가(정수 원, 선택). 입고에서 매입 단가를 생략하면 이 값을 쓴다. 기본 판매가와 따로 둔다(판매가로 매입을 채우면 매출과 매입 비교가 틀어진다).
     default_cost = models.BigIntegerField(null=True)
+    # 2.0 기능 3: 안전재고(개). 0이면 재고 부족 알림을 쓰지 않는다. 판매 가능(on_hand - reserved)이 이 값보다 작으면 부족이다.
+    # db_default 0: 배포 중 이전 코드가 이 열을 모른 채 상품을 만들어도 INSERT가 통한다(배포 스크립트는 DB를 되돌리지 않는다).
+    safety_stock = models.IntegerField(default=0, db_default=0)
 
     class Meta:
         indexes = [
@@ -46,6 +49,11 @@ class Product(models.Model):
             models.CheckConstraint(
                 condition=models.Q(default_cost__isnull=True) | models.Q(default_cost__gte=0),
                 name="product_default_cost_nonnegative",
+            ),
+            # 안전재고는 0 이상이고 재고 수량 상한(inventory.models.STOCK_LIMIT, int4 최댓값)을 넘지 않는다.
+            models.CheckConstraint(
+                condition=models.Q(safety_stock__gte=0) & models.Q(safety_stock__lte=2147483647),
+                name="product_safety_stock_range",
             ),
         ]
 

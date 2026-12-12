@@ -122,7 +122,7 @@ def fingerprint():
         "orders": orders,
         "shipments": shipments,
         "receipts": receipts,
-        "default_prices": sorted(Product.objects.values_list("org_id", "sku", "default_price", "default_cost")),
+        "default_prices": sorted(Product.objects.values_list("org_id", "sku", "default_price", "default_cost", "safety_stock")),
         "balances": {org_id: balances_of(org_id) for org_id in BALANCES},
         "movement_types": sorted(
             Counter(StockMovement.objects.values_list("org_id", "type")).items(), key=lambda item: str(item)
@@ -639,6 +639,52 @@ def test_reset_restores_the_default_costs_a_visitor_changed():
 
     assert Product.objects.get(org_id=ORG_A_ID, sku="TWL-4080-GY").default_cost == 5600
     assert Product.objects.get(org_id=ORG_A_ID, sku="MUG-350-CR").default_cost == 4700
+
+
+def test_reset_restores_the_safety_stocks_a_visitor_changed(evidence):
+    reset()
+    Product.objects.filter(org_id=ORG_A_ID, sku="MUG-350-CR").update(safety_stock=0)
+    Product.objects.filter(org_id=ORG_A_ID, sku="TWL-4080-GY").update(safety_stock=9999)
+    Product.objects.filter(org_id=ORG_B_ID, sku="MAT-6090-GR").update(safety_stock=1)
+
+    reset()
+
+    seeded = {
+        (org_id, product.sku): product.safety_stock
+        for org_id in (ORG_A_ID, ORG_B_ID)
+        for product in Product.objects.filter(org_id=org_id)
+    }
+    for key, org_id in (("a", ORG_A_ID), ("b", ORG_B_ID)):
+        for sku, _ in reset_demo.DEMO_PRODUCTS[key]:
+            assert seeded[(org_id, sku)] == reset_demo.DEMO_SAFETY_STOCK[key].get(sku, 0)
+    evidence(
+        "I2h",
+        "reset_demo는 방문자가 바꾼 안전재고를 시드 값으로 되돌린다",
+        "MUG-350-CR 50, TWL-4080-GY 50, MAT-6090-GR(b) 10",
+        f"MUG-350-CR {seeded[(ORG_A_ID, 'MUG-350-CR')]}, TWL-4080-GY {seeded[(ORG_A_ID, 'TWL-4080-GY')]}, "
+        f"MAT-6090-GR(b) {seeded[(ORG_B_ID, 'MAT-6090-GR')]}",
+    )
+
+
+def test_the_demo_scenario_ends_with_low_stock_rows_to_show():
+    """시나리오가 끝난 잔고에서 재고 부족 영역과 S03의 [부족] 토글이 비지 않는다(판매 불가 RUG, MAT는 부족 영역이 아니라 판매 불가 영역이 맡는다)."""
+    from dashboard import services as dashboard_services
+
+    reset()
+
+    low_a = dashboard_services.low_stock(ORG_A_ID)
+    low_b = dashboard_services.low_stock(ORG_B_ID)
+    assert [(row["product"]["sku"], row["available"], row["safety_stock"]) for row in low_a["rows"]] == [
+        ("BSK-RTN-M", 2, 5),
+        ("MUG-350-CR", 45, 50),
+    ]
+    assert [(row["product"]["sku"], row["available"], row["safety_stock"]) for row in low_b["rows"]] == [("TWL-4080-GY", 30, 40)]
+    flagged = {
+        balance.product.sku
+        for balance in StockBalance.objects.filter(org_id=ORG_A_ID, product__safety_stock__gt=0).select_related("product")
+        if balance.on_hand - balance.reserved < balance.product.safety_stock
+    }
+    assert flagged == {"BSK-RTN-M", "MUG-350-CR", "RUG-120-NV"}
 
 
 def test_seed_demo_fills_only_missing_default_prices_and_makes_no_transactions():

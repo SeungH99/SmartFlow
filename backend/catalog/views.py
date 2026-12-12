@@ -13,6 +13,7 @@ from config.money import check_unit_amount
 from config.pagination import DATETIME, STR, UUID, Keyset, KeysetPagination
 from config.query_params import is_storable_text, parse_uuid, read_search_text, read_sku_prefix
 from idempotency.service import read_idempotency_key, run_idempotent
+from inventory.models import STOCK_LIMIT
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
 from organizations.models import Role
 
@@ -69,18 +70,20 @@ def read_name(value, errors):
 def read_product_body(data, *, creating):
     """상품 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). 오류는 모아서 한 번에 InvalidInput(JSON Pointer)으로 낸다.
 
-    등록은 sku와 name이 모두 필요하다. 수정은 sku, name, is_active, default_price, default_cost 중 하나 이상을 받고 보낸 것만 돌려준다.
+    등록은 sku와 name이 모두 필요하다. 수정은 sku, name, is_active, default_price, default_cost, safety_stock 중 하나 이상을 받고 보낸 것만 돌려준다.
     is_active는 JSON 불리언만 받는다. default_price(1.0 기능 7, 선택)는 정수 원이거나 null(기본 판매가 없음)이다.
     default_cost(기본 매입가, 선택)도 같다: 정수 원이거나 null(없음)이다.
     등록은 default_price, default_cost가 없거나 null이면 값에 넣지 않는다(없음). 수정은 null도 값에 넣는다(지움). 키를 보내지 않으면 그대로다.
+    safety_stock(2.0 기능 3, 선택)은 0 이상 STOCK_LIMIT 이하의 JSON 정수다(0이 사용 안 함). null은 받지 않는다(지움이 아니라 0이 사용 안 함이다).
+    보낸 때만 값에 넣는다: 이 값이 있는 요청만 해시가 달라지므로 안전재고 기능 전에 저장된 키(수정은 {name} 같은 본문)의 재시도가 그대로 재생된다.
     """
     if not isinstance(data, dict):
         raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
 
     allowed = (
-        ("sku", "name", "default_price", "default_cost")
+        ("sku", "name", "default_price", "default_cost", "safety_stock")
         if creating
-        else ("sku", "name", "is_active", "default_price", "default_cost")
+        else ("sku", "name", "is_active", "default_price", "default_cost", "safety_stock")
     )
     errors = [
         {"field": pointer(str(key).replace("~", "~0").replace("/", "~1")), "message": "허용하지 않는 항목입니다."}
@@ -116,6 +119,14 @@ def read_product_body(data, *, creating):
             default_cost = check_unit_amount(data["default_cost"], "기본 매입가", "/default_cost", errors)
             if default_cost is not None:
                 values["default_cost"] = default_cost
+    if "safety_stock" in data:
+        safety_stock = data["safety_stock"]
+        if type(safety_stock) is not int:
+            errors.append({"field": "/safety_stock", "message": "안전재고는 개수(정수)로 입력하세요."})
+        elif not 0 <= safety_stock <= STOCK_LIMIT:
+            errors.append({"field": "/safety_stock", "message": "안전재고는 0 이상 2,147,483,647 이하로 입력하세요."})
+        else:
+            values["safety_stock"] = safety_stock
     if "is_active" in data and not creating:
         if type(data["is_active"]) is not bool:
             errors.append({"field": "/is_active", "message": "사용 여부는 true 또는 false로 입력하세요."})
@@ -183,7 +194,12 @@ class ProductList(OrganizationScopedMixin, ListAPIView):
 
         def work():
             product = services.create_product(
-                self.organization_id, values["sku"], values["name"], values.get("default_price"), values.get("default_cost")
+                self.organization_id,
+                values["sku"],
+                values["name"],
+                values.get("default_price"),
+                values.get("default_cost"),
+                values.get("safety_stock", 0),
             )
             return 201, row_body(self.organization_id, product.id)
 

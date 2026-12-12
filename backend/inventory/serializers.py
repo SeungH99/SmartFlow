@@ -18,9 +18,17 @@ class StockBalanceSerializer(serializers.Serializer):
     default_price = serializers.IntegerField(source="product.default_price", read_only=True, allow_null=True)
     # 입고 화면이 SKU를 고르면 매입 단가를 채우는 기본 매입가(없으면 null).
     default_cost = serializers.IntegerField(source="product.default_cost", read_only=True, allow_null=True)
+    # 2.0 기능 3: 안전재고(0이면 알림 없음)와 서버가 계산한 부족 여부. 화면은 이 값을 다시 계산하지 않는다.
+    safety_stock = serializers.IntegerField(source="product.safety_stock", read_only=True)
+    is_low_stock = serializers.SerializerMethodField()
 
     def get_available(self, balance):
         return balance.on_hand - balance.reserved
+
+    def get_is_low_stock(self, balance):
+        """판매 가능이 안전재고보다 작은 사용 중 상품(3-A: 같으면 부족이 아니다). 안전재고 0은 사용 안 함이라 판매 가능이 0 이상이면 절대 참이 아니다."""
+        product = balance.product
+        return product.is_active and balance.on_hand - balance.reserved < product.safety_stock
 
 
 class ActorSerializer(serializers.Serializer):
