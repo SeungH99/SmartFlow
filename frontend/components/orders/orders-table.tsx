@@ -149,9 +149,9 @@ export function OrderRow({ order, orgId, onOpenOrder, selection, selected = fals
         <StatusBadge status={order.status} />
         <KoreaTime value={order.updatedAt} style="list" className="block pt-1 text-caption leading-4 text-muted md:hidden" />
       </TableCell>
-      {/* 거래처와 원본 주문번호 열은 th 폭(180px, 170px)을 바라는 폭으로 두되 max-w-0 + min-w로 바닥(112px, 96px)까지 줄어든다. 긴 번호는 한 줄 말줄임이고
+      {/* 거래처와 원본 주문번호 열은 th 폭(180px, 170px)을 바라는 폭으로 두되 max-w-0 + min-w로 바닥(둘 다 96px)까지 줄어든다. 긴 번호는 한 줄 말줄임이고
           전체는 title이다. 원본 주문번호 열이 늘어 900px에서 고정 열 폭의 합이 본문을 넘었으므로(a19 회귀 방지) 두 열이 먼저 줄고 품목 열의 바닥(min-w-40)은 지킨다. */}
-      <TableCell className="w-45 max-w-0 min-w-28 truncate text-default max-md:hidden" title={customerName ?? undefined}>
+      <TableCell className="w-45 max-w-0 min-w-24 truncate text-default max-md:hidden" title={customerName ?? undefined}>
         {customerName ?? (
           <span className="text-muted">
             <span aria-hidden="true">-</span>
