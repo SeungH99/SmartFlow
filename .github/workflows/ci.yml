@@ -3,7 +3,8 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # develop은 로드맵(예: 2.0)을 모으는 통합 브랜치다. 이슈 PR이 develop에 병합된 뒤의 상태도 검사한다. 배포는 main의 CI만 한다(deploy.yml).
+    branches: [main, develop]
   workflow_dispatch:
     inputs:
       repeat:
