@@ -148,16 +148,16 @@ async function openCancel(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("the buttons by role and status", () => {
-  test("CONFIRMED: ADMIN has [확정 취소] and [전체 출고], SALES only [확정 취소], WAREHOUSE only [전체 출고]", async () => {
+  test("CONFIRMED: ADMIN has [확정 취소] and [출고], SALES only [확정 취소], WAREHOUSE only [출고]", async () => {
     // The ship button holds its busy label too (it only shows while the request is in the air): the first label is the name.
     const names = () => screen.getAllByRole("button").map((button) => (button.querySelector("[data-slot=button-label]") ?? button).textContent);
     const admin = render(tree("ADMIN"));
     await loaded();
-    expect(names()).toEqual(["확정 취소", "전체 출고"]);
-    // [확정 취소] is a plain button with the danger ink; the one accent of the page is [전체 출고].
+    expect(names()).toEqual(["확정 취소", "출고"]);
+    // [확정 취소] is a plain button with the danger ink; the one accent of the page is [출고].
     expect(pageButton("확정 취소").className).toContain("text-danger-text");
     expect(pageButton("확정 취소").className).not.toContain("bg-accent");
-    expect(pageButton("전체 출고").className).toContain("bg-accent");
+    expect(pageButton("출고").className).toContain("bg-accent");
     admin.unmount();
 
     const sales = render(tree("SALES"));
@@ -167,7 +167,7 @@ describe("the buttons by role and status", () => {
 
     render(tree("WAREHOUSE"));
     await loaded();
-    expect(names()).toEqual(["전체 출고"]);
+    expect(names()).toEqual(["출고"]);
   });
 
   test("DRAFT: [초안 삭제] for ADMIN and SALES (danger ink, trash icon), nothing for WAREHOUSE", async () => {
@@ -238,7 +238,7 @@ describe("확정 취소 대화상자", () => {
     const confirm = within(dialog).getByRole("button", { name: "확정 취소" });
     expect(document.activeElement).toBe(back);
     expect(confirm.className).toContain("bg-danger-solid");
-    expect(within(dialog).queryByRole("button", { name: /^(전체 출고|초안)/ })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /^(출고|초안)/ })).toBeNull();
   });
 
   test("Esc and [돌아가기] close it without sending and return the focus to [확정 취소]", async () => {
@@ -298,7 +298,7 @@ describe("확정 취소 대화상자", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("주문 SO-2026-001284 취소됨");
     expect(slot("order-state-line")!.textContent).toBe("버전 6 · 확정 취소 2026-12-10 09:41 · 이하준");
     expect(slot("cancel-note-line")!.textContent).toContain("거래처 요청으로 납기 변경");
-    // [확정 취소] and [전체 출고] are gone; [다시 작성] is there. The focus is on the alert.
+    // [확정 취소] and [출고] are gone; [다시 작성] is there. The focus is on the alert.
     expect(screen.queryByRole("button", { name: "확정 취소" })).toBeNull();
     expect(screen.getByRole("button", { name: "다시 작성" })).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(alert));
@@ -470,9 +470,9 @@ describe("another write on the same order holds [확정 취소] and [초안 삭�
     render(tree("ADMIN"));
     await loaded();
     api.apiWrite.mockResolvedValue(lost);
-    await user.click(screen.getByRole("button", { name: "전체 출고" }));
-    const dialog = await screen.findByRole("dialog", { name: "주문 전체 출고" });
-    await user.click(await within(dialog).findByRole("button", { name: "전체 출고 기록" }));
+    await user.click(screen.getByRole("button", { name: "출고" }));
+    const dialog = await screen.findByRole("dialog", { name: "주문 출고" });
+    await user.click(await within(dialog).findByRole("button", { name: "출고" }));
     await waitFor(() => expect(slot("pending-order-alert")).not.toBeNull());
     expect((screen.getByRole("button", { name: "확정 취소" }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -483,9 +483,9 @@ describe("another write on the same order holds [확정 취소] and [초안 삭�
     await loaded();
     let release: (result: ApiResult) => void = () => {};
     api.apiWrite.mockImplementation(() => new Promise<ApiResult>((resolve) => (release = resolve)));
-    await user.click(screen.getByRole("button", { name: "전체 출고" }));
-    const dialog = await screen.findByRole("dialog", { name: "주문 전체 출고" });
-    await user.click(await within(dialog).findByRole("button", { name: "전체 출고 기록" }));
+    await user.click(screen.getByRole("button", { name: "출고" }));
+    const dialog = await screen.findByRole("dialog", { name: "주문 출고" });
+    await user.click(await within(dialog).findByRole("button", { name: "출고" }));
     await waitFor(() => expect(api.apiWrite).toHaveBeenCalled());
     expect(pageButton("확정 취소").disabled).toBe(true);
     release(lost);
@@ -522,7 +522,7 @@ describe("another write on the same order holds [확정 취소] and [초안 삭�
     release(lost);
   });
 
-  test("a cancel in the air holds [전체 출고] (and its unknown result keeps it held)", async () => {
+  test("a cancel in the air holds [출고] (and its unknown result keeps it held)", async () => {
     const user = userEvent.setup();
     render(tree("ADMIN"));
     await loaded();
@@ -531,10 +531,10 @@ describe("another write on the same order holds [확정 취소] and [초안 삭�
     const dialog = await openCancel(user);
     await user.click(within(dialog).getByRole("button", { name: "확정 취소" }));
     await waitFor(() => expect(api.apiWrite).toHaveBeenCalled());
-    expect(pageButton("전체 출고").disabled).toBe(true);
+    expect(pageButton("출고").disabled).toBe(true);
     release(lost);
     await waitFor(() => expect(slot("pending-order-alert")).not.toBeNull());
-    expect((screen.getByRole("button", { name: "전체 출고" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "출고" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   test("a delete in the air holds [주문 확정] and the editor", async () => {

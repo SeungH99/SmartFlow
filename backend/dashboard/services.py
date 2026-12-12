@@ -220,8 +220,10 @@ def _order_rows(queryset, kind):
 
 
 def awaiting_ship(org_id):
-    """확정된 주문, 확정이 오래된 순(1-4)."""
-    orders = SalesOrder.objects.filter(org_id=org_id, status=OrderStatus.CONFIRMED)
+    """출고 대기 주문: 확정과 일부 출고(남은 수량이 있다, 2.0 계획 E2-12), 확정이 오래된 순(1-4). 행의 status가 둘을 가른다."""
+    orders = SalesOrder.objects.filter(
+        org_id=org_id, status__in=(OrderStatus.CONFIRMED, OrderStatus.PARTIALLY_SHIPPED)
+    )
     return {"count": orders.count(), "rows": _order_rows(orders.order_by("confirmed_at", "id"), "awaiting_ship")}
 
 

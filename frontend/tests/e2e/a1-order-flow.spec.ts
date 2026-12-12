@@ -89,16 +89,17 @@ test("A1: 입고 1 -> 초안 -> 확정 -> 출고, 재고 1/0/1 -> 1/1/0 -> 0/0/0
   // 1/1/0: 실재고 1, 예약 1, 판매 가능 0("판매 불가" 배지).
   await expectStock(sales, product, { onHand: 1, reserved: 1, available: 0 });
 
-  // ---- 4. 창고 담당: 확정 주문 목록에서 이 주문을 열어 전체 출고한다 ----
+  // ---- 4. 창고 담당: 확정 주문 목록에서 이 주문을 열어 출고한다 ----
   // 로그인 직후의 확정 필터 목록에서 주문 번호 링크를 눌러 상세로 들어간다.
   await warehouse.goto(`${orgBase}/orders?status=CONFIRMED`);
   await warehouse.getByRole("link", { name: orderNo! }).click();
   await expect(warehouse).toHaveURL(orderUrl);
-  await warehouse.getByRole("button", { name: "전체 출고" }).click();
-  const dialog = warehouse.getByRole("dialog", { name: "주문 전체 출고" });
+  await warehouse.getByRole("button", { name: "출고", exact: true }).click();
+  const dialog = warehouse.getByRole("dialog", { name: "주문 출고" });
   await expect(dialog).toContainText(`${orderNo} · 품목 1개`);
-  await expect(dialog.getByRole("row", { name: new RegExp(`${sku}.* 1$`) })).toBeVisible();
-  await dialog.getByRole("button", { name: "전체 출고 기록" }).click();
+  // 2.0 I-4: 출고 수량 칸의 기본값은 잔량 전부라 그대로 누르면 전량 출고다.
+  await expect(dialog.getByRole("textbox", { name: `${sku} 출고 수량` })).toHaveValue("1");
+  await dialog.getByRole("button", { name: "출고", exact: true }).click();
 
   // 출고 결과: 주문 상태와 알림, 주문 이력 두 줄(출고가 위, 확정 예약이 아래).
   await expect(warehouse.getByRole("heading", { level: 1, name: `주문 ${orderNo} 출고 완료` })).toBeVisible();

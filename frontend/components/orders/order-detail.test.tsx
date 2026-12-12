@@ -207,7 +207,7 @@ describe("the order and its buttons by role", () => {
     expect(cell.getAttribute("title")).toBe(cell.textContent);
   });
 
-  test("a CONFIRMED order: [전체 출고] for ADMIN and WAREHOUSE (it opens the ship dialog, ship-dialog.test.tsx), only [확정 취소] for SALES", async () => {
+  test("a CONFIRMED order: [출고] for ADMIN and WAREHOUSE (it opens the ship dialog, ship-dialog.test.tsx), only [확정 취소] for SALES", async () => {
     current = orderBody({ status: "CONFIRMED", version: 5, confirmed_at: "2026-12-01T07:40:00Z" });
     movements = [reserve(1, 120), reserve(3, 5)];
     const user = userEvent.setup();
@@ -216,13 +216,13 @@ describe("the order and its buttons by role", () => {
     expect(slot("order-state-line")!.textContent).toBe("버전 5 · 확정 2026-12-01 16:40");
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("주문 SO-2026-001286 확정");
     expect(screen.queryByRole("dialog")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "전체 출고" }));
-    expect(await screen.findByRole("dialog", { name: "주문 전체 출고" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "출고" }));
+    expect(await screen.findByRole("dialog", { name: "주문 출고" })).toBeTruthy();
     view.unmount();
 
     const admin = render(tree("ADMIN"));
     await loaded();
-    expect(screen.getByRole("button", { name: "전체 출고" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "출고" })).toBeTruthy();
     admin.unmount();
 
     render(tree("SALES"));
@@ -235,7 +235,7 @@ describe("the order and its buttons by role", () => {
     current = orderBody({ status: "SHIPPED", version: 6, shipped_at: "2026-12-03T05:20:00Z" });
     render(tree("ADMIN"));
     await loaded();
-    expect(slot("order-state-line")!.textContent).toBe("버전 6 · 출고 2026-12-03 14:20");
+    expect(slot("order-state-line")!.textContent).toBe("버전 6 · 출고 완료 2026-12-03 14:20");
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -294,7 +294,7 @@ describe("the history", () => {
     await waitFor(() => expect(within(history).getByText("이력을 불러오지 못했습니다")).toBeTruthy());
     // The order itself is whole.
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("주문 SO-2026-001286 확정");
-    expect(screen.getByRole("button", { name: "전체 출고" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "출고" })).toBeTruthy();
     expect(screen.getByRole("heading", { level: 2, name: "품목 2개" })).toBeTruthy();
 
     movementsResult = null;
@@ -1201,7 +1201,7 @@ describe("unit price and amount", () => {
     await loaded();
     expect(screen.queryByRole("textbox")).toBeNull();
     const table = screen.getByRole("table");
-    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["#", "SKU", "상품", "수량", "단가", "금액"]);
+    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["#", "SKU", "상품", "수량", "출고", "단가", "금액"]);
     expect(within(table).getByText("8,900원").className).toContain("num");
     expect(within(table).getByText("1,068,000원").className).toContain("text-strong");
     expect(within(totalOf()).getByText("2,028,000원").className).toContain("text-strong");
@@ -1237,7 +1237,8 @@ describe("unit price and amount", () => {
     render(tree("SALES"));
     const cards = await screen.findByRole("list", { name: "품목 목록" });
     const card = within(cards).getAllByRole("listitem")[0];
-    expect(within(card).getByText("8,900원")).toBeTruthy();
+    // 2.0 I-4 (SB-ERP-S07-390-partial 2번): a confirmed order's card has two lines, 「수량 n · 출고 n · 단가」 and the amount at the right.
+    expect(card.textContent).toContain("수량 120 · 출고 - · 8,900원");
     expect(within(card).getByText("1,068,000원").className).toContain("text-strong");
     expect(within(totalOf()).getByText("1,068,000원")).toBeTruthy();
   });

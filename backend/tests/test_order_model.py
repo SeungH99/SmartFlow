@@ -32,6 +32,7 @@ pytestmark = pytest.mark.django_db
 CONFIRMED_AT = datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc)
 SHIPPED_AT = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
 CANCELLED_AT = datetime(2026, 12, 8, 3, 0, tzinfo=timezone.utc)
+CLOSED_AT = datetime(2026, 12, 8, 4, 0, tzinfo=timezone.utc)
 
 ORDER_TABLE = "sales_salesorder"
 LINE_TABLE = "sales_orderline"
@@ -41,6 +42,7 @@ NEW_FOREIGN_KEYS = {
     "stock_movement_org_product_order_line_fk",
     "sales_order_org_shipped_by_membership_fk",
     "sales_order_org_cancelled_by_membership_fk",
+    "sales_order_org_closed_by_membership_fk",
     "sales_order_org_customer_fk",
     "order_line_org_order_fk",
     "order_line_org_product_fk",
@@ -232,6 +234,33 @@ def test_order_accepts_cancelled_with_and_without_a_note(world):
     assert row_count(ORDER_TABLE) == 2
 
 
+def test_order_accepts_partially_shipped_and_closed_state_combinations(world):
+    # 2.0 I-4(6-A, 6-D, 6-E): 일부 출고는 확정된 적이 있고 shipped_*가 비어 있다(shipped_*는 완료 출고의 시각과 사람). 종결은 종결 시각과 종결한 사람이 있고 사유 메모는 선택이다.
+    insert(ORDER_TABLE, **order_columns(world.org_a, status="PARTIALLY_SHIPPED", confirmed_at=CONFIRMED_AT))
+    closed = dict(status="CLOSED", confirmed_at=CONFIRMED_AT, closed_at=CLOSED_AT, closed_by_user_id=world.user_a.id)
+    insert(ORDER_TABLE, **order_columns(world.org_a, **closed))
+    insert(ORDER_TABLE, **order_columns(world.org_a, **closed, close_note="거래처가 남은 수량을 취소함"))
+    assert row_count(ORDER_TABLE) == 3
+
+
+def test_order_rejects_closer_without_membership_in_the_organization(world):
+    assert_rejected(
+        ORDER_TABLE,
+        "sales_order_org_closed_by_membership_fk",
+        **order_columns(
+            world.org_a, status="CLOSED", confirmed_at=CONFIRMED_AT, closed_at=CLOSED_AT, closed_by_user_id=world.user_b.id
+        ),
+    )
+
+
+def test_order_status_column_holds_the_longest_status_value(world):
+    # 열 길이는 9에서 32가 됐다(PARTIALLY_SHIPPED는 17자, 2.0 계획 E2-2).
+    insert(ORDER_TABLE, **order_columns(world.org_a, status="PARTIALLY_SHIPPED", confirmed_at=CONFIRMED_AT))
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT character_maximum_length FROM information_schema.columns WHERE table_name = 'sales_salesorder' AND column_name = 'status'")
+        assert cursor.fetchone()[0] == 32
+
+
 INVALID_STATE_ROWS = {
     "DRAFT with confirmed_at": dict(status="DRAFT", confirmed_at=CONFIRMED_AT),
     "DRAFT with shipped_at": dict(status="DRAFT", shipped_at=SHIPPED_AT),
@@ -258,6 +287,34 @@ INVALID_STATE_ROWS = {
     "CANCELLED with shipped_at": dict(
         status="CANCELLED", confirmed_at=CONFIRMED_AT, shipped_at=SHIPPED_AT, cancelled_at=CANCELLED_AT, cancelled_by_user_id="user_a"
     ),
+    "PARTIALLY_SHIPPED without confirmed_at": dict(status="PARTIALLY_SHIPPED"),
+    "PARTIALLY_SHIPPED with shipped_at": dict(status="PARTIALLY_SHIPPED", confirmed_at=CONFIRMED_AT, shipped_at=SHIPPED_AT),
+    "PARTIALLY_SHIPPED with shipped_by_user": dict(status="PARTIALLY_SHIPPED", confirmed_at=CONFIRMED_AT, shipped_by_user_id="user_a"),
+    "PARTIALLY_SHIPPED with cancelled_at": dict(status="PARTIALLY_SHIPPED", confirmed_at=CONFIRMED_AT, cancelled_at=CANCELLED_AT),
+    "PARTIALLY_SHIPPED with closed_at": dict(status="PARTIALLY_SHIPPED", confirmed_at=CONFIRMED_AT, closed_at=CLOSED_AT),
+    "PARTIALLY_SHIPPED with close_note": dict(status="PARTIALLY_SHIPPED", confirmed_at=CONFIRMED_AT, close_note="메모"),
+    "CLOSED with nothing": dict(status="CLOSED"),
+    "CLOSED without confirmed_at": dict(status="CLOSED", closed_at=CLOSED_AT, closed_by_user_id="user_a"),
+    "CLOSED without closed_at": dict(status="CLOSED", confirmed_at=CONFIRMED_AT, closed_by_user_id="user_a"),
+    "CLOSED without closed_by_user": dict(status="CLOSED", confirmed_at=CONFIRMED_AT, closed_at=CLOSED_AT),
+    "CLOSED with shipped_at": dict(
+        status="CLOSED", confirmed_at=CONFIRMED_AT, shipped_at=SHIPPED_AT, closed_at=CLOSED_AT, closed_by_user_id="user_a"
+    ),
+    "CLOSED with shipped_by_user": dict(
+        status="CLOSED", confirmed_at=CONFIRMED_AT, shipped_by_user_id="user_a", closed_at=CLOSED_AT, closed_by_user_id="user_a"
+    ),
+    "CLOSED with cancelled_at": dict(
+        status="CLOSED", confirmed_at=CONFIRMED_AT, closed_at=CLOSED_AT, closed_by_user_id="user_a", cancelled_at=CANCELLED_AT
+    ),
+    "CONFIRMED with closed_at": dict(status="CONFIRMED", confirmed_at=CONFIRMED_AT, closed_at=CLOSED_AT),
+    "CONFIRMED with close_note": dict(status="CONFIRMED", confirmed_at=CONFIRMED_AT, close_note="메모"),
+    "DRAFT with closed_by_user": dict(status="DRAFT", closed_by_user_id="user_a"),
+    "SHIPPED with closed_at": dict(
+        status="SHIPPED", confirmed_at=CONFIRMED_AT, shipped_at=SHIPPED_AT, shipped_by_user_id="user_a", closed_at=CLOSED_AT
+    ),
+    "CANCELLED with closed_at": dict(
+        status="CANCELLED", confirmed_at=CONFIRMED_AT, cancelled_at=CANCELLED_AT, cancelled_by_user_id="user_a", closed_at=CLOSED_AT
+    ),
     "CANCELLED with shipped_by_user": dict(
         status="CANCELLED", confirmed_at=CONFIRMED_AT, shipped_by_user_id="user_a", cancelled_at=CANCELLED_AT, cancelled_by_user_id="user_a"
     ),
@@ -267,7 +324,7 @@ INVALID_STATE_ROWS = {
 @pytest.mark.parametrize("case", list(INVALID_STATE_ROWS), ids=list(INVALID_STATE_ROWS))
 def test_order_rejects_invalid_state_column_combinations(world, case):
     overrides = dict(INVALID_STATE_ROWS[case])
-    for column in ("shipped_by_user_id", "cancelled_by_user_id"):
+    for column in ("shipped_by_user_id", "cancelled_by_user_id", "closed_by_user_id"):
         if overrides.get(column) == "user_a":
             overrides[column] = world.user_a.id
     assert_rejected(ORDER_TABLE, "sales_order_state_columns", **order_columns(world.org_a, **overrides))
@@ -717,3 +774,58 @@ def test_sales_0003_reverse_removes_the_customer_column_and_its_composite_foreig
         columns = {c.name for c in connection.introspection.get_table_description(cursor, ORDER_TABLE)}
     assert "customer_id" in columns
     assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sales_0008_reverse_restores_the_old_status_column_and_checks_and_refuses_while_new_states_exist(world):
+    """2.0 I-4: 되돌리면 상태 열은 다시 9자, 종결 열과 복합 FK는 사라지고 옛 상태 CHECK가 돌아온다. 새 상태의 주문이 있으면 아무것도 바꾸기 전에 멈춘다."""
+    insert(ORDER_TABLE, **order_columns(world.org_a, status="PARTIALLY_SHIPPED", confirmed_at=CONFIRMED_AT, order_no="SO-RAW-PARTIAL"))
+    try:
+        with pytest.raises(RuntimeError, match="SO-RAW-PARTIAL"):
+            call_command("migrate", "sales", "0007", verbosity=0)
+        # 거절은 아무것도 바꾸지 않았다.
+        with connection.cursor() as cursor:
+            columns = {c.name for c in connection.introspection.get_table_description(cursor, ORDER_TABLE)}
+        assert {"closed_at", "closed_by_user_id", "close_note"} <= columns
+        assert "sales_order_org_closed_by_membership_fk" in composite_foreign_keys()
+        assert row_count(ORDER_TABLE) == 1
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM sales_salesorder WHERE order_no = 'SO-RAW-PARTIAL'")
+        call_command("migrate", "sales", "0007", verbosity=0)
+        with connection.cursor() as cursor:
+            columns = {c.name for c in connection.introspection.get_table_description(cursor, ORDER_TABLE)}
+            cursor.execute("SELECT character_maximum_length FROM information_schema.columns WHERE table_name = 'sales_salesorder' AND column_name = 'status'")
+            assert cursor.fetchone()[0] == 9
+            cursor.execute("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'sales_order_state_columns'")
+            old_definition = cursor.fetchone()[0]
+        assert not {"closed_at", "closed_by_user_id", "close_note"} & columns
+        assert "sales_order_org_closed_by_membership_fk" not in composite_foreign_keys()
+        assert "PARTIALLY_SHIPPED" not in old_definition and "closed" not in old_definition
+    finally:
+        call_command("migrate", verbosity=0)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT character_maximum_length FROM information_schema.columns WHERE table_name = 'sales_salesorder' AND column_name = 'status'")
+        assert cursor.fetchone()[0] == 32
+    assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS)
+
+
+def test_rows_the_previous_code_writes_still_satisfy_the_rewritten_checks(world):
+    """배포 창 호환: 옛 코드는 DRAFT, CONFIRMED, SHIPPED, CANCELLED만, closed_* 열을 모르고(INSERT, UPDATE에 나오지 않는다) 쓴다. 그 행은 다시 쓴 CHECK를 그대로 통과한다.
+
+    옛 코드의 전이(CONFIRMED에서 SHIPPED, 확정 취소)를 UPDATE로 그대로 따라 한다.
+    """
+    columns = order_columns(world.org_a, status="CONFIRMED", confirmed_at=CONFIRMED_AT)
+    insert(ORDER_TABLE, **columns)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "UPDATE sales_salesorder SET status = 'SHIPPED', version = version + 1, shipped_at = %s, shipped_by_user_id = %s WHERE id = %s",
+            [SHIPPED_AT, world.user_a.id, columns["id"]],
+        )
+    cancelled = order_columns(world.org_a, status="CONFIRMED", confirmed_at=CONFIRMED_AT)
+    insert(ORDER_TABLE, **cancelled)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "UPDATE sales_salesorder SET status = 'CANCELLED', cancelled_at = %s, cancelled_by_user_id = %s, cancel_note = '메모' WHERE id = %s",
+            [CANCELLED_AT, world.user_a.id, cancelled["id"]],
+        )
+    assert row_count(ORDER_TABLE) == 2

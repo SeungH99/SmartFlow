@@ -25,13 +25,17 @@ export const defaultUnitCost = 600;
 export type CustomerRow = { id: string; name: string; contact_name: string; contact_memo: string; is_active: boolean; created_at: string };
 // safety_stock과 is_low_stock은 2.0 I-2의 값이다(서버가 계산한다).
 export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number; safety_stock: number; is_low_stock: boolean };
-export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED" | "CANCELLED";
+export type OrderStatus = "DRAFT" | "CONFIRMED" | "PARTIALLY_SHIPPED" | "SHIPPED" | "CLOSED" | "CANCELLED";
 export type Order = {
   id: string;
   order_no: string;
   status: OrderStatus;
   version: number;
-  lines: { id: string; product: Product; quantity: number; unit_price: number | null; line_amount: number | null }[];
+  // 2.0 I-4: shipped_quantity는 지금까지 나간 수량(잔량은 quantity - shipped_quantity)이다.
+  lines: { id: string; product: Product; quantity: number; shipped_quantity: number; unit_price: number | null; line_amount: number | null }[];
+  shipments: { id: string; shipment_no: string; lines: { line_id: string; quantity: number }[] }[];
+  closed_at: string | null;
+  close_note: string | null;
   order_total: number | null;
   cancel_note?: string | null;
   customer?: { id: string; name: string; is_active: boolean } | null;
@@ -246,6 +250,19 @@ export class ApiClient {
     return this.write(`orders/${order.id}/ship/`, { version: order.version });
   }
 
+  // 2.0 I-4: 품목별 수량만 출고한다(나머지 예약은 유지). lines는 {주문 품목 id, 수량}이다.
+  async shipPartial(order: Pick<Order, "id" | "version">, lines: { lineId: string; quantity: number }[]): Promise<Order> {
+    return this.write(`orders/${order.id}/ship/`, {
+      version: order.version,
+      lines: lines.map(({ lineId, quantity }) => ({ line_id: lineId, quantity })),
+    });
+  }
+
+  // 2.0 I-4: 일부 출고된 주문의 남은 예약을 풀고 종결한다(잔량 취소).
+  async closeRemaining(order: Pick<Order, "id" | "version">, note?: string): Promise<Order> {
+    return this.write(`orders/${order.id}/close-remaining/`, note === undefined ? { version: order.version } : { version: order.version, note });
+  }
+
   // 1.0 기능 1: 확정 취소(영업/관리자)와 초안 삭제(영업/관리자).
   async cancel(order: Pick<Order, "id" | "version">, note?: string): Promise<Order> {
     return this.write(`orders/${order.id}/cancel/`, note === undefined ? { version: order.version } : { version: order.version, note });
@@ -294,7 +311,7 @@ export async function drainProduct(clients: { sales: ApiClient; warehouse: ApiCl
   let balance = await warehouse.balanceOf(productId);
   if (balance.reserved > 0) {
     const orders = await warehouse.context.get(
-      `/api/v1/organizations/${warehouse.orgId}/orders/?status=CONFIRMED&page_size=100`,
+      `/api/v1/organizations/${warehouse.orgId}/orders/?status=CONFIRMED,PARTIALLY_SHIPPED&page_size=100`,
     );
     const confirmed = ((await expectOk(orders, "확정 주문 목록")) as Page<{ id: string }>).results;
     for (const row of confirmed) {

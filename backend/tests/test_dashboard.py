@@ -353,6 +353,18 @@ def test_top_products_ignore_other_periods_and_unpriced_rows(get):
     assert [r["sku"] for r in get("admin-a", period="90").json()["top_products"]] == [TWL]
 
 
+def test_revenue_of_a_partial_shipment_is_the_shipped_quantity_at_the_ship_time_and_the_order_counts_once(get):
+    """2.0 I-4(6절 위험·경합): 출고한 만큼의 SHIP 이동 시각에 금액이 잡히고 출고 주문 수는 SHIP이 있는 서로 다른 주문이다. 종결 주문의 나간 몫도 같다."""
+    make_order(ORG_A_ID, [(TWL, 4, 1000)], status="PARTIALLY_SHIPPED", shipped={TWL: 3}, created_at=kst(2026, 12, 8) - datetime.timedelta(minutes=20))
+    make_order(ORG_A_ID, [(MUG, 5, 2000)], status="CLOSED", shipped={MUG: 2}, created_at=kst(2026, 12, 9) - datetime.timedelta(minutes=20))
+    make_order(ORG_A_ID, [(PLW, 5, 500)], status="CONFIRMED", created_at=kst(2026, 12, 9))
+
+    metrics = get("admin-a").json()["metrics"]
+
+    assert metrics["revenue"]["value"] == 3 * 1000 + 2 * 2000
+    assert metrics["shipped_orders"]["value"] == 2
+
+
 # ---------- 역할 ----------
 
 
@@ -473,6 +485,29 @@ def test_awaiting_ship_is_oldest_confirmation_first_with_count_and_five_rows(get
     assert set(row) == {"id", "order_no", "status", "line_count", "first_product_name", "total_quantity", "confirmed_at"}
     assert (row["status"], row["line_count"], row["total_quantity"]) == ("CONFIRMED", 2, 3)
     assert row["confirmed_at"].endswith("Z")
+
+
+def test_awaiting_ship_counts_partially_shipped_orders_with_their_status_and_leaves_closed_ones_out(get):
+    """2.0 I-4(E2-12): 출고 대기는 CONFIRMED와 PARTIALLY_SHIPPED(남은 수량이 있다)를 확정이 오래된 순으로 센다. 행의 status가 둘을 가른다."""
+    oldest = make_order(ORG_A_ID, [(TWL, 4)], status="PARTIALLY_SHIPPED", shipped={TWL: 1}, created_at=kst(2026, 12, 1))
+    middle = make_order(ORG_A_ID, [(MUG, 2)], status="CONFIRMED", created_at=kst(2026, 12, 2))
+    newest = make_order(ORG_A_ID, [(PLW, 5), (BSK, 1)], status="PARTIALLY_SHIPPED", shipped={PLW: 2}, created_at=kst(2026, 12, 3))
+    make_order(ORG_A_ID, [(BSK, 3)], status="CLOSED", shipped={BSK: 1}, created_at=kst(2026, 12, 1))
+    make_order(ORG_A_ID, [(PLW, 1)], status="SHIPPED", created_at=kst(2026, 12, 1))
+    make_order(ORG_A_ID, [(TWL, 1)], status="CANCELLED", created_at=kst(2026, 12, 1))
+    make_order(ORG_A_ID, [(TWL, 1)], status="DRAFT", created_at=kst(2026, 12, 1))
+
+    for username in ("warehouse-a", "admin-a"):
+        area = get(username).json()["areas"]["awaiting_ship"]
+        assert area["count"] == 3
+        assert [(row["id"], row["status"]) for row in area["rows"]] == [
+            (str(oldest.id), "PARTIALLY_SHIPPED"),
+            (str(middle.id), "CONFIRMED"),
+            (str(newest.id), "PARTIALLY_SHIPPED"),
+        ]
+        # 행의 총 수량은 주문한 수량이다(남은 수량이 아니다).
+        assert [row["total_quantity"] for row in area["rows"]] == [4, 2, 6]
+    assert "awaiting_ship" not in get("sales-a").json()["areas"]
 
 
 def test_drafts_are_latest_change_first_and_cancelled_shipped_are_not_listed(get):

@@ -133,9 +133,33 @@ def test_status_filter_and_invalid_status(browser, seeded):
     for status, expected in (("DRAFT", "SO-D"), ("CONFIRMED", "SO-C"), ("SHIPPED", "SO-S"), ("CANCELLED", "SO-X")):
         assert order_nos(browser.get(BASE_A + "orders/", {"status": status})) == [expected]
     assert len(results(browser.get(BASE_A + "orders/", {"status": ""}))) == 4
-    for bad in ("draft", "ARCHIVED", "DRAFT,SHIPPED"):
+    for bad in ("draft", "ARCHIVED", "DRAFT,,SHIPPED", "DRAFT,", ",DRAFT", "DRAFT,archived", "DRAFT, SHIPPED"):
         problem = assert_problem(browser.get(BASE_A + "orders/", {"status": bad}), 400, "INVALID_INPUT")
         assert [error["field"] for error in problem["errors"]] == ["/status"]
+
+
+def test_status_filter_takes_several_statuses_with_commas_and_drops_duplicates(browser, seeded):
+    """2.0 I-4(계획 E2-10): 쉼표로 이은 여러 값. 각 값은 OrderStatus.values이고 중복은 뺀다. 단일 값 요청은 그대로 동작한다."""
+    make_order(ORG_A_ID, [(TWL, 1)], order_no="SO-D")
+    make_order(ORG_A_ID, [(MUG, 1)], status="CONFIRMED", order_no="SO-C")
+    make_order(ORG_A_ID, [(PLW, 1)], status="SHIPPED", order_no="SO-S")
+    make_order(ORG_A_ID, [(BSK, 4)], status="PARTIALLY_SHIPPED", shipped={BSK: 1}, order_no="SO-P")
+    make_order(ORG_A_ID, [(TWL, 4)], status="CLOSED", shipped={TWL: 1}, order_no="SO-L")
+    sign_in(browser, "warehouse-a")
+    for status, expected in (
+        ("CONFIRMED,PARTIALLY_SHIPPED", {"SO-C", "SO-P"}),
+        ("PARTIALLY_SHIPPED,CONFIRMED", {"SO-C", "SO-P"}),
+        ("CONFIRMED,CONFIRMED,PARTIALLY_SHIPPED,PARTIALLY_SHIPPED", {"SO-C", "SO-P"}),
+        ("PARTIALLY_SHIPPED", {"SO-P"}),
+        ("CLOSED", {"SO-L"}),
+        ("DRAFT,SHIPPED,CLOSED", {"SO-D", "SO-S", "SO-L"}),
+    ):
+        response = browser.get(BASE_A + "orders/", {"status": status})
+        assert sorted(order_nos(response)) == sorted(expected), status
+        assert response.json()["count"] == len(expected), status
+    # 새 상태의 배지 값이 요약에도 그대로 나간다.
+    by_no = {row["order_no"]: row["status"] for row in results(browser.get(BASE_A + "orders/"))}
+    assert (by_no["SO-P"], by_no["SO-L"]) == ("PARTIALLY_SHIPPED", "CLOSED")
 
 
 def test_q_matches_order_number_prefix_case_insensitively(browser, seeded):
@@ -270,7 +294,7 @@ def test_detail_exact_body_for_draft(browser, seeded):
     sign_in(browser, "warehouse-a")
     body = browser.get(f"{BASE_A}orders/{order.id}/").json()
     assert list(body) == [
-        "id", "order_no", "status", "version", "customer", "external_order_no", "lines", "order_total", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "shipments", "movements_url",
+        "id", "order_no", "status", "version", "customer", "external_order_no", "lines", "order_total", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "shipments", "movements_url",
     ]
     assert body["id"] == str(order.id) and body["order_no"] == "SO-2026-000007"
     assert body["status"] == "DRAFT" and body["version"] == 4
@@ -280,7 +304,7 @@ def test_detail_exact_body_for_draft(browser, seeded):
     # 입력한 순서(position)이고 SKU 순이 아니다. position은 응답에 없다.
     assert [(l["product"]["sku"], l["quantity"]) for l in body["lines"]] == [(TWL, 4), (BSK, 6), (MUG, 2)]
     first = body["lines"][0]
-    assert set(first) == {"id", "product", "quantity", "unit_price", "line_amount"} and set(first["product"]) == {"id", "sku", "name"}
+    assert set(first) == {"id", "product", "quantity", "shipped_quantity", "unit_price", "line_amount"} and set(first["product"]) == {"id", "sku", "name"}
     # 1.0 기능 7: make_order의 기본 단가 1,000원. 금액과 합계는 서버가 계산한다(4 + 6 + 2 = 12개).
     assert (first["unit_price"], first["line_amount"]) == (1000, 4000)
     assert body["order_total"] == 12000

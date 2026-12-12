@@ -15,7 +15,7 @@ import { useNarrow } from "@/components/use-narrow";
 import { Button } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StatusBadge } from "@/components/ui/badge";
+import { StatusBadge, isStatus } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { apiFetch } from "@/lib/api";
@@ -43,7 +43,7 @@ import {
 } from "@/lib/dashboard";
 import { formatCount } from "@/lib/format";
 import { lowStockAreaHref } from "@/lib/inventory";
-import { itemSummary, orderDetailHref } from "@/lib/orders";
+import { awaitingShipStatus, itemSummary, orderDetailHref } from "@/lib/orders";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { skeletonDelayMs, useDelayedFlag } from "@/lib/use-delayed-flag";
 
@@ -416,7 +416,8 @@ const areaEmpty: Record<AreaKey, string> = {
 
 function areaListHref(kind: AreaKey, orgId: string): string {
   const id = encodeURIComponent(orgId);
-  if (kind === "awaitingShip") return `/o/${id}/orders?status=CONFIRMED`;
+  // 출고 대기: confirmed and partly shipped orders together (2.0 I-4, E2-10).
+  if (kind === "awaitingShip") return `/o/${id}/orders?status=${awaitingShipStatus}`;
   if (kind === "drafts") return `/o/${id}/orders?status=DRAFT`;
   if (kind === "lowStock") return lowStockAreaHref(orgId);
   return `/o/${id}/inventory?stock_state=OUT_OF_STOCK`;
@@ -511,7 +512,8 @@ function OrderTable({ kind, rows, orgId }: { kind: "awaitingShip" | "drafts"; ro
               </TableCell>
               {awaiting && (
                 <TableCell className="max-md:py-2">
-                  <StatusBadge status="CONFIRMED" />
+                  {/* The row names its status: 확정 or 일부 출고 (a row from before the field existed is a confirmed order). */}
+                  <StatusBadge status={row.status !== null && isStatus(row.status) ? row.status : "CONFIRMED"} />
                   <KoreaTime value={row.at} style="list" className="block pt-1 text-caption leading-4 text-muted md:hidden" />
                 </TableCell>
               )}

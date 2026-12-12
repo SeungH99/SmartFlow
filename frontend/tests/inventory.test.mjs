@@ -201,8 +201,8 @@ test("the below-reserved case is told by the server's code, not by its sentence"
   assert.equal(belowReservedCode, "BELOW_RESERVED");
 });
 
-test("the link to a SKU's confirmed orders carries the status and the SKU as the search", () => {
-  assert.equal(confirmedOrdersOfSkuHref("org/1", "TWL-4080-GY"), "/o/org%2F1/orders?status=CONFIRMED&q=TWL-4080-GY");
+test("the link to a SKU's confirmed orders carries the awaiting-ship statuses (confirmed and partly shipped keep a reservation) and the SKU as the search", () => {
+  assert.equal(confirmedOrdersOfSkuHref("org/1", "TWL-4080-GY"), "/o/org%2F1/orders?status=CONFIRMED%2CPARTIALLY_SHIPPED&q=TWL-4080-GY");
 });
 
 test("the leave summary names what is typed", () => {

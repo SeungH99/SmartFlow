@@ -591,6 +591,7 @@ EXPECTED_FOREIGN_KEYS = {
     "stock_movement_org_product_order_line_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, product_id, order_line_id) REFERENCES sales_orderline(org_id, product_id, id)"),
     "sales_order_org_shipped_by_membership_fk": ("sales_salesorder", "FOREIGN KEY (org_id, shipped_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "sales_order_org_cancelled_by_membership_fk": ("sales_salesorder", "FOREIGN KEY (org_id, cancelled_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "sales_order_org_closed_by_membership_fk": ("sales_salesorder", "FOREIGN KEY (org_id, closed_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "sales_order_org_customer_fk": ("sales_salesorder", "FOREIGN KEY (org_id, customer_id) REFERENCES customers_customer(org_id, id)"),
     "order_line_org_order_fk": ("sales_orderline", "FOREIGN KEY (org_id, order_id) REFERENCES sales_salesorder(org_id, id)"),
     "order_line_org_product_fk": ("sales_orderline", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),

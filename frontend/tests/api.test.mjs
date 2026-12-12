@@ -382,6 +382,30 @@ test("an EXTERNAL_ORDER_NO_ALREADY_EXISTS problem carries the existing order's i
   }
 });
 
+// 2.0 I-4: the 409 of a ship that asked for more than a line had left names the lines that went over and what each has left now.
+test("a SHIP_QUANTITY_EXCEEDS_REMAINING problem carries the lines with their remaining, and a wrong shape drops them as a whole", () => {
+  const body = { code: "SHIP_QUANTITY_EXCEEDS_REMAINING", lines: [{ line_id: "l-1", remaining: 160 }, { line_id: "l-2", remaining: 0 }] };
+  assert.deepEqual(parseProblem(409, body), {
+    code: "SHIP_QUANTITY_EXCEEDS_REMAINING", status: 409,
+    shipRemaining: [{ lineId: "l-1", remaining: 160 }, { lineId: "l-2", remaining: 0 }],
+  });
+  for (const lines of [undefined, null, "l-1", [{ line_id: "l-1" }], [{ remaining: 3 }], [{ line_id: "", remaining: 3 }], [{ line_id: "l-1", remaining: -1 }], [{ line_id: "l-1", remaining: 1.5 }]]) {
+    assert.deepEqual(parseProblem(409, { ...body, lines }), { code: "SHIP_QUANTITY_EXCEEDS_REMAINING", status: 409 }, JSON.stringify(lines));
+  }
+});
+
+// 2.0 I-4 (E2-7): the ship's ORDER_STATE_CONFLICT lists every status it could have started from; the single-status conflicts do not carry the list.
+test("an ORDER_STATE_CONFLICT carries expected_statuses only when the server sent them as a list of text", () => {
+  const body = { code: "ORDER_STATE_CONFLICT", expected_status: "CONFIRMED", current_status: "CLOSED", provided_version: 3, current_version: 4 };
+  assert.deepEqual(parseProblem(409, body).stateConflict, { expectedStatus: "CONFIRMED", currentStatus: "CLOSED", providedVersion: 3, currentVersion: 4 });
+  assert.deepEqual(parseProblem(409, { ...body, expected_statuses: ["CONFIRMED", "PARTIALLY_SHIPPED"] }).stateConflict, {
+    expectedStatus: "CONFIRMED", expectedStatuses: ["CONFIRMED", "PARTIALLY_SHIPPED"], currentStatus: "CLOSED", providedVersion: 3, currentVersion: 4,
+  });
+  for (const expected_statuses of ["CONFIRMED", [1], null]) {
+    assert.deepEqual(parseProblem(409, { ...body, expected_statuses }).stateConflict, { expectedStatus: "CONFIRMED", currentStatus: "CLOSED", providedVersion: 3, currentVersion: 4 });
+  }
+});
+
 // 1.0 기능 5: 어느 요청이든 403 PASSWORD_CHANGE_REQUIRED나 403 MEMBERSHIP_INACTIVE를 받으면 앱 셸이 등록한 처리기가 한 번 불린다.
 test("the problem listener hears only 403 PASSWORD_CHANGE_REQUIRED and 403 MEMBERSHIP_INACTIVE, from reads and writes, and cannot break a request", async () => {
   const heard = [];

@@ -82,7 +82,8 @@ export function dashboardPath(organization: Pick<Organization, "id">): string {
 
 export function ordersPath(organization: Organization): string {
   const path = `/o/${encodeURIComponent(organization.id)}/orders`;
-  return organization.role === "WAREHOUSE" ? `${path}?status=CONFIRMED` : path;
+  // WAREHOUSE opens on 출고 대기: confirmed and partly shipped orders (2.0 I-4, E2-10).
+  return organization.role === "WAREHOUSE" ? `${path}?status=CONFIRMED,PARTIALLY_SHIPPED` : path;
 }
 
 export function entryPath(organizations: Organization[]): string {

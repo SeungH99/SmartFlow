@@ -23,6 +23,7 @@ export const problemCodes = [
   "ORDER_STATE_CONFLICT",
   "USERNAME_ALREADY_EXISTS",
   "SKU_ALREADY_EXISTS",
+  "SHIP_QUANTITY_EXCEEDS_REMAINING",
   "EXTERNAL_ORDER_NO_ALREADY_EXISTS",
   "CUSTOMER_NAME_ALREADY_EXISTS",
   "PRODUCT_HAS_RESERVATION",
@@ -48,6 +49,8 @@ export type Shortage = { sku: string; requestedQuantity: number; available: numb
 // provided_version and current_version in the response body).
 export type StateConflict = {
   expectedStatus: string;
+  // 2.0 I-4: a ship starts from CONFIRMED or PARTIALLY_SHIPPED, so its conflict also lists every expected status (absent when there is only one).
+  expectedStatuses?: string[];
   currentStatus: string;
   providedVersion: number;
   currentVersion: number;
@@ -67,6 +70,10 @@ export type ExistingOrder = { id: string; orderNo: string };
 // 409 STOCK_CHANGED (1.0 기능 3, D6): the on-hand the screen saw (`expectedOnHand`) is not the server's now. The numbers are the
 // server's current ones and `asOf` is the time it read them (UTC ISO 8601).
 export type StockChange = { expectedOnHand: number; currentOnHand: number; currentReserved: number; asOf: string };
+
+// 409 SHIP_QUANTITY_EXCEEDS_REMAINING (2.0 I-4): a ship asked for more than a line has left. `lines` names each line that went over with the
+// quantity it has left now (the server's number).
+export type ShipRemaining = { lineId: string; remaining: number };
 
 // ship-batch reports one StateConflict per order that did not match, in `conflicts`.
 export type BatchConflict = StateConflict & { id: string };
@@ -98,6 +105,7 @@ export type Problem =
   | (ProblemText & { code: "UNIT_PRICE_REQUIRED"; missingPrices?: MissingPrice[] })
   | (ProblemText & { code: "STOCK_CHANGED"; stockChange?: StockChange })
   | (ProblemText & { code: "EXTERNAL_ORDER_NO_ALREADY_EXISTS"; existingOrder?: ExistingOrder })
+  | (ProblemText & { code: "SHIP_QUANTITY_EXCEEDS_REMAINING"; shipRemaining?: ShipRemaining[] })
   | (ProblemText & {
       code: Exclude<
         ProblemCode,
@@ -109,6 +117,7 @@ export type Problem =
         | "UNIT_PRICE_REQUIRED"
         | "STOCK_CHANGED"
         | "EXTERNAL_ORDER_NO_ALREADY_EXISTS"
+        | "SHIP_QUANTITY_EXCEEDS_REMAINING"
       >;
     });
 
@@ -176,8 +185,13 @@ function parseStateConflict(value: unknown): StateConflict | undefined {
       !isCount(value.provided_version) || !isCount(value.current_version)) {
     return undefined;
   }
+  const expectedStatuses =
+    Array.isArray(value.expected_statuses) && value.expected_statuses.every((item) => typeof item === "string")
+      ? (value.expected_statuses as string[])
+      : undefined;
   return {
     expectedStatus: value.expected_status,
+    ...(expectedStatuses ? { expectedStatuses } : {}),
     currentStatus: value.current_status,
     providedVersion: value.provided_version,
     currentVersion: value.current_version,
@@ -223,6 +237,16 @@ function parseStockChange(body: Record<string, unknown>): StockChange | null {
     return null;
   }
   return { expectedOnHand: expected, currentOnHand: current, currentReserved: reserved, asOf };
+}
+
+function parseShipRemaining(value: unknown): ShipRemaining[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows: ShipRemaining[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || typeof row.line_id !== "string" || row.line_id === "" || !isCount(row.remaining)) return undefined;
+    rows.push({ lineId: row.line_id, remaining: row.remaining });
+  }
+  return rows;
 }
 
 function parseExistingOrder(value: unknown): ExistingOrder | undefined {
@@ -281,6 +305,10 @@ export function parseProblem(status: number, body: unknown): Problem | null {
   if (body.code === "EXTERNAL_ORDER_NO_ALREADY_EXISTS") {
     const existingOrder = parseExistingOrder(body.existing_order);
     return existingOrder ? { code: body.code, ...text, existingOrder } : { code: body.code, ...text };
+  }
+  if (body.code === "SHIP_QUANTITY_EXCEEDS_REMAINING") {
+    const shipRemaining = parseShipRemaining(body.lines);
+    return shipRemaining ? { code: body.code, ...text, shipRemaining } : { code: body.code, ...text };
   }
   if (body.code === "STOCK_CHANGED") {
     const stockChange = parseStockChange(body);

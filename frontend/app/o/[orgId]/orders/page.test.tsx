@@ -45,18 +45,18 @@ beforeEach(() => {
 });
 
 describe("주문 페이지의 창고 담당 필터", () => {
-  test("상태가 없는 주소는 확정 필터로 보낸다", async () => {
-    await expect(open("WAREHOUSE", {})).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED");
+  test("상태가 없는 주소는 출고 대기(확정과 일부 출고) 필터로 보낸다", async () => {
+    await expect(open("WAREHOUSE", {})).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED,PARTIALLY_SHIPPED");
     expect(read.serverRead).not.toHaveBeenCalled();
   });
 
   test("상태가 없는 주소를 보내도 q와 cursor는 따라간다", async () => {
-    await expect(open("WAREHOUSE", { q: "SO-2026", cursor: "Ab-_9Zz" })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED&q=SO-2026&cursor=Ab-_9Zz");
+    await expect(open("WAREHOUSE", { q: "SO-2026", cursor: "Ab-_9Zz" })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED,PARTIALLY_SHIPPED&q=SO-2026&cursor=Ab-_9Zz");
     next.redirect.mockClear();
-    await expect(open("WAREHOUSE", { q: ["a", "b"] })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED&q=a");
+    await expect(open("WAREHOUSE", { q: ["a", "b"] })).rejects.toThrow("redirect:/o/org-1/orders?status=CONFIRMED,PARTIALLY_SHIPPED&q=a");
   });
 
-  test.each(["ALL", "DRAFT", "SHIPPED", "CONFIRMED"])("주소에 status=%s가 있으면 새로고침해도 그대로 둔다(G12)", async (status) => {
+  test.each(["ALL", "DRAFT", "SHIPPED", "CONFIRMED", "PARTIALLY_SHIPPED", "CLOSED", "CONFIRMED,PARTIALLY_SHIPPED"])("주소에 status=%s가 있으면 새로고침해도 그대로 둔다(G12)", async (status) => {
     await expect(open("WAREHOUSE", { status })).resolves.toBeTruthy();
     expect(next.redirect).not.toHaveBeenCalled();
   });
@@ -67,12 +67,19 @@ describe("주문 페이지의 창고 담당 필터", () => {
     read.serverRead.mockClear();
     await open("WAREHOUSE", { status: "SHIPPED" });
     expect(readPath()).toContain("status=SHIPPED");
+    // 2.0 I-4: 출고 대기 is the two statuses together; the API gets the pair as it is.
+    read.serverRead.mockClear();
+    await open("ADMIN", { status: "CONFIRMED,PARTIALLY_SHIPPED" });
+    expect(readPath()).toContain("status=CONFIRMED%2CPARTIALLY_SHIPPED");
+    read.serverRead.mockClear();
+    await open("ADMIN", { status: "CLOSED" });
+    expect(readPath()).toContain("status=CLOSED");
   });
 
-  test("상태 이름이 아닌 값은 창고 담당의 처음 필터(확정)로 읽는다", async () => {
+  test("상태 이름이 아닌 값은 창고 담당의 처음 필터(출고 대기)로 읽는다", async () => {
     const props = await open("WAREHOUSE", { status: "SHIPPING" });
-    expect(props.initialState.filters.status).toBe("CONFIRMED");
-    expect(readPath()).toContain("status=CONFIRMED");
+    expect(props.initialState.filters.status).toBe("CONFIRMED,PARTIALLY_SHIPPED");
+    expect(readPath()).toContain("status=CONFIRMED%2CPARTIALLY_SHIPPED");
   });
 
   test("영업 담당과 관리자는 어떤 주소도 보내지 않고 처음 필터는 전체다", async () => {

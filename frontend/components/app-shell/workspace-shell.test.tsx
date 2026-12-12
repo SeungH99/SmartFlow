@@ -136,7 +136,7 @@ describe("항목", () => {
   test("창고 담당의 주문 항목은 확정 필터로 열고 입고 등록은 입고 화면으로 간다", () => {
     render(shell({ role: "WAREHOUSE" }));
     const nav = within(sideNav());
-    expect(nav.getByRole("link", { name: "주문" }).getAttribute("href")).toBe("/o/org-1/orders?status=CONFIRMED");
+    expect(nav.getByRole("link", { name: "주문" }).getAttribute("href")).toBe("/o/org-1/orders?status=CONFIRMED,PARTIALLY_SHIPPED");
     expect(nav.getByRole("link", { name: "재고" }).getAttribute("href")).toBe("/o/org-1/inventory");
     expect(nav.getByRole("link", { name: "입고 등록" }).getAttribute("href")).toBe("/o/org-1/receipts/new");
   });

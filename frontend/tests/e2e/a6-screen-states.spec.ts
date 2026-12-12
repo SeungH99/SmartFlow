@@ -141,8 +141,8 @@ for (const [name, viewport] of viewports) {
     await page.getByRole("button", { name: "필터 초기화" }).click();
     await expect(page.getByText(/^필터를 초기화했습니다\. [\d,]+건$/)).toBeVisible();
     await expect(page.getByLabel("주문 검색")).toHaveValue("");
-    // 초기화 뒤 포커스는 필터 그룹의 눌린 버튼이다.
-    await expect(page.locator("[data-slot='toggle-group-item'][data-state='on']")).toBeFocused();
+    // 초기화 뒤 포커스는 필터 그룹의 눌린 버튼이다(390px는 8개 값을 담은 선택 상자, 2.0 I-4).
+    await expect(page.locator("[data-slot='toggle-group-item'][data-state='on'], [data-slot='filter-bar'] select")).toBeFocused();
 
     await page.goto(`${orgBase}/inventory`);
     // 재고 목록의 검색은 Enter(또는 [검색])로 보낸다.

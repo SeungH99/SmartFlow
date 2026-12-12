@@ -47,13 +47,24 @@ export function canCreateOrder(role: string): boolean {
 export const orderStatusLabels: Record<OrderStatus, string> = {
   DRAFT: "초안",
   CONFIRMED: "확정",
+  PARTIALLY_SHIPPED: "일부 출고",
   SHIPPED: "출고 완료",
+  CLOSED: "종결",
   CANCELLED: "취소됨",
 };
 
+// 2.0 I-4 (E2-10): 「출고 대기」 is not a status of its own: it is the two statuses an order can still be shipped from, asked for together
+// (`?status=CONFIRMED,PARTIALLY_SHIPPED`). The filter value is that text, and so is the value the API gets.
+export const awaitingShipStatus = "CONFIRMED,PARTIALLY_SHIPPED";
+
+export function orderStatusLabel(value: unknown): string | undefined {
+  return typeof value === "string" && Object.hasOwn(orderStatusLabels, value) ? orderStatusLabels[value as OrderStatus] : undefined;
+}
+
 // The label of a status filter value: "ALL" and anything unknown have none (the list is not narrowed).
 export function statusFilterLabel(value: string | undefined): string | undefined {
-  return value === "DRAFT" || value === "CONFIRMED" || value === "SHIPPED" || value === "CANCELLED" ? orderStatusLabels[value] : undefined;
+  if (value === awaitingShipStatus) return "출고 대기";
+  return orderStatusLabel(value);
 }
 
 // 품목 요약 (Decisions 114): the first line's product name and, when there are more lines, 「외 {n}」 with n the other lines.
@@ -159,8 +170,13 @@ export function ordersListHref(orgId: string): string {
   return `/o/${encodeURIComponent(orgId)}/orders`;
 }
 
-// [확정 주문 목록으로] of the ship success alert (DESIGN Dialog 포커스, Decisions 128): the order list with the confirmed filter, whatever the
-// role's own first filter is (G12: `status` in the address).
+// [출고 대기 주문 목록으로] of the ship success alert (DESIGN Dialog 포커스, Decisions 128, SB-ERP-S07-1440-shipped 3번): the order list with the
+// awaiting-ship filter (confirmed and partly shipped), whatever the role's own first filter is (G12: `status` in the address).
+export function awaitingShipOrdersHref(orgId: string): string {
+  return `${ordersListHref(orgId)}?status=${awaitingShipStatus}`;
+}
+
+// [확정 주문 목록으로]: the list narrowed to the confirmed orders only (the batch ship's filter).
 export function confirmedOrdersHref(orgId: string): string {
   return `${ordersListHref(orgId)}?status=CONFIRMED`;
 }
@@ -292,6 +308,14 @@ export function canCancelOrder(role: string): boolean {
 export function cancelRequestBody(version: number, note: string | undefined): { version: number; note?: string } {
   const trimmed = note?.trim() ?? "";
   return trimmed === "" ? { version } : { version, note: trimmed };
+}
+
+// 2.0 I-4: `POST orders/{id}/close-remaining/`(잔량 취소)의 본문. 확정 취소와 같은 모양이다.
+export const closeRequestBody = cancelRequestBody;
+
+// 잔량 취소를 보낼 수 있는 역할(출고와 같은 ADMIN, WAREHOUSE).
+export function canCloseRemaining(role: string): boolean {
+  return role === "ADMIN" || role === "WAREHOUSE";
 }
 
 // 취소하면 풀리는 예약의 합계: 품목 수량의 합이다(대화상자 문장과 취소 직후 알림이 같은 수를 쓴다).

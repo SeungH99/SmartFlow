@@ -113,7 +113,8 @@ export const inventoryListSchema: ListSchema = {
   filters: { stock_state: { allowed: ["AVAILABLE", "OUT_OF_STOCK"] }, low_stock: { allowed: ["1"] } },
 };
 
-// S05: status is DRAFT, CONFIRMED, SHIPPED, CANCELLED or ALL. Absent means CONFIRMED for WAREHOUSE and ALL for the others.
+// S05: status is DRAFT, CONFIRMED, PARTIALLY_SHIPPED, SHIPPED, CLOSED, CANCELLED, the awaiting-ship pair (「출고 대기」: CONFIRMED,PARTIALLY_SHIPPED, sent to the
+// API as it is, 2.0 I-4 E2-10) or ALL. Absent means 「출고 대기」 for WAREHOUSE and ALL for the others.
 // ALL is a value of its own (it is how WAREHOUSE asks for every order) and is not sent to the API.
 export function orderListSchema(role: string): ListSchema {
   return {
@@ -121,8 +122,8 @@ export function orderListSchema(role: string): ListSchema {
     search: "q",
     filters: {
       status: {
-        allowed: ["DRAFT", "CONFIRMED", "SHIPPED", "CANCELLED", "ALL"],
-        fallback: role === "WAREHOUSE" ? "CONFIRMED" : "ALL",
+        allowed: ["DRAFT", "CONFIRMED,PARTIALLY_SHIPPED", "CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED", "ALL"],
+        fallback: role === "WAREHOUSE" ? "CONFIRMED,PARTIALLY_SHIPPED" : "ALL",
         omitFromApi: ["ALL"],
         keepInUrl: role === "WAREHOUSE",
       },

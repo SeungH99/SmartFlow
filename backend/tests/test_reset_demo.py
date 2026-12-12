@@ -38,11 +38,12 @@ PASSWORD = "LocalFixtureOnly-731!"
 # (on_hand, reserved). 고정 시나리오의 기대 잔고다. 판매 가능 수량은 on_hand - reserved다.
 BALANCES = {
     ORG_A_ID: {
-        "TWL-4080-GY": (130, 30),
+        # 2.0 I-4: 일부 출고 주문(TWL 20 중 12 출고, PLW 10 예약)과 종결 주문(PLT 10 출고, PLW 3 출고, 잔량 5 해제)이 더해졌다.
+        "TWL-4080-GY": (118, 38),
         "MUG-350-CR": (70, 25),
-        "PLW-5070-BG": (35, 0),
+        "PLW-5070-BG": (32, 10),
         "BSK-RTN-M": (10, 8),
-        "PLT-26-WH": (48, 0),
+        "PLT-26-WH": (38, 0),
         "RUG-120-NV": (0, 0),
     },
     ORG_B_ID: {
@@ -54,11 +55,11 @@ BALANCES = {
 # 1.0 기능 7(D8): 최근 일주일의 고정 시나리오 위에 지난 90일의 출고 이력(조직 a 60건, b 30건)이 있다. 이력은 상품마다 입고 합계와
 # 출고 합계가 같아서 끝난 뒤의 기대 잔고(BALANCES)는 그대로다.
 STATUS_COUNTS = {
-    ORG_A_ID: {"SHIPPED": 62, "CONFIRMED": 2, "DRAFT": 2},
+    ORG_A_ID: {"SHIPPED": 62, "CONFIRMED": 2, "DRAFT": 2, "PARTIALLY_SHIPPED": 1, "CLOSED": 1},
     ORG_B_ID: {"SHIPPED": 31, "CONFIRMED": 1, "DRAFT": 1},
 }
 RECEIPT_COUNTS = {ORG_A_ID: 47, ORG_B_ID: 23}
-MOVEMENT_COUNTS = {ORG_A_ID: 298, ORG_B_ID: 148}
+MOVEMENT_COUNTS = {ORG_A_ID: 306, ORG_B_ID: 148}
 
 
 @pytest.fixture(autouse=True)
@@ -187,12 +188,21 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
     # 출고한 주문의 품목마다 SHIP 한 행, 출고하지 않은 주문에는 SHIP이 없다.
     for line in OrderLine.objects.select_related("order"):
         ships = StockMovement.objects.filter(order_line=line, type=MovementType.SHIP).count()
-        assert ships == (1 if line.order.status == "SHIPPED" else 0)
+        # 일부 출고(I-4)한 품목은 출고 건마다 SHIP 한 행이다(시나리오는 품목마다 출고를 한 번만 한다).
+        assert ships == (1 if line.shipped_quantity > 0 else 0)
+        released = StockMovement.objects.filter(order_line=line, type=MovementType.RELEASE).count()
+        assert released == (1 if line.order.status == "CLOSED" and line.shipped_quantity < line.quantity else 0)
     shipped = SalesOrder.objects.filter(status="SHIPPED")
     assert all(order.shipped_by_user_id and order.shipped_at for order in shipped)
     # 2.0 I-3: 출고한 주문마다 출고 건이 정확히 하나이고(서비스가 만든다) 출고하지 않은 주문에는 없다. 번호는 조직별, 연도별로 이어진다.
-    assert Shipment.objects.count() == shipped.count() == sum(counts["SHIPPED"] for counts in STATUS_COUNTS.values())
-    assert not Shipment.objects.exclude(order__status="SHIPPED").exists()
+    assert shipped.count() == sum(counts["SHIPPED"] for counts in STATUS_COUNTS.values())
+    started = sum(counts.get("PARTIALLY_SHIPPED", 0) + counts.get("CLOSED", 0) for counts in STATUS_COUNTS.values())
+    assert Shipment.objects.count() == shipped.count() + started
+    assert not Shipment.objects.exclude(order__status__in=["SHIPPED", "PARTIALLY_SHIPPED", "CLOSED"]).exists()
+    # 일부 출고와 종결 주문은 shipped_at이 비어 있다(완료 출고의 시각이 아니다). 종결은 종결 시각과 종결한 사람이 있다.
+    for order in SalesOrder.objects.filter(status__in=["PARTIALLY_SHIPPED", "CLOSED"]):
+        assert order.shipped_at is None and order.shipped_by_user_id is None, order
+        assert (order.closed_at is not None) == (order.status == "CLOSED"), order
     for order in shipped:
         shipment = Shipment.objects.get(order=order)
         assert (shipment.shipped_at, shipment.shipped_by_user_id) == (order.shipped_at, order.shipped_by_user_id)
@@ -208,17 +218,20 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
     orders_a = list(SalesOrder.objects.filter(org_id=ORG_A_ID).order_by("created_at", "order_no"))
     assert [order.order_no for order in orders_a] == expected_numbers("SO", [o.created_at for o in orders_a])
     # 지난 90일의 출고 이력 60건 뒤에 최근 일주일의 고정 시나리오가 온다.
-    assert [order.status for order in orders_a] == ["SHIPPED"] * 60 + ["SHIPPED", "SHIPPED", "CONFIRMED", "CONFIRMED", "DRAFT", "DRAFT"]
+    assert [order.status for order in orders_a] == ["SHIPPED"] * 60 + [
+        "PARTIALLY_SHIPPED", "CLOSED", "SHIPPED", "SHIPPED", "CONFIRMED", "CONFIRMED", "DRAFT", "DRAFT",
+    ]
 
     assert "Demo organizations reset to the fixed scenario." in output
-    assert "Org a: orders 66 (DRAFT 2, CONFIRMED 2, SHIPPED 62, CANCELLED 0), receipts 47, movements 298, products 6 (1 out of stock)." in output
+    assert "Org a: orders 68 (DRAFT 2, CONFIRMED 2, SHIPPED 62, CANCELLED 0, PARTIALLY_SHIPPED 1, CLOSED 1), receipts 47, movements 306, products 6 (1 out of stock)." in output
     evidence(
         "A1",
         "reset_demo가 입고, 주문, 확정, 출고를 서비스로 쌓아도 상품별 원장 합계가 잔고와 같다",
-        "조직 a 66건(출고 62 확정 2 초안 2) 잔고 6개, 조직 b 33건(31 1 1) 잔고 3개, 원장 298행과 148행, 장부 일치",
+        "조직 a 68건(출고 62 확정 2 초안 2 일부 출고 1 종결 1) 잔고 6개, 조직 b 33건(31 1 1) 잔고 3개, 원장 306행과 148행, 장부 일치",
         f"조직 a {SalesOrder.objects.filter(org_id=ORG_A_ID).count()}건"
         f"(출고 {STATUS_COUNTS[ORG_A_ID]['SHIPPED']} 확정 {STATUS_COUNTS[ORG_A_ID]['CONFIRMED']} "
-        f"초안 {STATUS_COUNTS[ORG_A_ID]['DRAFT']}) 잔고 {len(balances_of(ORG_A_ID))}개, "
+        f"초안 {STATUS_COUNTS[ORG_A_ID]['DRAFT']} 일부 출고 {STATUS_COUNTS[ORG_A_ID]['PARTIALLY_SHIPPED']} "
+        f"종결 {STATUS_COUNTS[ORG_A_ID]['CLOSED']}) 잔고 {len(balances_of(ORG_A_ID))}개, "
         f"조직 b {SalesOrder.objects.filter(org_id=ORG_B_ID).count()}건"
         f"({STATUS_COUNTS[ORG_B_ID]['SHIPPED']} {STATUS_COUNTS[ORG_B_ID]['CONFIRMED']} "
         f"{STATUS_COUNTS[ORG_B_ID]['DRAFT']}) 잔고 {len(balances_of(ORG_B_ID))}개, "
@@ -253,7 +266,7 @@ def test_scenario_orders_carry_demo_customers_and_some_have_none(evidence):
     evidence(
         "A14",
         "reset_demo의 주문 시나리오는 데모 거래처를 일부 주문에 붙이고 거래처 없는 주문도 남기며 잔고 기대값은 그대로다",
-        "거래처 있는 주문 78건, 없는 주문 21건, 조직 a 거래처 6곳 중 사용 안 함 1곳, 잔고 기대값 그대로",
+        "거래처 있는 주문 80건, 없는 주문 21건, 조직 a 거래처 6곳 중 사용 안 함 1곳, 잔고 기대값 그대로",
         f"거래처 있는 주문 {with_customer}건, 없는 주문 {without_customer}건, 조직 a 거래처 {len(customer_view(ORG_A_ID))}곳 중 사용 안 함 "
         f"{Customer.objects.filter(org_id=ORG_A_ID, is_active=False).count()}곳, 잔고 기대값 "
         f"{'그대로' if all(balances_of(org) == BALANCES[org] for org in BALANCES) else '바뀜'}",
@@ -344,7 +357,7 @@ def test_second_run_gives_the_same_counts_and_balances_and_removes_leftovers(evi
     evidence(
         "A1",
         "reset_demo를 두 번 실행하면 방문자가 남긴 주문, 입고, 멱등 키, 상품이 지워지고 같은 건수와 잔고가 된다",
-        "주문 99, 입고 70, 원장 446, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고",
+        "주문 101, 입고 70, 원장 454, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고",
         f"주문 {SalesOrder.objects.count()}, 입고 {Receipt.objects.count()}, 원장 {StockMovement.objects.count()}, "
         f"멱등 키 {IdempotencyRecord.objects.count()}, "
         f"{'첫 실행과 같은 번호, 상태, 잔고' if fingerprint() == first else '첫 실행과 다름'}",
@@ -713,4 +726,29 @@ def test_reset_succeeds_and_restores_a_product_a_visitor_switched_off():
     assert not Product.objects.filter(is_active=False, org_id__in=[ORG_A_ID, ORG_B_ID]).exists()
     for org_id in BALANCES:
         assert balances_of(org_id) == BALANCES[org_id]
+    assert_books_balance()
+
+
+def test_scenario_has_a_partially_shipped_order_and_a_closed_one_made_by_the_real_services():
+    """2.0 I-4: 일부 출고 주문(남은 예약이 있다)과 잔량 취소로 종결한 주문(잔량 0 품목에는 RELEASE가 없다)이 조직 a에 있고 장부가 맞다."""
+    reset()
+
+    partial = SalesOrder.objects.get(org_id=ORG_A_ID, status="PARTIALLY_SHIPPED")
+    closed = SalesOrder.objects.get(org_id=ORG_A_ID, status="CLOSED")
+    assert not SalesOrder.objects.filter(org_id=ORG_B_ID, status__in=["PARTIALLY_SHIPPED", "CLOSED"]).exists()
+    by_sku = lambda order: {  # noqa: E731
+        line.product.sku: (line.quantity, line.shipped_quantity)
+        for line in OrderLine.objects.filter(order=order).select_related("product")
+    }
+    assert by_sku(partial) == {"TWL-4080-GY": (20, 12), "PLW-5070-BG": (10, 0)}
+    assert by_sku(closed) == {"PLT-26-WH": (10, 10), "PLW-5070-BG": (8, 3)}
+    assert partial.shipped_at is None and partial.closed_at is None and partial.version == 3
+    assert closed.shipped_at is None and closed.closed_at is not None and closed.closed_by_user_id and closed.version == 4
+    # 잔량이 있는 품목에만 RELEASE가 있고 그 수량은 잔량(8 - 3)이다.
+    releases = StockMovement.objects.filter(type=MovementType.RELEASE, order_line__order=closed)
+    assert [(m.order_line.product.sku, m.reserved_delta) for m in releases] == [("PLW-5070-BG", -5)]
+    assert not StockMovement.objects.filter(type=MovementType.RELEASE, order_line__order=partial).exists()
+    # 번호는 서비스가 시각 순서로 붙였다(출고 건 둘, 일부 출고 주문의 출고 건이 먼저).
+    shipments = list(Shipment.objects.filter(order__in=[partial, closed]).order_by("shipped_at"))
+    assert [shipment.order_id for shipment in shipments] == [partial.id, closed.id]
     assert_books_balance()

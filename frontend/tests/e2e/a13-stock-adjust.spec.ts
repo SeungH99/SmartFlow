@@ -47,7 +47,7 @@ test("창고 담당이 실사 수량으로 재고를 조정하면 이력 맨 위
   await save.click();
   await expect(dialog.getByRole("alert").filter({ hasText: "확정 주문이 예약한 5개보다 적게 맞출 수 없습니다. 먼저 확정을 취소하거나 수량을 줄이세요." })).toBeVisible();
   const ordersLink = dialog.getByRole("link", { name: `${product.sku}의 확정 주문 보기` });
-  await expect(ordersLink).toHaveAttribute("href", `${orgBase}/orders?status=CONFIRMED&q=${encodeURIComponent(product.sku)}`);
+  await expect(ordersLink).toHaveAttribute("href", `${orgBase}/orders?status=CONFIRMED%2CPARTIALLY_SHIPPED&q=${encodeURIComponent(product.sku)}`);
   expect((await warehouse.balanceOf(product.id)).on_hand).toBe(20);
 
   // 고쳐서 저장한다: 메모와 함께.

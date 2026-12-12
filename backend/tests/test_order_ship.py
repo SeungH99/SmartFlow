@@ -70,7 +70,7 @@ RECEIPTS_A = f"/api/v1/organizations/{ORG_A_ID}/receipts/"
 CUP = "CUP-200-WH"
 ORDER_KEYS = {
     "id", "order_no", "status", "version", "customer", "external_order_no", "lines", "order_total", "created_at", "updated_at",
-    "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "shipments", "movements_url",
+    "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "shipments", "movements_url",
 }  # fmt: skip
 
 
@@ -311,7 +311,9 @@ def test_shipping_a_draft_is_409_and_changes_nothing(shipper):
 
     problem = assert_problem(ship(browser, token, order.id, 1), 409, "ORDER_STATE_CONFLICT")
 
-    assert set(problem) == PROBLEM_KEYS | CONFLICT_KEYS
+    # 2.0 I-4: 출고는 CONFIRMED와 PARTIALLY_SHIPPED에서 시작하므로 expected_status는 그대로("CONFIRMED") 두고 expected_statuses가 둘을 담는다.
+    assert set(problem) == PROBLEM_KEYS | CONFLICT_KEYS | {"expected_statuses"}
+    assert problem["expected_statuses"] == ["CONFIRMED", "PARTIALLY_SHIPPED"]
     assert conflict_of(problem) == {
         "expected_status": "CONFIRMED",
         "current_status": "DRAFT",

@@ -183,14 +183,15 @@ def reserve_order_lines(organization_id, membership, lines):
     return ReserveResult(now=now, movements=movements)
 
 
-def record_ship_movement(organization_id, membership, line, now, shipment_id):
-    """SHIP 원장 1행(on_hand_delta -수량, reserved_delta -수량)을 쓴다. shipment_id는 이 출고가 속한 출고 건이다."""
+def record_ship_movement(organization_id, membership, line, quantity, now, shipment_id):
+    """SHIP 원장 1행(on_hand_delta -수량, reserved_delta -수량)을 쓴다. quantity는 이번 출고 수량(품목 수량이 아니다)이고
+    shipment_id는 이 출고가 속한 출고 건이다."""
     return StockMovement.objects.create(
         org_id=organization_id,
         product_id=line.product_id,
         type=MovementType.SHIP,
-        on_hand_delta=-line.quantity,
-        reserved_delta=-line.quantity,
+        on_hand_delta=-quantity,
+        reserved_delta=-quantity,
         actor_user_id=membership.user_id,
         occurred_at=now,
         order_line_id=line.id,
@@ -210,11 +211,12 @@ def apply_shipped(organization_id, balance, quantity, now):
     balance.updated_at = now
 
 
-def ship_order_lines(organization_id, membership, lines, open_shipments):
-    """주문 품목 전체를 한 번에 출고한다. lines는 id, order_id, product_id, quantity를 가진 주문 품목 목록이다.
+def ship_order_lines(organization_id, membership, lines, quantities, open_shipments):
+    """주문 품목을 이번 수량만큼 출고한다(2.0 I-4: 일부 수량도 된다). lines는 이번에 출고하는 id, order_id, product_id를 가진 주문 품목 목록이고
+    quantities는 {품목 id: 이번 출고 수량(1 이상, 잔량 이하는 호출하는 쪽이 보장)}이다. 나머지 수량의 예약은 건드리지 않는다.
 
     - open_shipments(now)는 잠금을 모두 얻은 뒤 읽은 시각으로 출고 건과 출고 품목을 만들고 {주문 id: 출고 건 id}를 돌려주는 함수다
-      (sales.services.open_full_shipments). SHIP 원장 행이 출고 건 id를 가져야 하므로 원장보다 먼저 부른다. 시각은 원장, 잔고와 같은 값이다.
+      (sales.services.open_shipments). SHIP 원장 행이 출고 건 id를 가져야 하므로 원장보다 먼저 부른다. 시각은 원장, 잔고와 같은 값이다.
     - 잔고 행을 product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다(R19). 호출하는 쪽이 주문 행을 먼저 잠가야 한다.
       일괄 출고는 주문마다 이 함수를 부르지 않고 ship_batch_lines로 모든 잔고를 한 번에 잠근다(교착 방지).
       돌려받은 행 수가 품목 수와 다르면 StorageIntegrityError(500)이고 0 잔고를 암묵적으로 만들지 않는다.
@@ -243,7 +245,7 @@ def ship_order_lines(organization_id, membership, lines, open_shipments):
 
     for line in ordered:
         balance = balances[line.product_id]
-        if balance.on_hand < line.quantity or balance.reserved < line.quantity:
+        if balance.on_hand < quantities[line.id] or balance.reserved < quantities[line.id]:
             raise StorageIntegrityError(f"reserved_below_shipment org={organization_id} line={line.id}")
 
     # 잠금을 얻은 뒤의 시각을 쓴다(R21).
@@ -251,13 +253,17 @@ def ship_order_lines(organization_id, membership, lines, open_shipments):
     shipment_ids = open_shipments(now)
     movements = []
     for line in ordered:
-        movements.append(record_ship_movement(organization_id, membership, line, now, shipment_ids[line.order_id]))
-        apply_shipped(organization_id, balances[line.product_id], line.quantity, now)
+        quantity = quantities[line.id]
+        movements.append(
+            record_ship_movement(organization_id, membership, line, quantity, now, shipment_ids[line.order_id])
+        )
+        apply_shipped(organization_id, balances[line.product_id], quantity, now)
     return ShipResult(now=now, movements=movements)
 
 
-def ship_batch_lines(organization_id, membership, lines, open_shipments):
-    """여러 주문의 품목 전체를 한 번에 출고한다(T6 일괄 출고). lines는 모든 주문의 품목을 합친 목록이다.
+def ship_batch_lines(organization_id, membership, lines, quantities, open_shipments):
+    """여러 주문의 품목 전체를 한 번에 출고한다(T6 일괄 출고, 전량). lines는 모든 주문의 품목을 합친 목록이고 quantities는 ship_order_lines와 같다
+    ({품목 id: 수량}, 일괄 출고는 품목 수량 전부).
     open_shipments(now)는 ship_order_lines와 같다: 주문마다 출고 건을 만들고 {주문 id: 출고 건 id}를 돌려준다.
 
     잠금 순서(R35, E2-6): 호출하는 쪽이 키 행, 조직 행, 모든 주문 행(id 오름차순)을 먼저 잠근다. 이 함수는 모든 주문의 잔고 행을
@@ -280,7 +286,7 @@ def ship_batch_lines(organization_id, membership, lines, open_shipments):
 
     totals = {}
     for line in ordered:
-        totals[line.product_id] = totals.get(line.product_id, 0) + line.quantity
+        totals[line.product_id] = totals.get(line.product_id, 0) + quantities[line.id]
 
     locked = list(
         StockBalance.objects.select_for_update()
@@ -302,21 +308,22 @@ def ship_batch_lines(organization_id, membership, lines, open_shipments):
     now = timezone.now()
     shipment_ids = open_shipments(now)
     movements = [
-        record_ship_movement(organization_id, membership, line, now, shipment_ids[line.order_id]) for line in ordered
+        record_ship_movement(organization_id, membership, line, quantities[line.id], now, shipment_ids[line.order_id])
+        for line in ordered
     ]
     for balance in locked:
         apply_shipped(organization_id, balance, totals[balance.product_id], now)
     return ShipResult(now=now, movements=movements)
 
 
-def record_release_movement(organization_id, membership, line, now):
-    """RELEASE 원장 1행(on_hand_delta 0, reserved_delta -수량)을 쓴다."""
+def record_release_movement(organization_id, membership, line, quantity, now):
+    """RELEASE 원장 1행(on_hand_delta 0, reserved_delta -수량)을 쓴다. quantity는 풀리는 예약 수량(1 이상)이다."""
     return StockMovement.objects.create(
         org_id=organization_id,
         product_id=line.product_id,
         type=MovementType.RELEASE,
         on_hand_delta=0,
-        reserved_delta=-line.quantity,
+        reserved_delta=-quantity,
         actor_user_id=membership.user_id,
         occurred_at=now,
         order_line_id=line.id,
@@ -333,8 +340,11 @@ def apply_released(organization_id, balance, quantity, now):
     balance.updated_at = now
 
 
-def release_order_lines(organization_id, membership, lines):
-    """주문 품목 전체의 예약을 한 번에 푼다(확정 취소). lines는 id, product_id, quantity를 가진 주문 품목 목록이다.
+def release_order_lines(organization_id, membership, lines, quantities=None):
+    """주문 품목의 예약을 한 번에 푼다(확정 취소는 전체, 잔량 취소는 잔량만). lines는 id, product_id, quantity를 가진 주문 품목 목록이다.
+
+    quantities는 {품목 id: 풀 수량(1 이상)}이다. 없으면 품목 수량 전부를 푼다(확정 취소). 잔량 취소(2.0 I-4)는 잔량이 있는 품목만 lines에 담아 잔량을
+    quantities로 준다. RELEASE는 reserved_delta < 0 CHECK 때문에 수량 0 행을 쓸 수 없으므로 잔량이 0인 품목은 호출하는 쪽이 lines에서 뺀다.
 
     - 잔고 행을 product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다(R19). 호출하는 쪽이 주문 행을 먼저 잠가야 한다.
       돌려받은 행 수가 품목 수와 다르면 StorageIntegrityError(500)이고 0 잔고를 암묵적으로 만들지 않는다.
@@ -361,16 +371,17 @@ def release_order_lines(organization_id, membership, lines):
         )
     balances = {balance.product_id: balance for balance in locked}
 
+    released = {line.id: line.quantity if quantities is None else quantities[line.id] for line in ordered}
     for line in ordered:
-        if balances[line.product_id].reserved < line.quantity:
+        if released[line.id] < 1 or balances[line.product_id].reserved < released[line.id]:
             raise StorageIntegrityError(f"reserved_below_release org={organization_id} line={line.id}")
 
     # 잠금을 얻은 뒤의 시각을 쓴다(R21).
     now = timezone.now()
     movements = []
     for line in ordered:
-        movements.append(record_release_movement(organization_id, membership, line, now))
-        apply_released(organization_id, balances[line.product_id], line.quantity, now)
+        movements.append(record_release_movement(organization_id, membership, line, released[line.id], now))
+        apply_released(organization_id, balances[line.product_id], released[line.id], now)
     return ReserveResult(now=now, movements=movements)
 
 

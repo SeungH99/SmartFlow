@@ -191,7 +191,7 @@ describe("정상(ADMIN, 30일)", () => {
     screenFor({ initial: initialOf(moneyBody()) });
     const awaiting = within(document.querySelector<HTMLElement>("[data-area=awaitingShip]")!);
     expect(awaiting.getByRole("link", { name: "SO-2026-001301" }).getAttribute("href")).toBe("/o/org-1/orders/o-1");
-    expect(awaiting.getByRole("link", { name: "출고 대기 전체 보기" }).getAttribute("href")).toBe("/o/org-1/orders?status=CONFIRMED");
+    expect(awaiting.getByRole("link", { name: "출고 대기 전체 보기" }).getAttribute("href")).toBe("/o/org-1/orders?status=CONFIRMED,PARTIALLY_SHIPPED");
     expect(awaiting.getAllByText("극세사 수건 40×80 그레이 외 2").length).toBeGreaterThan(0);
     expect(awaiting.getAllByText("12-08 14:02").length).toBeGreaterThan(0);
     expect(awaiting.getByText("확정")).toBeTruthy();

@@ -77,6 +77,21 @@ ORDERS = {
     ),
 }
 
+# 2.0 기능 6(I-4): 일부 출고 주문과 잔량 취소로 종결한 주문. 실제 서비스(ship_order, close_remaining)로 만든다.
+# (품목 [(SKU, 수량)], 작성, 확정, 출고 [(몇 시간 전, [(SKU, 출고 수량)])], 잔량 취소(몇 시간 전, 없으면 None), 거래처 이름).
+# 마지막 출고가 모든 품목을 채우면 안 된다(그러면 SHIPPED). 잔량 취소하는 주문은 한 품목을 끝까지 출고해 RELEASE가 잔량이 있는 품목에만 생기는 것을 보인다.
+# 주문 번호와 출고 건 번호가 시각 순서를 따르도록 입고 직후, ORDERS보다 먼저 만든다(그래서 모두 ORDERS의 가장 이른 작성(120시간 전)보다 앞선다).
+# 조직 a의 재고 부족 영역(BSK, MUG)이 그대로이도록 TWL, PLW, PLT만 쓴다.
+PARTIAL_ORDERS = {
+    "a": (
+        # 일부 출고(TWL 20 중 12 출고, PLW는 아직)
+        ((("TWL-4080-GY", 20), ("PLW-5070-BG", 10)), 160, 159, ((150, (("TWL-4080-GY", 12),)),), None, "청솔리빙(가상)"),
+        # 종결(PLT는 전량 출고, PLW 8 중 3만 출고하고 남은 5의 예약을 풀었다)
+        ((("PLT-26-WH", 10), ("PLW-5070-BG", 8)), 158, 157, ((140, (("PLT-26-WH", 10), ("PLW-5070-BG", 3))),), 130, "해든유통(가상)"),
+    ),
+    "b": (),
+}
+
 
 # 지난 90일의 출고 이력(1.0 기능 7, Eng Review 2 D8). 대시보드의 추세 그래프가 비어 보이지 않게 한다. 모두 SHIPPED 주문이다.
 # 시각은 실행 시각에서 몇 시간 전인지다(상대 날짜). 가장 이른 입고도 90일(2,160시간) 안이고, 가장 늦은 출고도 최근 시나리오(최대 168시간 전)보다 앞선다(185시간 전 이상).
@@ -306,6 +321,24 @@ class Command(BaseCommand):
                 inventory_services.receive(
                     org_id, stock, products[normalize_sku(sku)].id, quantity, DEMO_PRICES[sku][1]
                 )
+
+        for lines, created, confirmed, shipments, closed, customer_name in PARTIAL_ORDERS[key]:
+            with clock(ago(created)):
+                order = sales_services.create_order(
+                    org_id,
+                    [(products[normalize_sku(sku)].id, quantity, DEMO_PRICES[sku][0]) for sku, quantity in lines],
+                    customers[customer_name].id if customer_name else None,
+                )
+            with clock(ago(confirmed)):
+                order = sales_services.confirm_order(org_id, sales, order.id, order.version)
+            for hours, shipped_lines in shipments:
+                ids = {line.product_id: line.id for line in OrderLine.objects.filter(org_id=org_id, order=order)}
+                requested = [(ids[products[normalize_sku(sku)].id], quantity) for sku, quantity in shipped_lines]
+                with clock(ago(hours)):
+                    order = sales_services.ship_order(org_id, stock, order.id, order.version, requested)
+            if closed is not None:
+                with clock(ago(closed)):
+                    sales_services.close_remaining(org_id, stock, order.id, order.version, None)
 
         for index, (status, lines, created, confirmed, shipped, customer_name) in enumerate(ORDERS[key]):
             # 가장 늦은 초안 하나는 단가 없이 둔다(UNPRICED_DRAFTS). 나머지는 기본 판매가다.

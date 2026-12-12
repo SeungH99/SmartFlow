@@ -291,9 +291,10 @@ export const adjustInvalidMessage = "실사 수량은 0 이상의 정수로 입�
 // the current one, is the server's decision: the numbers the screen holds can be old.
 export const belowReservedCode = "BELOW_RESERVED";
 
-// The SKU's confirmed orders: the order list with the confirmed filter and the SKU as the search (it matches an order number or an item SKU).
+// The SKU's confirmed orders: the order list with the awaiting-ship filter (confirmed and partly shipped orders both keep a reservation, 2.0 I-4)
+// and the SKU as the search (it matches an order number or an item SKU).
 export function confirmedOrdersOfSkuHref(orgId: string, sku: string): string {
-  const query = new URLSearchParams({ status: "CONFIRMED", q: sku });
+  const query = new URLSearchParams({ status: "CONFIRMED,PARTIALLY_SHIPPED", q: sku });
   return `/o/${encodeURIComponent(orgId)}/orders?${query.toString()}`;
 }
 
