@@ -160,6 +160,7 @@ def without_request_id(problem):
         ("INSUFFICIENT_STOCK", 409),
         ("ORDER_STATE_CONFLICT", 409),
         ("SKU_ALREADY_EXISTS", 409),
+        ("EXTERNAL_ORDER_NO_ALREADY_EXISTS", 409),
         ("PRODUCT_HAS_RESERVATION", 409),
         ("PRODUCT_HAS_HISTORY", 409),
         ("PRODUCT_INACTIVE", 409),

@@ -1,7 +1,8 @@
 import uuid
 
 from django.db import models
-from django.db.models.functions import Now
+from django.db.models.functions import Length, Lower, Now
+from django.db.models.lookups import GreaterThanOrEqual, LessThanOrEqual
 
 from catalog.models import Product
 from customers.models import Customer
@@ -22,6 +23,9 @@ class OrderStatus(models.TextChoices):
 
 # 확정 취소 사유 메모의 상한(글자 수).
 MAX_CANCEL_NOTE = 200
+
+# 2.0 기능 5: 원본 주문번호의 상한(글자 수, 2.0 계획 E2-19).
+MAX_EXTERNAL_ORDER_NO = 64
 
 
 class SalesOrder(models.Model):
@@ -44,6 +48,9 @@ class SalesOrder(models.Model):
     # 1.0 기능 4: 거래처는 선택 항목이다(NULL이면 거래처 없음). (org_id, customer_id) -> customers_customer (org_id, id) 복합 FK를
     # 마이그레이션의 RunSQL이 걸어 다른 조직의 거래처를 DB가 막는다. 기본 NO ACTION이고 customer_id가 NULL이면 검사하지 않는다.
     customer = models.ForeignKey(Customer, null=True, on_delete=models.PROTECT, related_name="+")
+    # 2.0 기능 5: 외부(쇼핑몰, 거래처)에서 온 주문 번호. 선택 항목이고 앞뒤 공백을 지운 값을 입력한 표기 그대로 저장한다(빈 값은 NULL).
+    # 같은 조직에서 취소되지 않은 주문끼리 대소문자 무시로 유일하다(아래 sales_order_org_external_no_uniq). 새 열이 NULL 허용이라 배포 창의 옛 코드와 호환된다.
+    external_order_no = models.CharField(max_length=MAX_EXTERNAL_ORDER_NO, null=True)
 
     class Meta:
         constraints = [
@@ -52,6 +59,24 @@ class SalesOrder(models.Model):
             models.UniqueConstraint(fields=["org", "id"], name="sales_order_org_id_uniq"),
             models.CheckConstraint(condition=models.Q(status__in=OrderStatus.values), name="sales_order_status_valid"),
             models.CheckConstraint(condition=models.Q(version__gte=1), name="sales_order_version_positive"),
+            # 2.0 기능 5: 원본 주문번호는 NULL이거나 1~MAX_EXTERNAL_ORDER_NO자다(빈 문자열은 NULL로 저장한다).
+            models.CheckConstraint(
+                condition=models.Q(external_order_no__isnull=True)
+                | models.Q(
+                    GreaterThanOrEqual(Length("external_order_no"), 1),
+                    LessThanOrEqual(Length("external_order_no"), MAX_EXTERNAL_ORDER_NO),
+                ),
+                name="sales_order_external_no_length",
+            ),
+            # 2.0 기능 5(5-A, 5-B, 5-C): 같은 조직에서 취소되지 않은 주문끼리 원본 주문번호가 대소문자만 달라도 같으면 막는다.
+            # 취소된 주문의 번호는 풀리고(다시 작성이 같은 번호를 쓴다), 삭제된 초안은 행이 없어 풀린다. 중복은 서비스가 IntegrityError를
+            # 저장되는 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS로 바꾼다(sales.services.EXTERNAL_ORDER_NO_UNIQUE).
+            models.UniqueConstraint(
+                "org",
+                Lower("external_order_no"),
+                condition=models.Q(external_order_no__isnull=False) & ~models.Q(status="CANCELLED"),
+                name="sales_order_org_external_no_uniq",
+            ),
             # ERD 3절: 상태별 시각과 출고자 열의 조합. 모든 nullable 열에 IS NULL/IS NOT NULL을 적어 NULL이 검사를 통과시키지 않게 한다.
             # 1.0: CANCELLED는 확정된 적이 있고(confirmed_at) 출고된 적이 없으며(shipped_*) 취소 시각과 취소한 사람이 있다.
             # cancel_note는 선택이라 CANCELLED에서만 값을 가질 수 있다.
