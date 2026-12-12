@@ -9,17 +9,21 @@ confirm_order, ship_order, cancel_order, delete_order도 같다. 확정과 출�
 2.0 I-3: 출고(단건 ship_order, 일괄 ship_orders)는 주문마다 출고 건(Shipment)과 품목마다 출고 품목(ShipmentLine)을 만들고
 OrderLine.shipped_quantity를 올린다. 출고 건 번호(SH-{연도}-{6자리})를 만들어야 하므로 두 경로 모두 키 행 다음에 조직 행을 먼저 잠근다.
 잠금 순서: 키 행 -> 조직 행 -> 주문 행(id 오름차순) -> 잔고 행(product_id 오름차순).
+
+2.0 I-4: 단건 출고(ship_order)는 선택 품목별 수량으로 일부만 출고할 수 있다. 출고할 수 있는 상태는 CONFIRMED와 PARTIALLY_SHIPPED이고
+모든 품목이 나가면 SHIPPED, 아니면 PARTIALLY_SHIPPED다(남은 수량의 예약은 그대로). 잔량 취소(close_remaining)는 PARTIALLY_SHIPPED만
+받아 남은 예약을 RELEASE로 풀고 CLOSED로 끝낸다(번호가 없어 조직 행을 잠그지 않는다). 일괄 출고는 CONFIRMED만 전량 출고한다.
 """
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, Value
+from django.db.models import Case, F, IntegerField, Value, When
 from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 
 from catalog import services as catalog_services
 from catalog.models import Product
-from config.api_exceptions import StorageIntegrityError
+from config.api_exceptions import InvalidInput, StorageIntegrityError
 from config.numbering import next_sequence_no, next_sequence_nos
 from customers import services as customer_services
 from idempotency.service import DeterministicConflict
@@ -66,17 +70,28 @@ def external_order_no_conflict(organization_id, external_order_no, own_order_id=
     )
 
 
+def expected_statuses_of(expected):
+    """기대 상태 한 개(문자열)나 여러 개(튜플)를 튜플로 맞춘다."""
+    return (expected,) if isinstance(expected, str) else tuple(expected)
+
+
 def order_state_conflict(order, expected_status, provided_version):
-    """R17: 상태나 버전이 맞지 않을 때의 저장되는 409. 확정과 출고도 같은 모양을 쓴다."""
-    return DeterministicConflict(
-        "ORDER_STATE_CONFLICT",
-        extra={
-            "expected_status": expected_status,
-            "current_status": order.status,
-            "provided_version": provided_version,
-            "current_version": order.version,
-        },
+    """R17: 상태나 버전이 맞지 않을 때의 저장되는 409. 확정과 출고도 같은 모양을 쓴다.
+
+    expected_status는 문자열 하나이거나(출고처럼 시작할 수 있는 상태가 둘이면) 튜플이다. 응답의 expected_status는 항상 문자열 하나(튜플이면
+    첫 상태, 기존 클라이언트 호환)이다. 기대 상태가 둘 이상이면 expected_statuses가 전부를 배열로 더 담는다(2.0 계획 E2-7).
+    기대 상태가 하나인 409(확정, 확정 취소, 삭제, 일괄 출고 항목)의 본문 모양은 바뀌지 않는다.
+    """
+    expected = expected_statuses_of(expected_status)
+    extra = {"expected_status": expected[0]}
+    if len(expected) > 1:
+        extra["expected_statuses"] = list(expected)
+    extra.update(
+        current_status=order.status,
+        provided_version=provided_version,
+        current_version=order.version,
     )
+    return DeterministicConflict("ORDER_STATE_CONFLICT", extra=extra)
 
 
 def ensure_products_in_organization(organization_id, product_ids):
@@ -230,8 +245,8 @@ def lock_order(organization_id, order_id):
 
 
 def ensure_order_state(order, expected_status, version):
-    """잠근 주문이 기대 상태이고 제출한 version과 같은지 확인한다. 아니면 저장되는 409 ORDER_STATE_CONFLICT(R17)다."""
-    if order.status != expected_status or order.version != version:
+    """잠근 주문이 기대 상태(문자열 하나나 튜플)이고 제출한 version과 같은지 확인한다. 아니면 저장되는 409 ORDER_STATE_CONFLICT(R17)다."""
+    if order.status not in expected_statuses_of(expected_status) or order.version != version:
         raise order_state_conflict(order, expected_status, version)
 
 
@@ -281,12 +296,16 @@ def confirm_order(organization_id, membership, order_id, version):
     return confirm_locked_order(organization_id, membership, order, version)
 
 
-def open_full_shipments(organization_id, membership, orders, lines):
-    """전량 출고의 출고 건을 만드는 함수를 돌려준다. 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각 now로 부른다.
+# 출고를 시작할 수 있는 주문 상태(2.0 기능 6). 첫 출고는 CONFIRMED에서, 이어서 내는 출고는 PARTIALLY_SHIPPED에서다.
+SHIPPABLE_STATUSES = (OrderStatus.CONFIRMED, OrderStatus.PARTIALLY_SHIPPED)
 
-    orders는 id 오름차순의 주문 목록, lines는 그 주문들의 품목(전체 수량을 출고한다)이다. 호출하는 쪽이 조직 행과 주문 행을 이미 잠갔어야 한다.
-    부르면 주문마다 출고 건 한 개(번호는 MAX 조회 한 번으로 연속해서 받는다, E2-6)와 품목마다 출고 품목 한 행을 만들고
-    품목의 shipped_quantity를 수량으로 올린 뒤 {주문 id: 출고 건 id}를 돌려준다. SHIP 원장 행이 이 id를 가진다.
+
+def open_shipments(organization_id, membership, orders, lines, quantities):
+    """출고 건을 만드는 함수를 돌려준다. 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각 now로 부른다.
+
+    orders는 id 오름차순의 주문 목록, lines는 이번에 출고하는 주문 품목(그 주문들의 품목 중 수량이 1 이상인 것), quantities는 {품목 id: 이번에 출고하는 수량}이다.
+    호출하는 쪽이 조직 행과 주문 행을 이미 잠갔어야 한다. 부르면 주문마다 출고 건 한 개(번호는 MAX 조회 한 번으로 연속해서 받는다, E2-6)와
+    품목마다 출고 품목 한 행을 만들고 품목의 shipped_quantity를 이번 수량만큼 올린 뒤 {주문 id: 출고 건 id}를 돌려준다. SHIP 원장 행이 이 id를 가진다.
     """
 
     def create(now):
@@ -308,39 +327,98 @@ def open_full_shipments(organization_id, membership, orders, lines):
         ShipmentLine.objects.bulk_create(
             [
                 ShipmentLine(
-                    org_id=organization_id, shipment_id=by_order[line.order_id], order_line_id=line.id, quantity=line.quantity
+                    org_id=organization_id,
+                    shipment_id=by_order[line.order_id],
+                    order_line_id=line.id,
+                    quantity=quantities[line.id],
                 )
                 for line in lines
             ]
         )
-        OrderLine.objects.filter(org_id=organization_id, id__in=[line.id for line in lines]).update(
-            shipped_quantity=F("quantity")
-        )
+        if all(line.shipped_quantity == 0 and quantities[line.id] == line.quantity for line in lines):
+            # 전량 출고(일괄 출고와 첫 전량 출고)는 한 문장으로 올린다.
+            OrderLine.objects.filter(org_id=organization_id, id__in=[line.id for line in lines]).update(
+                shipped_quantity=F("quantity")
+            )
+        else:
+            OrderLine.objects.filter(org_id=organization_id, id__in=[line.id for line in lines]).update(
+                shipped_quantity=Case(
+                    *[When(id=line.id, then=F("shipped_quantity") + quantities[line.id]) for line in lines],
+                    output_field=IntegerField(),
+                )
+            )
         return by_order
 
     return create
 
 
-def ship_locked_order(organization_id, membership, order, version):
-    """이미 잠근 CONFIRMED 주문을 출고한다: 모든 품목을 SHIP 원장과 잔고에 반영하고 출고 건을 만든 뒤 SHIPPED로 바꾼다.
+def resolve_ship_quantities(lines, requested):
+    """이번 출고의 {품목 id: 수량}을 정한다. lines는 주문의 모든 품목(position 순)이고 requested는 요청의 [(line_id, quantity)](요청 순서) 또는 None이다.
 
-    호출하는 쪽이 조직 행을 먼저, 그 다음 주문 행을 잠가야 한다(출고 건 번호, E2-6). 상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT
-    (R17, 기대 상태 CONFIRMED)다. 예약이 사라졌거나 잔고가 없는 것은 데이터 계약 위반이므로 재고 함수가 500 STORAGE_INTEGRITY_ERROR를 낸다.
-    출고 시각, 갱신 시각, 출고 건과 원장과 잔고의 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 같은 값이다(R21). 출고자는 요청한 멤버십의 사용자다.
+    requested가 없으면 잔량(수량 - 출고 누계)이 있는 모든 품목의 잔량 전부다. 있으면 이 주문의 품목이 아닌 line_id는 400(/lines/n/line_id)이고
+    잔량을 넘는 수량이 하나라도 있으면 저장되는 409 SHIP_QUANTITY_EXCEEDS_REMAINING이다(확장 필드 lines는 넘은 품목마다 {line_id, remaining}, position 순).
+    같은 품목의 중복과 수량 1 미만은 뷰가 이미 400으로 걸렀다.
     """
-    ensure_order_state(order, OrderStatus.CONFIRMED, version)
+    by_id = {line.id: line for line in lines}
+    if requested is None:
+        quantities = {line.id: line.quantity - line.shipped_quantity for line in lines if line.quantity > line.shipped_quantity}
+        if not quantities:
+            # CONFIRMED와 PARTIALLY_SHIPPED 주문에는 반드시 잔량이 있다. 없으면 데이터 계약 위반이다.
+            raise StorageIntegrityError(f"order_lines_invalid no_remaining lines={len(lines)}")
+        return quantities
+
+    unknown = [
+        {"field": f"/lines/{index}/line_id", "message": "이 주문의 품목이 아닙니다."}
+        for index, (line_id, _) in enumerate(requested)
+        if line_id not in by_id
+    ]
+    if unknown:
+        raise InvalidInput(unknown)
+    quantities = {line_id: quantity for line_id, quantity in requested}
+    exceeding = [
+        {"line_id": str(line.id), "remaining": line.quantity - line.shipped_quantity}
+        for line in lines
+        if line.id in quantities and quantities[line.id] > line.quantity - line.shipped_quantity
+    ]
+    if exceeding:
+        raise DeterministicConflict("SHIP_QUANTITY_EXCEEDS_REMAINING", extra={"lines": exceeding})
+    return quantities
+
+
+def ship_locked_order(organization_id, membership, order, version, requested=None):
+    """이미 잠근 CONFIRMED나 PARTIALLY_SHIPPED 주문을 출고한다: 이번 수량만큼 SHIP 원장과 잔고에 반영하고 출고 건을 만든 뒤
+    모든 품목이 나갔으면 SHIPPED, 아니면 PARTIALLY_SHIPPED로 바꾼다(남은 수량의 예약은 그대로 남는다).
+
+    requested는 요청한 [(품목 id, 수량)](요청 순서)이거나 None(잔량 전부)이다. 호출하는 쪽이 조직 행을 먼저, 그 다음 주문 행을 잠가야 한다(출고 건 번호, E2-6).
+    상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(R17, 기대 상태 CONFIRMED와 PARTIALLY_SHIPPED)다. 이 확인이 품목 확인보다 먼저다.
+    예약이 사라졌거나 잔고가 없는 것은 데이터 계약 위반이므로 재고 함수가 500 STORAGE_INTEGRITY_ERROR를 낸다.
+    출고 시각, 갱신 시각, 출고 건과 원장과 잔고의 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 같은 값이다(R21). 출고자는 요청한 멤버십의 사용자다.
+    shipped_at, shipped_by_user는 마지막(완료) 출고의 시각과 사람이라 SHIPPED가 될 때만 채운다(6-E).
+    """
+    ensure_order_state(order, SHIPPABLE_STATUSES, version)
 
     lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
+    quantities = resolve_ship_quantities(lines, requested)
+    to_ship = [line for line in lines if line.id in quantities]
     shipped = inventory_services.ship_order_lines(
-        organization_id, membership, lines, open_full_shipments(organization_id, membership, [order], lines)
+        organization_id,
+        membership,
+        to_ship,
+        quantities,
+        open_shipments(organization_id, membership, [order], to_ship, quantities),
     )
 
-    order.status = OrderStatus.SHIPPED
+    complete = all(line.shipped_quantity + quantities.get(line.id, 0) == line.quantity for line in lines)
     order.version += 1
-    order.shipped_at = shipped.now
-    order.shipped_by_user_id = membership.user_id
     order.updated_at = shipped.now
-    order.save(update_fields=["status", "version", "shipped_at", "shipped_by_user", "updated_at"])
+    if complete:
+        order.status = OrderStatus.SHIPPED
+        order.shipped_at = shipped.now
+        order.shipped_by_user_id = membership.user_id
+        order.save(update_fields=["status", "version", "shipped_at", "shipped_by_user", "updated_at"])
+    else:
+        order.status = OrderStatus.PARTIALLY_SHIPPED
+        order.save(update_fields=["status", "version", "updated_at"])
     return order
 
 
@@ -349,11 +427,46 @@ def lock_organization(organization_id):
     Organization.objects.select_for_update(no_key=True).get(id=organization_id)
 
 
-def ship_order(organization_id, membership, order_id, version):
+def ship_order(organization_id, membership, order_id, version, requested=None):
     """조직 행과 주문 행을 잠그고 출고한다. 잠금 순서(R19, E2-6): 조직 행 -> 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
     lock_organization(organization_id)
     order = lock_order(organization_id, order_id)
-    return ship_locked_order(organization_id, membership, order, version)
+    return ship_locked_order(organization_id, membership, order, version, requested)
+
+
+def close_locked_order(organization_id, membership, order, version, note):
+    """이미 잠근 PARTIALLY_SHIPPED 주문의 남은 예약을 풀고 CLOSED로 바꾼다(2.0 기능 6, 6-D, E2-8).
+
+    RELEASE 원장은 잔량(수량 - 출고 누계)이 있는 품목에만 그 잔량만큼 쓴다. 이미 다 나간 품목(잔량 0)에는 행을 쓰지 않는다(RELEASE는 reserved_delta < 0 CHECK).
+    상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(기대 상태 PARTIALLY_SHIPPED)이고 저장되어 재생된다. 종결 시각, 갱신 시각, 원장과 잔고의 시각은
+    재고 함수가 잠금을 모두 얻은 뒤 읽은 같은 값이다. 종결한 사람은 요청한 멤버십의 사용자이고 note는 이미 다듬은 사유 메모(없으면 None)다.
+    shipped_at, shipped_by_user는 비어 있는 채로 둔다(CLOSED는 전량 출고가 아니다). 이미 출고한 수량은 그대로다.
+    """
+    ensure_order_state(order, OrderStatus.PARTIALLY_SHIPPED, version)
+
+    lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
+    remaining = {line.id: line.quantity - line.shipped_quantity for line in lines if line.quantity > line.shipped_quantity}
+    if not remaining:
+        # PARTIALLY_SHIPPED 주문에는 반드시 잔량이 있다. 없으면 데이터 계약 위반이다.
+        raise StorageIntegrityError(f"order_lines_invalid no_remaining lines={len(lines)}")
+    released = inventory_services.release_order_lines(
+        organization_id, membership, [line for line in lines if line.id in remaining], remaining
+    )
+
+    order.status = OrderStatus.CLOSED
+    order.version += 1
+    order.closed_at = released.now
+    order.closed_by_user_id = membership.user_id
+    order.close_note = note
+    order.updated_at = released.now
+    order.save(update_fields=["status", "version", "closed_at", "closed_by_user", "close_note", "updated_at"])
+    return order
+
+
+def close_remaining(organization_id, membership, order_id, version, note):
+    """주문 행을 잠그고 잔량을 취소한다. 번호를 만들지 않으므로 조직 행을 잠그지 않는다. 잠금 순서(E2-6): 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
+    order = lock_order(organization_id, order_id)
+    return close_locked_order(organization_id, membership, order, version, note)
 
 
 def cancel_locked_order(organization_id, membership, order, version, note):
@@ -416,7 +529,7 @@ def lock_orders(organization_id, order_ids):
 
 
 def ensure_orders_state(orders, versions):
-    """잠근 주문들이 모두 CONFIRMED이고 제출한 version과 같은지 확인한다(R34). versions는 {주문 id: version}이다.
+    """잠근 주문들이 모두 CONFIRMED이고 제출한 version과 같은지 확인한다(R34). PARTIALLY_SHIPPED도 맞지 않는 상태다(6-C). versions는 {주문 id: version}이다.
 
     맞지 않는 주문을 모두 모아 저장되는 409 ORDER_STATE_CONFLICT 하나로 낸다. 항목 값은 order_state_conflict와
     같은 규칙이고 순서는 orders의 순서(id 오름차순)다. 맞는 주문은 넣지 않는다.
@@ -432,7 +545,7 @@ def ensure_orders_state(orders, versions):
 
 
 def ship_orders(organization_id, membership, items):
-    """CONFIRMED 주문 여러 건을 한 번에 출고한다. items는 id 오름차순의 (UUID, version) 목록이다(R37).
+    """CONFIRMED 주문 여러 건을 한 번에 전량 출고한다(PARTIALLY_SHIPPED는 대상이 아니다, 6-C). items는 id 오름차순의 (UUID, version) 목록이다(R37).
 
     잠금 순서(R35, E2-6): 조직 행 -> 주문 행들(id 오름차순, 한 쿼리) -> 상태와 버전 확인(409면 잔고를 잠그지 않는다) -> 모든 품목의
     잔고 행들(product_id 오름차순, 한 쿼리). 주문마다 ship_locked_order를 부르지 않는다(교착 방지, inventory.services 참고).
@@ -453,8 +566,13 @@ def ship_orders(organization_id, membership, items):
     with_lines = {line.order_id for line in lines}
     if any(order.id not in with_lines for order in orders):
         raise StorageIntegrityError(f"order_lines_invalid org={organization_id} orders={len(orders)}")
+    quantities = {line.id: line.quantity for line in lines}
     shipped = inventory_services.ship_batch_lines(
-        organization_id, membership, lines, open_full_shipments(organization_id, membership, orders, lines)
+        organization_id,
+        membership,
+        lines,
+        quantities,
+        open_shipments(organization_id, membership, orders, lines, quantities),
     )
 
     for order in orders:

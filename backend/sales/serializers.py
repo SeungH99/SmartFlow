@@ -37,7 +37,7 @@ def order_detail_queryset(queryset=None):
     shipments = Shipment.objects.select_related("shipped_by_user").prefetch_related(
         Prefetch("lines", queryset=shipment_lines)
     ).order_by("shipped_at", "shipment_no")
-    return queryset.select_related("cancelled_by_user", "customer").prefetch_related(
+    return queryset.select_related("cancelled_by_user", "closed_by_user", "customer").prefetch_related(
         Prefetch("lines", queryset=OrderLine.objects.select_related("product").order_by("position", "id")),
         Prefetch("shipments", queryset=shipments),
     )
@@ -72,6 +72,8 @@ class OrderLineSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True)
     product = ProductSerializer(read_only=True)
     quantity = serializers.IntegerField(read_only=True)
+    # 2.0 기능 6: 지금까지 출고한 수량(0 이상, 수량 이하). 잔량은 quantity - shipped_quantity이고 화면이 계산한다.
+    shipped_quantity = serializers.IntegerField(read_only=True)
     # 1.0 기능 7: 판매 단가(정수 원, 없으면 null)와 서버가 계산한 품목 금액(수량 x 단가, 단가가 없으면 null).
     unit_price = serializers.IntegerField(read_only=True, allow_null=True)
     line_amount = serializers.SerializerMethodField()
@@ -99,7 +101,7 @@ class ShipmentSerializer(serializers.Serializer):
 
 
 class OrderDetailSerializer(serializers.Serializer):
-    """주문 상세(R22). GET orders/{id}/와 쓰기 응답(생성, 수정, 확정, 출고)이 같은 모양을 쓴다.
+    """주문 상세(R22). GET orders/{id}/와 쓰기 응답(생성, 수정, 확정, 출고, 잔량 취소)이 같은 모양을 쓴다.
 
     입력은 order_detail_queryset으로 읽은 SalesOrder다. position은 응답에 넣지 않는다.
     """
@@ -122,6 +124,10 @@ class OrderDetailSerializer(serializers.Serializer):
     cancelled_at = UtcDateTimeField(read_only=True)
     cancelled_by = ActorSerializer(source="cancelled_by_user", read_only=True, allow_null=True)
     cancel_note = serializers.CharField(read_only=True, allow_null=True)
+    # 2.0 기능 6(6-D, E2-8): 잔량 취소로 CLOSED일 때만 값이 있다(없으면 null). 종결한 사람은 취소한 사람과 같은 모양이다.
+    closed_at = UtcDateTimeField(read_only=True)
+    closed_by = ActorSerializer(source="closed_by_user", read_only=True, allow_null=True)
+    close_note = serializers.CharField(read_only=True, allow_null=True)
     # 2.0 기능 6: 출고 건 목록(출고 시각 오름차순). 출고한 적이 없는 주문은 빈 배열이다.
     shipments = ShipmentSerializer(many=True, read_only=True)
     movements_url = serializers.SerializerMethodField()

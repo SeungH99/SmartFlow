@@ -141,14 +141,14 @@ def test_create_returns_the_exact_draft_detail_and_touches_neither_balance_nor_l
     body = response.json()
     assert set(body) == {
         "id", "order_no", "status", "version", "customer", "external_order_no", "lines", "order_total", "created_at", "updated_at",
-        "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "shipments", "movements_url",
+        "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "shipments", "movements_url",
     }  # fmt: skip
     assert body["status"] == "DRAFT" and body["version"] == 1
     assert ORDER_NO.match(body["order_no"]) and body["order_no"].endswith("-000001")
     assert body["created_at"] == body["updated_at"] and ISO_Z.match(body["created_at"])
     assert body["confirmed_at"] is None and body["shipped_at"] is None
     assert body["movements_url"] == f"/api/v1/organizations/{ORG_A_ID}/stock-movements/?order_id={body['id']}"
-    assert [set(line) for line in body["lines"]] == [{"id", "product", "quantity", "unit_price", "line_amount"}] * 2
+    assert [set(line) for line in body["lines"]] == [{"id", "product", "quantity", "shipped_quantity", "unit_price", "line_amount"}] * 2
     assert [(line["product"]["sku"], line["quantity"]) for line in body["lines"]] == [(TWL, 3), (MUG, 2)]
     # 1.0 기능 7: 단가는 요청 그대로이고 금액과 합계는 서버가 계산한다(3 x 1,000 + 2 x 1,000).
     assert [(line["unit_price"], line["line_amount"]) for line in body["lines"]] == [(1000, 3000), (1000, 2000)]

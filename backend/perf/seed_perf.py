@@ -9,8 +9,9 @@
 만드는 것(기본값):
 - 상품 10,000개(PRF-000001...)와 잔고 10,000행
 - 상품마다 입고 1건(RECEIPT 원장 1행, 수량 200~5,000)
-- 주문 6,000건(초안, 확정, 출고를 1/3씩, 품목 1~3개) 그리고 그에 맞는 RESERVE, SHIP 원장
-  출고 주문마다 출고 건 한 개(SH-2026-{순번})와 품목마다 출고 품목 한 행을 만들고 shipped_quantity와 SHIP 원장의 shipment를 채운다(2.0 I-3).
+- 주문 6,000건(초안, 확정, 출고를 1/3씩, 품목 1~3개) 그리고 그에 맞는 RESERVE, SHIP 원장.
+  확정 몫의 절반은 일부 출고(PARTIALLY_SHIPPED, 첫 품목만 절반 출고)로, 1/4은 잔량 취소로 종결(CLOSED, 잔량이 있는 품목에만 RELEASE)로 만든다(2.0 I-4)
+  출고한 주문(출고, 일부 출고, 종결)마다 출고 건 한 개(SH-2026-{순번})와 품목마다 출고 품목 한 행을 만들고 shipped_quantity와 SHIP 원장의 shipment를 채운다(2.0 I-3).
   잔고의 실재고와 예약은 원장이 말하는 합과 같다(CHECK 제약과 정합성 유지).
 끝나면 VACUUM (ANALYZE)로 죽은 튜플을 정리하고 플래너 통계를 갱신한다(재실행 뒤 bloat나 낡은 통계가 측정을 흔들지 않게 한다).
 """
@@ -107,27 +108,9 @@ def generate(skus, orders):
     for n in range(1, orders + 1):
         status = cycle[n % 3]
         created_at = ORIGIN + datetime.timedelta(minutes=6 * n)
-        confirmed_at = created_at + datetime.timedelta(minutes=10) if status != OrderStatus.DRAFT else None
-        shipped_at = confirmed_at + datetime.timedelta(minutes=20) if status == OrderStatus.SHIPPED else None
-        updated_at = shipped_at or confirmed_at or created_at
         order_id = ident("order", n)
-        shipment_id = ident("shipment", n) if status == OrderStatus.SHIPPED else None
-        if shipment_id is not None:
-            shipment_rows.append(
-                Shipment(
-                    id=shipment_id, org_id=org.id, shipment_no=f"SH-2026-{len(shipment_rows) + 1:06d}", order_id=order_id,
-                    shipped_at=shipped_at, shipped_by_user=user,
-                )
-            )
-        order_rows.append(
-            SalesOrder(
-                id=order_id, org_id=org.id, order_no=f"SO-2026-{n:06d}", status=status,
-                version={OrderStatus.DRAFT: 1, OrderStatus.CONFIRMED: 2, OrderStatus.SHIPPED: 3}[status],
-                created_at=created_at, updated_at=updated_at, confirmed_at=confirmed_at, shipped_at=shipped_at,
-                shipped_by_user=user if status == OrderStatus.SHIPPED else None,
-            )
-        )
-        position = 0
+        # 품목의 수량을 먼저 정한다(난수열과 재고 상한은 아래 순서 그대로라 기존 데이터가 같다).
+        planned = []
         for index in rng.sample(range(skus), min(rng.randint(1, 3), skus)):
             qty = rng.randint(1, 20)
             if status != OrderStatus.DRAFT:
@@ -135,19 +118,61 @@ def generate(skus, orders):
                 qty = min(qty, receipt_qty[index] - shipped[index] - reserved[index])
                 if qty < 1:
                     continue
-            position += 1
+            planned.append((index, qty))
+        if not planned:
+            raise SystemExit(
+                f"주문 {n}번에 담을 재고가 없습니다. SKU 수({skus})가 주문 수({orders})에 비해 너무 적습니다. --skus를 늘리거나 --orders를 줄이세요."
+            )
+        # 2.0 I-4: 확정 주기의 주문 일부를 일부 출고(n % 6 == 1)와 잔량 취소로 종결(n % 12 == 4)로 바꾼다. 첫 품목만 절반(올림이 아니라 내림, 1이면 전량)을 출고하고
+        # 나머지 품목은 아직 나가지 않았다. 남는 수량이 없는 주문(품목 하나에 수량 1)은 확정 그대로 둔다.
+        shipped_plan = {index: 0 for index, _ in planned}
+        if status == OrderStatus.CONFIRMED and (n % 6 == 1 or n % 12 == 4):
+            first_index, first_qty = planned[0]
+            first_shipped = max(1, first_qty // 2)
+            if len(planned) > 1 or first_shipped < first_qty:
+                shipped_plan[first_index] = first_shipped
+                status = OrderStatus.PARTIALLY_SHIPPED if n % 6 == 1 else OrderStatus.CLOSED
+        confirmed_at = created_at + datetime.timedelta(minutes=10) if status != OrderStatus.DRAFT else None
+        first_shipped_at = confirmed_at + datetime.timedelta(minutes=20) if confirmed_at is not None else None
+        # shipped_at, shipped_by_user는 완료 출고의 시각과 사람이라 SHIPPED만 갖는다(6-E). CLOSED는 종결 시각이 따로 있다.
+        shipped_at = first_shipped_at if status == OrderStatus.SHIPPED else None
+        closed_at = first_shipped_at + datetime.timedelta(minutes=10) if status == OrderStatus.CLOSED else None
+        updated_at = closed_at or first_shipped_at or confirmed_at or created_at
+        has_shipment = status in (OrderStatus.SHIPPED, OrderStatus.PARTIALLY_SHIPPED, OrderStatus.CLOSED)
+        shipment_id = ident("shipment", n) if has_shipment else None
+        if shipment_id is not None:
+            shipment_rows.append(
+                Shipment(
+                    id=shipment_id, org_id=org.id, shipment_no=f"SH-2026-{len(shipment_rows) + 1:06d}", order_id=order_id,
+                    shipped_at=first_shipped_at, shipped_by_user=user,
+                )
+            )
+        order_rows.append(
+            SalesOrder(
+                id=order_id, org_id=org.id, order_no=f"SO-2026-{n:06d}", status=status,
+                version={
+                    OrderStatus.DRAFT: 1, OrderStatus.CONFIRMED: 2, OrderStatus.PARTIALLY_SHIPPED: 3,
+                    OrderStatus.SHIPPED: 3, OrderStatus.CLOSED: 4,
+                }[status],
+                created_at=created_at, updated_at=updated_at, confirmed_at=confirmed_at, shipped_at=shipped_at,
+                shipped_by_user=user if status == OrderStatus.SHIPPED else None,
+                closed_at=closed_at, closed_by_user=user if status == OrderStatus.CLOSED else None,
+            )
+        )
+        for position, (index, qty) in enumerate(planned, start=1):
+            out = qty if status == OrderStatus.SHIPPED else shipped_plan[index]
             line_id = ident("line", f"{n}-{position}")
             line_rows.append(
                 OrderLine(
                     id=line_id, org_id=org.id, order_id=order_id, product_id=product_ids[index], quantity=qty, position=position,
-                    shipped_quantity=qty if shipment_id is not None else 0,
+                    shipped_quantity=out,
                 )
             )
             if status == OrderStatus.DRAFT:
                 continue
-            if shipment_id is not None:
+            if out:
                 shipment_line_rows.append(
-                    ShipmentLine(id=ident("shipment-line", f"{n}-{position}"), org_id=org.id, shipment_id=shipment_id, order_line_id=line_id, quantity=qty)
+                    ShipmentLine(id=ident("shipment-line", f"{n}-{position}"), org_id=org.id, shipment_id=shipment_id, order_line_id=line_id, quantity=out)
                 )
             movements.append(
                 StockMovement(
@@ -156,21 +181,27 @@ def generate(skus, orders):
                     occurred_at=confirmed_at, order_line_id=line_id,
                 )
             )
-            if status == OrderStatus.CONFIRMED:
-                reserved[index] += qty
-            else:
-                shipped[index] += qty
+            if out:
+                shipped[index] += out
                 movements.append(
                     StockMovement(
                         id=ident("movement-ship", f"{n}-{position}"), org_id=org.id, product_id=product_ids[index],
-                        type=MovementType.SHIP, on_hand_delta=-qty, reserved_delta=-qty, actor_user=user,
-                        occurred_at=shipped_at, order_line_id=line_id, shipment_id=shipment_id,
+                        type=MovementType.SHIP, on_hand_delta=-out, reserved_delta=-out, actor_user=user,
+                        occurred_at=first_shipped_at, order_line_id=line_id, shipment_id=shipment_id,
                     )
                 )
-        if position == 0:
-            raise SystemExit(
-                f"주문 {n}번에 담을 재고가 없습니다. SKU 수({skus})가 주문 수({orders})에 비해 너무 적습니다. --skus를 늘리거나 --orders를 줄이세요."
-            )
+            rest = qty - out
+            if rest and status == OrderStatus.CLOSED:
+                # 잔량 취소: 잔량이 있는 품목에만 RELEASE(잔량 0인 품목에는 행이 없다).
+                movements.append(
+                    StockMovement(
+                        id=ident("movement-release", f"{n}-{position}"), org_id=org.id, product_id=product_ids[index],
+                        type=MovementType.RELEASE, on_hand_delta=0, reserved_delta=-rest, actor_user=user,
+                        occurred_at=closed_at, order_line_id=line_id,
+                    )
+                )
+            elif rest:
+                reserved[index] += rest
     insert(SalesOrder, order_rows, timings, "주문")
     insert(Shipment, shipment_rows, timings, "출고 건")
     insert(OrderLine, line_rows, timings, "주문 품목")

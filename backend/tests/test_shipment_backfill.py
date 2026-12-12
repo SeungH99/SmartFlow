@@ -490,3 +490,50 @@ def test_a_second_ship_row_without_a_shipment_on_the_same_line_is_still_refused_
                 add_movement(order, line, MovementType.SHIP, -1, -1, made["a-dec"].shipped_by_user, utc(2026, 12, 21, 10))
     finally:
         purge()
+
+
+def test_the_command_leaves_partially_shipped_and_closed_orders_alone_and_never_fails_on_them(seeded):
+    """2.0 I-4: 배포마다 도는 백필은 PARTIALLY_SHIPPED, CLOSED 주문을 건드리지 않고 실패하지도 않는다.
+
+    한 품목에 출고 품목이 둘 이상(부분 출고 두 번)이면 출고 건 품목 수량으로 shipped_quantity를 덮어쓰면 누계가 틀어진다. 그 모양을 서비스로 만들어 확인한다.
+    """
+    from test_order_ship import signed_in
+    from test_partial_ship import close_remaining, line_ids, ship_lines
+
+    client, token = signed_in("warehouse-a")
+    receive_direct(TWL, 100)
+    receive_direct(MUG, 100)
+    receive_direct(PLW, 5)
+    partial = make_order(ORG_A_ID, [(TWL, 10), (MUG, 6)], status="CONFIRMED", version=2)
+    first, second = line_ids(partial)
+    assert ship_lines(client, token, partial.id, 2, [(first, 4)]).status_code == 200
+    assert ship_lines(client, token, partial.id, 3, [(first, 3), (second, 1)]).status_code == 200
+    closed = make_order(ORG_A_ID, [(TWL, 5), (MUG, 5)], status="CONFIRMED", version=2)
+    c_first, c_second = line_ids(closed)
+    assert ship_lines(client, token, closed.id, 2, [(c_first, 5)]).status_code == 200
+    assert close_remaining(client, token, closed.id, 3).status_code == 200
+    late = make_order(ORG_A_ID, [(PLW, 1)], status="SHIPPED", version=3, shipments=False, created_at=utc(2026, 12, 20, 9))
+
+    def untouched_state():
+        return (
+            sorted(OrderLine.objects.exclude(order=late).values_list("id", "shipped_quantity")),
+            sorted(ShipmentLine.objects.exclude(order_line__order=late).values_list("id", "quantity")),
+            sorted(SalesOrder.objects.values_list("id", "status", "version")),
+            sorted(StockMovement.objects.exclude(order_line__order=late).values_list("id", "shipment_id")),
+        )
+
+    before = untouched_state()
+    shipments_before = Shipment.objects.count()
+    assert "새 출고 건 1건" in run_backfill_command()
+    assert Shipment.objects.count() == shipments_before + 1 and Shipment.objects.filter(order=late).count() == 1
+    assert dict(OrderLine.objects.filter(order=partial).values_list("id", "shipped_quantity")) == {first: 7, second: 1}
+    assert dict(OrderLine.objects.filter(order=closed).values_list("id", "shipped_quantity")) == {c_first: 5, c_second: 0}
+    # 늦게 온 옛 방식 주문만 채워졌고(출고 건, shipped_quantity 1, SHIP 행의 출고 건) 다른 주문은 바이트까지 그대로다.
+    assert OrderLine.objects.get(order=late).shipped_quantity == 1
+    after = untouched_state()
+    assert after[0] == before[0] and after[2] == before[2]
+    assert after[1] == before[1] and after[3] == before[3]
+    # 다시 돌려도 아무것도 바뀌지 않는다.
+    assert "새 출고 건 0건" in run_backfill_command()
+    assert untouched_state() == after
+    assert_books_balance()

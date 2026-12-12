@@ -7,7 +7,7 @@ from django.db import migrations, transaction
 #   SQL로 센다. 하나라도 어긋나면 주문 번호를 담은 RuntimeError로 멈춘다(배포 실패, 스냅샷으로 복구, 옛 코드가 계속 돌아간다).
 # - 집합 기반 SQL이다(Python 행 루프 없음). 조직별, UTC 연도별 순번을 (shipped_at, id) 순으로 SH-{연도}-{6자리}로 붙인다.
 #   출고 건의 시각과 출고자는 주문의 shipped_at, shipped_by_user_id, 출고 품목 수량은 주문 품목 수량이고 SHIP 원장 행의 shipment_id와
-#   OrderLine.shipped_quantity를 채운다. SHIPPED가 아닌 주문의 shipped_quantity는 열 기본값 0 그대로다.
+#   OrderLine.shipped_quantity를 채운다(SHIPPED 주문의 품목만 품목 수량으로). 그 밖의 주문의 shipped_quantity는 건드리지 않는다(서비스가 올린 값이 정본).
 #   SHIPPED가 아닌 주문의 SHIP 행은 출고 건이 없는 것만 오염으로 본다(부분 출고 주문은 출고 건이 있는 SHIP 행을 갖는다).
 # - 배포 스크립트(deploy/deploy.sh after_release)가 새 backend를 올린 뒤 관리 명령 backfill_shipments로 이 backfill()을 다시 부른다.
 # - 멱등: 이미 출고 건이 있는 주문은 건너뛰고, 번호는 그 조직과 연도의 기존 최대 순번 다음부터 이어진다. 배포 창에 옛 코드가 만든
@@ -115,11 +115,14 @@ LINK_SHIP_ROWS = """
     WHERE m.type = 'SHIP' AND m.shipment_id IS NULL AND m.org_id = sl.org_id AND m.order_line_id = sl.order_line_id
 """
 
+# SHIPPED 주문의 품목은 모두 전량 출고다(옛 전량 출고도, 부분 출고가 모두 나간 주문도). 품목 수량으로 맞춘다.
+# 출고 건 품목의 수량으로 맞추면 안 된다: 부분 출고로 한 품목에 출고 품목이 둘 이상이면 UPDATE ... FROM이 그중 하나로 덮어써 출고 누계가 틀어진다.
+# PARTIALLY_SHIPPED와 CLOSED 주문의 품목은 서비스가 올린 값이 정본이라 건드리지 않는다(이 명령은 배포마다 돈다).
 SET_SHIPPED_QUANTITY = """
     UPDATE sales_orderline l
-    SET shipped_quantity = sl.quantity
-    FROM sales_shipmentline sl
-    WHERE sl.org_id = l.org_id AND sl.order_line_id = l.id AND l.shipped_quantity <> sl.quantity
+    SET shipped_quantity = l.quantity
+    FROM sales_salesorder o
+    WHERE o.org_id = l.org_id AND o.id = l.order_id AND o.status = 'SHIPPED' AND l.shipped_quantity <> l.quantity
 """
 
 LINES_WITH_SEVERAL_SHIP_ROWS = f"""
