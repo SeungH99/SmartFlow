@@ -48,6 +48,8 @@ export type ProductRow = Product & {
   createdAt: string;
   defaultPrice: number | null;
   defaultCost: number | null;
+  // 2.0 기능 3: the safety stock in units. 0 means no alert (사용 안 함). A body from before the field existed reads as 0.
+  safetyStock: number;
 };
 
 // 1.0 기능 4: a customer as an order carries it (id, name and whether it is still in use: an order keeps a customer that was switched off later).
@@ -95,6 +97,10 @@ export type StockBalance = {
   defaultPrice: number | null;
   // The default purchase price in won (null: none). The receipt form fills the purchase price field with it.
   defaultCost: number | null;
+  // 2.0 기능 3: the product's safety stock (0: no alert) and whether the SERVER found 판매 가능 below it. The screen never works the
+  // flag out itself (설계: 값은 서버가 계산한다). A body from before the field existed reads as 0 and false.
+  safetyStock: number;
+  isLowStock: boolean;
 };
 
 export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST";
@@ -209,6 +215,13 @@ function nullableMoney(value: unknown): number | null | undefined {
   return isCount(value) ? value : undefined;
 }
 
+// The safety stock: a whole number, never negative. Absent is 0 (a body from before the field existed); anything else that is not a
+// count makes the whole body unreadable: undefined.
+function safetyStockOf(value: unknown): number | undefined {
+  if (value === null || value === undefined) return 0;
+  return isCount(value) ? value : undefined;
+}
+
 export function parseProductRow(data: unknown): ProductRow | null {
   const product = parseProduct(data);
   if (!product || !isRecord(data) || typeof data.is_active !== "boolean" || typeof data.has_history !== "boolean" ||
@@ -217,8 +230,9 @@ export function parseProductRow(data: unknown): ProductRow | null {
   }
   const defaultPrice = nullableMoney(data.default_price);
   const defaultCost = nullableMoney(data.default_cost);
-  if (defaultPrice === undefined || defaultCost === undefined) return null;
-  return { ...product, isActive: data.is_active, hasHistory: data.has_history, createdAt: data.created_at, defaultPrice, defaultCost };
+  const safetyStock = safetyStockOf(data.safety_stock);
+  if (defaultPrice === undefined || defaultCost === undefined || safetyStock === undefined) return null;
+  return { ...product, isActive: data.is_active, hasHistory: data.has_history, createdAt: data.created_at, defaultPrice, defaultCost, safetyStock };
 }
 
 export function parseCustomerRef(data: unknown): CustomerRef | null {
@@ -308,7 +322,9 @@ export function parseStockBalance(data: unknown): StockBalance | null {
   if (typeof isActive !== "boolean") return null;
   const defaultPrice = nullableMoney(data.default_price);
   const defaultCost = nullableMoney(data.default_cost);
-  if (defaultPrice === undefined || defaultCost === undefined) return null;
+  const safetyStock = safetyStockOf(data.safety_stock);
+  const isLowStock = data.is_low_stock ?? false;
+  if (defaultPrice === undefined || defaultCost === undefined || safetyStock === undefined || typeof isLowStock !== "boolean") return null;
   return {
     product,
     onHand: data.on_hand,
@@ -318,6 +334,8 @@ export function parseStockBalance(data: unknown): StockBalance | null {
     isActive,
     defaultPrice,
     defaultCost,
+    safetyStock,
+    isLowStock,
   };
 }
 

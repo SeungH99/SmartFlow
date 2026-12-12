@@ -7,6 +7,8 @@ import {
   adjustReasonOptions,
   belowReservedCode,
   confirmedOrdersOfSkuHref,
+  lowStockCaption,
+  lowStockListHref,
   mergeMovements,
   movementTypeLabels,
   readFailureCause,
@@ -206,4 +208,10 @@ test("the leave summary names what is typed", () => {
   assert.equal(adjustLeaveSummary({ counted: "", reason: "OTHER", note: "x" }), "입력 중인 재고 조정(기타)");
   assert.equal(adjustLeaveSummary({ counted: "5", reason: null, note: "" }), "입력 중인 재고 조정(실사 5개)");
   assert.equal(adjustLeaveSummary({ counted: "", reason: null, note: "메모" }), "재고 조정에 입력한 내용");
+});
+
+test("the low stock caption and the link of the area go to the same list (2.0 기능 3)", () => {
+  assert.equal(lowStockCaption(150), "안전재고 150 미만");
+  assert.equal(lowStockCaption(1500), "안전재고 1,500 미만");
+  assert.equal(lowStockListHref("org 1"), "/o/org%201/inventory?low_stock=1");
 });

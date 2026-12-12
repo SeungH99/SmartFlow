@@ -1,6 +1,6 @@
 "use client";
 
-import { Clock, Info } from "lucide-react";
+import { Clock, Info, TriangleAlert } from "lucide-react";
 import { PendingValue } from "@/components/data/pending-value";
 import { Quantity } from "@/components/data/quantity";
 import { tableAboveFooter } from "@/components/data/pagination";
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { StockBalance } from "@/lib/erp";
+import { lowStockCaption } from "@/lib/inventory";
 import { cn } from "@/lib/utils";
 
 // ERP-S03 table (DESIGN DataTable, SB S03 sheets). Columns: 상품 · SKU (one column, name over SKU), 판매 가능, 실재고, 예약, 이력.
@@ -22,6 +23,10 @@ import { cn } from "@/lib/utils";
 // them in a 286px scroll area (WCAG 1.4.10), so the button could not be pressed.
 // The product column is 160px from 375px, 144px from 360px and 108px under 360px, so the three columns (the other two are about
 // 124 and 52px) fit the scroll area at every width: 286px at 320px, 326px at 360px. The name is cut sooner, the SKU line still fits.
+// 2.0 기능 3 (SB-ERP-S03-1440-lowstock 4번, Decisions 183): a row the server found below its safety stock carries the caption 「안전재고 n 미만」
+// under the 판매 가능 number: warning text colour + a triangle (aria-hidden) + the words, so the colour is never the only cue. It is 13px 400, smaller
+// than the number (16px 500), so 판매 가능 stays the most prominent value. It is not a badge: the badge values stay 판매 가능 and 판매 불가.
+// `is_low_stock` is the server's; nothing here compares the numbers. A row whose receipt result is not known has no caption (its numbers are not confirmed).
 // A row whose receipt result is not known shows the last confirmed 판매 가능 and 실재고 as PendingValue (data-row-state).
 
 export const sellableHelp = "실재고에서 확정 주문이 예약한 수량을 뺀 값입니다. 새 주문에 쓸 수 있는 수량입니다.";
@@ -108,13 +113,23 @@ export function StockTable({ rows, selectedId, pending, marks, onOpenHistory }: 
               <TableCell className={cn(pinned, "num border-l border-hairline max-md:w-32 max-xl:left-50 max-md:left-auto", markClass)}>
                 {unknown ? (
                   <PendingValue lastConfirmed={row.available} state={unknown} placement="cell" />
-                ) : row.available === 0 ? (
-                  <span className="inline-flex items-center gap-2">
-                    <StatusBadge status="OUT_OF_STOCK" />
-                    <Quantity value={0} size="key" tone="warning" />
-                  </span>
                 ) : (
-                  <Quantity value={row.available} size="key" tone="strong" />
+                  <div className="flex flex-col items-end">
+                    {row.available === 0 ? (
+                      <span className="inline-flex items-center gap-2">
+                        <StatusBadge status="OUT_OF_STOCK" />
+                        <Quantity value={0} size="key" tone="warning" />
+                      </span>
+                    ) : (
+                      <Quantity value={row.available} size="key" tone="strong" />
+                    )}
+                    {row.isLowStock && (
+                      <span data-slot="low-stock-caption" className="flex items-start justify-end gap-1 text-right text-caption whitespace-normal text-warning-text">
+                        <Icon icon={TriangleAlert} className="mt-px" />
+                        <span>{lowStockCaption(row.safetyStock)}</span>
+                      </span>
+                    )}
+                  </div>
                 )}
               </TableCell>
               <TableCell className="num max-md:hidden">

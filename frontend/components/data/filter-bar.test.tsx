@@ -215,3 +215,34 @@ test("debounce mode: no pause is counted while an IME is composing; it starts at
   expect(onSubmit).toHaveBeenCalledTimes(1);
   expect(onSubmit).toHaveBeenCalledWith("수건");
 });
+
+test("the single toggle (2.0 기능 3) is a button with aria-pressed under its own label, after the segment, and pressing the pressed one turns it off", async () => {
+  const onToggle = vi.fn();
+  const { container, rerender } = render(
+    <FilterBar
+      segment={{ label: "재고 상태", options, value: "ALL", onChange: vi.fn() }}
+      toggle={{ label: "안전재고", text: "부족", pressed: false, onChange: onToggle }}
+      status="1,284개 SKU"
+    />,
+  );
+  const bar = container.querySelector("[data-slot='filter-bar']")!;
+  expect([...bar.children].map((child) => child.tagName)).toEqual(["DIV", "DIV", "P"]);
+  const toolbar = screen.getByRole("toolbar", { name: "안전재고" });
+  const button = screen.getByRole("button", { name: "부족" });
+  expect(toolbar.contains(button)).toBe(true);
+  expect(button.getAttribute("aria-pressed")).toBe("false");
+
+  await userEvent.click(button);
+  expect(onToggle).toHaveBeenLastCalledWith(true);
+
+  rerender(
+    <FilterBar
+      segment={{ label: "재고 상태", options, value: "ALL", onChange: vi.fn() }}
+      toggle={{ label: "안전재고", text: "부족", pressed: true, onChange: onToggle }}
+      status="부족 4개"
+    />,
+  );
+  expect(screen.getByRole("button", { name: "부족" }).getAttribute("aria-pressed")).toBe("true");
+  await userEvent.click(screen.getByRole("button", { name: "부족" }));
+  expect(onToggle).toHaveBeenLastCalledWith(false);
+});

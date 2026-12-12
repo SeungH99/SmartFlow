@@ -109,6 +109,9 @@ for (const [name, viewport] of viewports) {
     expectReadable(await measure(page, "상품 목록", "상품명", row), 160);
     expectReadable(await measure(page, "상품 목록", "기본 판매가", row), 112);
     expectReadable(await measure(page, "상품 목록", "기본 매입가", row), 112);
+    // 2.0 I-2: 안전재고 열은 1280px부터 보인다(900px의 래퍼에는 들어가지 않는다).
+    if (viewport.width >= 1280) expectReadable(await measure(page, "상품 목록", "안전재고", row), 112);
+    else await expect(page.getByRole("columnheader", { name: "안전재고" })).toBeHidden();
     await expectNoHorizontalScroll(page);
   });
 

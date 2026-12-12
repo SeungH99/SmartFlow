@@ -1,6 +1,7 @@
 // ERP-S03 (stock list and history panel): request paths, wording and the receipt hand-off from ERP-S04.
 // Pure and erasable TypeScript: node --test imports it directly (relative imports with the .ts extension, no enum).
 
+import { formatCount } from "./format.ts";
 import { historyPageSize, inventoryListSchema, toApiQuery, type ListState } from "./list-query.ts";
 import type { AdjustReason, MovementType, StockMovement } from "./erp.ts";
 
@@ -23,6 +24,16 @@ export function stockMovementsPath(orgId: string, productId: string, cursor: str
   const query = new URLSearchParams({ product_id: productId, page_size: String(historyPageSize) });
   if (cursor !== null) query.set("cursor", cursor);
   return `${base(orgId)}stock-movements/?${query.toString()}`;
+}
+
+// 2.0 기능 3 (SB-ERP-S03-1440-lowstock 4번): the caption under a low row's 판매 가능 number. The number is the server's `safety_stock`.
+export function lowStockCaption(safetyStock: number): string {
+  return `안전재고 ${formatCount(safetyStock)} 미만`;
+}
+
+// The [부족] toggle's address (`?low_stock=1`) and the area link of ERP-S09 (「재고 부족 전체 보기」) go to the same list.
+export function lowStockListHref(orgId: string): string {
+  return `${stockListPath(orgId)}?low_stock=1`;
 }
 
 // DESIGN HistoryPanel: the change type is one of five words (the API value stays out of the screen).

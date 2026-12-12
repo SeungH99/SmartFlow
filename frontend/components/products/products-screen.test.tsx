@@ -20,13 +20,13 @@ const orgId = "org-1";
 const userId = "user-1";
 
 // ---- fixtures ---------------------------------------------------------------------------------------------------
-const towel: ProductRow = { id: "p-1", sku: "TWL-4080-GY", name: "극세사 수건 40×80 그레이", isActive: true, hasHistory: true, createdAt: "2026-11-18T01:00:00Z", defaultPrice: 8900, defaultCost: 5600 };
-const mug: ProductRow = { id: "p-2", sku: "MUG-350-CR", name: "머그컵 350 크림", isActive: true, hasHistory: false, createdAt: "2026-11-19T01:00:00Z", defaultPrice: null, defaultCost: null };
-const blanket: ProductRow = { id: "p-3", sku: "BLK-150-CH", name: "구형 면 담요 150 차콜", isActive: false, hasHistory: true, createdAt: "2026-09-02T01:00:00Z", defaultPrice: 24000, defaultCost: null };
+const towel: ProductRow = { id: "p-1", sku: "TWL-4080-GY", name: "극세사 수건 40×80 그레이", isActive: true, hasHistory: true, createdAt: "2026-11-18T01:00:00Z", defaultPrice: 8900, defaultCost: 5600, safetyStock: 100 };
+const mug: ProductRow = { id: "p-2", sku: "MUG-350-CR", name: "머그컵 350 크림", isActive: true, hasHistory: false, createdAt: "2026-11-19T01:00:00Z", defaultPrice: null, defaultCost: null, safetyStock: 0 };
+const blanket: ProductRow = { id: "p-3", sku: "BLK-150-CH", name: "구형 면 담요 150 차콜", isActive: false, hasHistory: true, createdAt: "2026-09-02T01:00:00Z", defaultPrice: 24000, defaultCost: null, safetyStock: 0 };
 const rows = [towel, mug, blanket];
 
 const pageOf = (results: ProductRow[], count = results.length): Page<ProductRow> => ({ count, nextCursor: null, previousCursor: null, results });
-const rawRow = (row: ProductRow) => ({ id: row.id, sku: row.sku, name: row.name, is_active: row.isActive, has_history: row.hasHistory, created_at: row.createdAt, default_price: row.defaultPrice, default_cost: row.defaultCost });
+const rawRow = (row: ProductRow) => ({ id: row.id, sku: row.sku, name: row.name, is_active: row.isActive, has_history: row.hasHistory, created_at: row.createdAt, default_price: row.defaultPrice, default_cost: row.defaultCost, safety_stock: row.safetyStock });
 const rawPage = (page: Page<ProductRow>) => ({ count: page.count, next_cursor: page.nextCursor, previous_cursor: page.previousCursor, results: page.results.map(rawRow) });
 
 const ok = (data: unknown, status = 200): ApiResult => ({ kind: "success", status, data }) as ApiResult;
@@ -119,7 +119,7 @@ describe("list", () => {
   test("the price columns 기본 판매가 and 기본 매입가 are right-aligned tabular numbers, between 상태 and 등록일, and an unset price is 「-」", () => {
     screenFor();
     const headers = screen.getAllByRole("columnheader").map((head) => head.textContent);
-    expect(headers.slice(0, 6)).toEqual(["상품명상품 · SKU", "SKU", "상태", "기본 판매가", "기본 매입가", "등록일"]);
+    expect(headers.slice(0, 7)).toEqual(["상품명상품 · SKU", "SKU", "상태", "기본 판매가", "기본 매입가", "안전재고", "등록일"]);
     const priceHead = screen.getByRole("columnheader", { name: "기본 판매가" });
     const costHead = screen.getByRole("columnheader", { name: "기본 매입가" });
     expect(priceHead.className).toContain("num");
@@ -781,6 +781,7 @@ describe("an answer the screen cannot read", () => {
 // ---- 1.0 기능 7: 기본 판매가 (SB-ERP-S10-1440-price) --------------------------------------------------------------------
 const priceBox = () => screen.getByRole("textbox", { name: /^기본 판매가/ }) as HTMLInputElement;
 const costBox = () => screen.getByRole("textbox", { name: /^기본 매입가/ }) as HTMLInputElement;
+const safetyBox = () => screen.getByRole("textbox", { name: /^안전재고/ }) as HTMLInputElement;
 
 describe("default selling price", () => {
   test("the create dialog has an optional 「기본 판매가 (선택) · 원」 field under the name, with the help sentence and no 「필수」", async () => {
@@ -794,7 +795,7 @@ describe("default selling price", () => {
     expect(within(dialog()).getAllByText("필수")).toHaveLength(2);
     // 기본 매입가 follows 기본 판매가: sku, name, price, cost.
     const fields = within(dialog()).getAllByRole("textbox");
-    expect(fields.map((box) => box.id)).toEqual([skuBox().id, nameBox().id, priceBox().id, costBox().id]);
+    expect(fields.map((box) => box.id)).toEqual([skuBox().id, nameBox().id, priceBox().id, costBox().id, safetyBox().id]);
   });
 
   test("a price goes out as a number with its commas taken out; an empty field sends no default_price", async () => {
@@ -1013,5 +1014,132 @@ describe("default purchase price", () => {
     await waitFor(() => expect(document.activeElement).toBe(costBox()));
     await user.type(costBox(), "0");
     expect(costBox().hasAttribute("aria-invalid")).toBe(false);
+  });
+});
+
+// ---- 2.0 기능 3: 안전재고 ------------------------------------------------------------------------------------------------
+describe("safety stock", () => {
+  test("the list has a 안전재고 column right of 기본 매입가: plain tabular numbers, 0 (사용 안 함) is 「-」, no colour", () => {
+    screenFor();
+    const head = screen.getByRole("columnheader", { name: "안전재고" });
+    expect(head.className).toContain("num");
+    expect(head.className).toContain("w-28");
+    // 1280px 미만(900px 표 래퍼에 들어가지 않는다)에서는 숨긴다.
+    expect(head.className).toContain("max-xl:hidden");
+    const cells = (sku: string) => [...rowOf(sku).querySelectorAll("td")].map((cell) => cell.textContent);
+    // 상품명, SKU, 상태, 기본 판매가, 기본 매입가, 안전재고, 등록일, 수정, (열기).
+    expect(cells("TWL-4080-GY")[5]).toBe("100");
+    expect(cells("MUG-350-CR")[5]).toBe("-");
+    const cell = [...rowOf("TWL-4080-GY").querySelectorAll("td")][5];
+    expect(cell.className).toContain("num");
+    expect(cell.className).toContain("max-xl:hidden");
+    expect(cell.className).not.toMatch(/text-(warning|danger|success)/);
+  });
+
+  test("the create dialog has an optional 「안전재고 (선택) · 개」 field under the cost with the help sentence (0 means no alert)", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openCreate(user);
+    expect(within(dialog()).getByText("(선택) · 개")).toBeTruthy();
+    expect(
+      within(dialog()).getByText("판매 가능이 이 수량보다 작아지면 재고 화면과 대시보드에 「안전재고 n 미만」으로 알립니다. 0이면 알리지 않습니다(사용 안 함)."),
+    ).toBeTruthy();
+    expect(safetyBox().getAttribute("inputmode")).toBe("numeric");
+    expect(safetyBox().value).toBe("");
+    // 「필수」 stays on the two required fields only.
+    expect(within(dialog()).getAllByText("필수")).toHaveLength(2);
+    expect(safetyBox().getAttribute("aria-describedby")).toBeTruthy();
+  });
+
+  test("a safety stock goes out as a number with its commas taken out; an empty field or 0 sends none", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...mug, id: "p-9", sku: "NEW-1", name: "새 상품", hasHistory: false, safetyStock: 1500 }), 201));
+    await openCreate(user);
+    await user.type(skuBox(), "new-1");
+    await user.type(nameBox(), "새 상품");
+    await user.type(safetyBox(), "1500");
+    await user.tab();
+    expect(safetyBox().value).toBe("1,500");
+    await user.click(submitButton("등록"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "상품 등록" })).toBeNull());
+    expect(sent()[0].body).toEqual({ sku: "new-1", name: "새 상품", safety_stock: 1500 });
+
+    for (const typed of ["", "0"]) {
+      api.apiWrite.mockClear();
+      await openCreate(user);
+      await user.type(skuBox(), "new-2");
+      await user.type(nameBox(), "알림 없는 상품");
+      if (typed) await user.type(safetyBox(), typed);
+      await user.click(submitButton("등록"));
+      await waitFor(() => expect(sent()).toHaveLength(1));
+      expect(sent()[0].body).toEqual({ sku: "new-2", name: "알림 없는 상품" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "상품 등록" })).toBeNull());
+    }
+  });
+
+  test("a wrong safety stock (a decimal, a negative, letters, over the limit) is told under the field, the focus goes there and nothing is sent", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openCreate(user);
+    await user.type(skuBox(), "new-1");
+    await user.type(nameBox(), "새 상품");
+    for (const typed of ["12.5", "-3", "2147483648"]) {
+      await user.clear(safetyBox());
+      await user.type(safetyBox(), typed);
+      await user.click(submitButton("등록"));
+      expect(await within(dialog()).findByText("0 이상 2,147,483,647 이하의 정수로 입력하세요.")).toBeTruthy();
+      expect(safetyBox().getAttribute("aria-invalid")).toBe("true");
+      await waitFor(() => expect(document.activeElement).toBe(safetyBox()));
+      expect(sent()).toEqual([]);
+    }
+  });
+
+  test("the edit dialog starts with the saved value; only a changed value is sent and an emptied field sends 0", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...towel, safetyStock: 250 })));
+    await openEdit(user, towel);
+    expect(safetyBox().value).toBe("100");
+    expect(safetyBox().readOnly).toBe(false);
+    await user.clear(safetyBox());
+    await user.type(safetyBox(), "250");
+    await user.click(submitButton("저장"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent()[0]).toMatchObject({ method: "PATCH", body: { safety_stock: 250 } });
+    expect(Object.keys(sent()[0].body as object)).toEqual(["safety_stock"]);
+
+    api.apiWrite.mockClear();
+    api.apiWrite.mockResolvedValue(ok(rawRow({ ...towel, safetyStock: 0 })));
+    await openEdit(user, towel);
+    await user.clear(safetyBox());
+    await user.click(submitButton("저장"));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({ safety_stock: 0 });
+  });
+
+  test("nothing changed in the safety stock sends nothing and only closes", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    await openEdit(user, mug);
+    expect(safetyBox().value).toBe("");
+    await user.click(submitButton("저장"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent()).toEqual([]);
+  });
+
+  test("a server 400 on /safety_stock goes under the field and the focus to it", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiWrite.mockResolvedValue(
+      problem(400, "INVALID_INPUT", { errors: [{ field: "/safety_stock", message: "안전재고는 0 이상 2,147,483,647 이하로 입력하세요." }] }),
+    );
+    await openEdit(user, mug);
+    await user.type(safetyBox(), "5");
+    await user.click(submitButton("저장"));
+    expect(await within(dialog()).findByText("안전재고는 0 이상 2,147,483,647 이하로 입력하세요.")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(safetyBox()));
+    await user.type(safetyBox(), "0");
+    expect(safetyBox().hasAttribute("aria-invalid")).toBe(false);
   });
 });

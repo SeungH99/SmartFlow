@@ -40,7 +40,7 @@ test("cursor: an absent, empty, too long or malformed value is the first page; a
 test("the three sources give the same state", () => {
   const text = `sku=twl&stock_state=AVAILABLE&cursor=${cursorA}`;
   const fromString = parseListQuery(inventoryListSchema, `?${text}`);
-  assert.deepEqual(fromString, { cursor: cursorA, search: "twl", filters: { stock_state: "AVAILABLE" } });
+  assert.deepEqual(fromString, { cursor: cursorA, search: "twl", filters: { stock_state: "AVAILABLE", low_stock: undefined } });
   assert.deepEqual(parseListQuery(inventoryListSchema, text), fromString);
   assert.deepEqual(parseListQuery(inventoryListSchema, new URLSearchParams(text)), fromString);
   assert.deepEqual(parseListQuery(inventoryListSchema, { sku: "twl", stock_state: "AVAILABLE", cursor: cursorA }), fromString);
@@ -62,7 +62,23 @@ test("a filter value that is not allowed is dropped", () => {
 
 test("a parameter the schema does not know is ignored", () => {
   const state = parseListQuery(inventoryListSchema, "product=abc&status=SHIPPED&q=x&sort=name&page=2");
-  assert.deepEqual(state, { cursor: null, search: "", filters: { stock_state: undefined } });
+  assert.deepEqual(state, { cursor: null, search: "", filters: { stock_state: undefined, low_stock: undefined } });
+});
+
+test("the 부족 toggle (2.0 기능 3) is low_stock=1 in the address and in the API query, and any other value is dropped", () => {
+  const on = parseListQuery(inventoryListSchema, "stock_state=AVAILABLE&low_stock=1");
+  assert.equal(on.filters.low_stock, "1");
+  assert.equal(toUrlQuery(inventoryListSchema, on), "stock_state=AVAILABLE&low_stock=1");
+  assert.equal(toApiQuery(inventoryListSchema, on), "stock_state=AVAILABLE&low_stock=1&page_size=50");
+  for (const bad of ["0", "true", "", "ON", "1,0", " 1"]) {
+    assert.equal(parseListQuery(inventoryListSchema, { low_stock: bad }).filters.low_stock, undefined, JSON.stringify(bad));
+  }
+  // Off is absent from both queries, and a list with the toggle on is not the initial list.
+  const off = withFilterChange(on, { filters: { low_stock: undefined } });
+  assert.equal(toApiQuery(inventoryListSchema, off), "stock_state=AVAILABLE&page_size=50");
+  assert.equal(isInitialList(inventoryListSchema, on), false);
+  assert.equal(isInitialList(inventoryListSchema, parseListQuery(inventoryListSchema, "")), true);
+  assert.equal(initialListState(inventoryListSchema).filters.low_stock, undefined);
 });
 
 test("the search text is trimmed and an empty one is no search", () => {
@@ -146,9 +162,9 @@ test("a state that was built by hand with a bad filter value does not reach the 
 test("changing a filter or the search drops the cursor and keeps the rest", () => {
   const state = parseListQuery(inventoryListSchema, `sku=twl&stock_state=AVAILABLE&cursor=${cursorA}`);
   assert.deepEqual(withFilterChange(state, { filters: { stock_state: "OUT_OF_STOCK" } }), {
-    cursor: null, search: "twl", filters: { stock_state: "OUT_OF_STOCK" },
+    cursor: null, search: "twl", filters: { stock_state: "OUT_OF_STOCK", low_stock: undefined },
   });
-  assert.deepEqual(withFilterChange(state, { search: "abc" }), { cursor: null, search: "abc", filters: { stock_state: "AVAILABLE" } });
+  assert.deepEqual(withFilterChange(state, { search: "abc" }), { cursor: null, search: "abc", filters: { stock_state: "AVAILABLE", low_stock: undefined } });
 });
 
 test("initial list: the reset target depends on the role, and a list that is already initial says so", () => {

@@ -53,6 +53,8 @@ export type OrderRow = {
   at: string;
 };
 export type StockRow = { productId: string; sku: string; name: string; at: string };
+// 재고 부족 영역(2.0 기능 3): 판매 가능과 안전재고는 서버가 보낸 값이다. 영역은 판매 가능 1 이상인 부족만 담는다(판매 불가와 겹치지 않는다).
+export type LowStockRow = { productId: string; sku: string; name: string; available: number; safetyStock: number };
 export type Area<T> = { count: number; rows: T[] };
 
 export type Dashboard = {
@@ -67,6 +69,8 @@ export type Dashboard = {
   // null for WAREHOUSE (the server leaves the key out).
   excluded: Block<Excluded> | null;
   awaitingShip: Block<Area<OrderRow>> | null;
+  // null when the server sent no such area (a server from before 2.0 기능 3).
+  lowStock: Block<Area<LowStockRow>> | null;
   outOfStock: Block<Area<StockRow>> | null;
   drafts: Block<Area<OrderRow>> | null;
 };
@@ -156,6 +160,18 @@ function readStockRows(value: unknown): StockRow[] | null {
   return rows;
 }
 
+function readLowStockRows(value: unknown): LowStockRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: LowStockRow[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw) || !isRecord(raw.product) || !isInt(raw.available) || !isInt(raw.safety_stock)) return null;
+    const { id, sku, name } = raw.product;
+    if (!isText(id) || !isText(sku) || !isText(name)) return null;
+    rows.push({ productId: id, sku, name, available: raw.available, safetyStock: raw.safety_stock });
+  }
+  return rows;
+}
+
 function readUnavailable(value: unknown): Unavailable | null {
   if (!isRecord(value) || !isText(value.code) || !isInt(value.status) || !isText(value.request_id)) return null;
   return { code: value.code, status: value.status, requestId: value.request_id };
@@ -203,6 +219,7 @@ export function parseDashboard(data: unknown, money: boolean): Dashboard | null 
     topProducts: null,
     excluded: null,
     awaitingShip: null,
+    lowStock: null,
     outOfStock: null,
     drafts: null,
   };
@@ -220,12 +237,13 @@ export function parseDashboard(data: unknown, money: boolean): Dashboard | null 
     readBlock(data, "top_products", unavailable, (value) => readTop(value, money)),
     money ? readBlock(data, "excluded", unavailable, readExcluded) : null,
     readBlock(areas, "awaiting_ship", unavailable, readAreaOf((rows) => readOrderRows(rows, "confirmed_at"))),
+    readBlock(areas, "low_stock", unavailable, readAreaOf(readLowStockRows)),
     readBlock(areas, "out_of_stock", unavailable, readAreaOf(readStockRows)),
     readBlock(areas, "drafts", unavailable, readAreaOf((rows) => readOrderRows(rows, "updated_at"))),
   ];
   if (blocks.includes("bad")) return null;
-  [result.metrics, result.trend, result.topProducts, result.excluded, result.awaitingShip, result.outOfStock, result.drafts] =
-    blocks as [Dashboard["metrics"], Dashboard["trend"], Dashboard["topProducts"], Dashboard["excluded"], Dashboard["awaitingShip"], Dashboard["outOfStock"], Dashboard["drafts"]];
+  [result.metrics, result.trend, result.topProducts, result.excluded, result.awaitingShip, result.lowStock, result.outOfStock, result.drafts] =
+    blocks as [Dashboard["metrics"], Dashboard["trend"], Dashboard["topProducts"], Dashboard["excluded"], Dashboard["awaitingShip"], Dashboard["lowStock"], Dashboard["outOfStock"], Dashboard["drafts"]];
   // A money role's answer must carry the money keys it should have: a missing metrics block is a wrong shape, not an empty one.
   if (result.metrics === null || result.trend === null || result.topProducts === null) return null;
   return result;
