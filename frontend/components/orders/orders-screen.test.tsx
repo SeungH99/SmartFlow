@@ -29,6 +29,7 @@ function order(
   firstProductName: string | null,
   totalQuantity: number,
   customer: OrderSummary["customer"] = null,
+  externalOrderNo: string | null = null,
 ): OrderSummary {
   return {
     id: `o-${n}`,
@@ -36,6 +37,7 @@ function order(
     status,
     updatedAt: "2026-12-03T05:31:00Z",
     customer,
+    externalOrderNo,
     lineCount,
     firstProductName,
     totalQuantity,
@@ -141,10 +143,10 @@ describe("list", () => {
     const link = within(row).getByRole("link", { name: "SO-2026-001286" });
     expect(link.getAttribute("href")).toBe("/o/org-1/orders/o-6");
     expect(within(row).getByText("초안")).toBeTruthy();
-    // The quantity and the time are drawn twice (wide and 390px columns); CSS shows one. The summary is alone in the wide cell and
-    // follows the customer in the 390px line (「거래처 · 품목 요약」).
+    // The quantity and the time are drawn twice (wide and 390px columns); CSS shows one. The summary is only in the wide table: the 390px row
+    // has the customer on the first line and 「원본 … · 수량」 on the second (SB-ERP-S05-390-external).
     expect(within(row).getAllByText("극세사 수건 40×80 그레이 외 3")).toHaveLength(1);
-    expect(within(row).getByText("해든유통(가상) · 극세사 수건 40×80 그레이 외 3")).toBeTruthy();
+    expect(within(row).getAllByText("해든유통(가상)")).toHaveLength(2);
     expect(within(row).getByText("582").className).toContain("num");
     expect(within(row).getAllByText("12-03 14:31")).toHaveLength(2);
     expect(within(row).getByText("· 582개")).toBeTruthy();
@@ -162,15 +164,51 @@ describe("list", () => {
   test("the customer column sits before the items: the name with its whole text in the title, 「-」 with the hidden words 「거래처 없음」 when there is none", () => {
     screenFor();
     const heads = [...document.querySelectorAll("thead th")].map((th) => th.textContent);
-    expect(heads.slice(2, 5)).toEqual(["거래처", "품목", "총 수량"]);
+    expect(heads.slice(2, 6)).toEqual(["거래처", "원본 주문번호", "품목", "총 수량"]);
     const named = within(rowOf("SO-2026-001286"));
-    expect(named.getByText("해든유통(가상)").closest("td")!.getAttribute("title")).toBe("해든유통(가상)");
+    // The wide cell and the 390px first line both say the name.
+    expect(named.getAllByText("해든유통(가상)").map((el) => el.closest("td")!.getAttribute("title"))).toContain("해든유통(가상)");
     const none = within(rowOf("SO-2026-001285"));
-    const dash = none.getByText("거래처 없음");
+    const dash = none.getAllByText("거래처 없음").find((el) => el.className.includes("sr-only"))!;
     expect(dash.className).toContain("sr-only");
     expect(dash.parentElement!.className).toContain("text-muted");
     expect(dash.previousElementSibling!.textContent).toBe("-");
-    expect(none.getByText("거래처 없음 · 라탄 수납 바구니 중형")).toBeTruthy();
+    // 390px: the first line says 「거래처 없음」 in words.
+    expect(none.getAllByText("거래처 없음")).toHaveLength(2);
+  });
+
+  // 2.0 I-1 (SB-ERP-S05-1440-external 4번, -390-external 4번): the original order number is its own column between the customer and the items.
+  test("the original order number column: mono text with the whole number in the title, 「-」 with the hidden words when there is none; 390px says it in the second line", () => {
+    const withNumber = [
+      order(6, "DRAFT", 4, "극세사 수건 40×80 그레이", 582, null, "ORD-20261201-0457"),
+      order(5, "CANCELLED", 1, "라탄 수납 바구니 중형", 24),
+    ];
+    screenFor({ initial: initialOk(pageOf(withNumber)) });
+    const named = within(rowOf("SO-2026-001286"));
+    const cell = named.getAllByText("ORD-20261201-0457").map((el) => el.closest("td")!).find((td) => td.className.includes("font-mono"))!;
+    expect(cell.getAttribute("title")).toBe("ORD-20261201-0457");
+    expect(cell.className).toContain("max-md:hidden");
+    // The 390px second line: 「원본 {번호}」 and the quantity.
+    expect(named.getAllByText("ORD-20261201-0457")).toHaveLength(2);
+    expect(named.getByText("· 582개")).toBeTruthy();
+    const none = within(rowOf("SO-2026-001285"));
+    const dash = none.getByText("원본 주문번호 없음");
+    expect(dash.className).toContain("sr-only");
+    expect(dash.previousElementSibling!.textContent).toBe("-");
+    expect(dash.parentElement!.className).toContain("text-muted");
+    // The 390px line says 「원본 -」 and a cancelled order keeps its number visible in the list (a cancelled number is only released for new orders).
+    expect(none.getByText("-", { selector: "span.font-mono" })).toBeTruthy();
+    expect(within(rowOf("SO-2026-001285")).getByRole("link", { name: "SO-2026-001285" }).textContent).toContain("001285");
+  });
+
+  test("below 768px the number link shows the last six digits and keeps the whole number as its name", () => {
+    screenFor();
+    const link = within(rowOf("SO-2026-001286")).getByRole("link", { name: "SO-2026-001286" });
+    expect(link.getAttribute("aria-label")).toBe("SO-2026-001286");
+    const narrowText = link.querySelector("span.md\\:hidden")!;
+    expect(narrowText.textContent).toBe("SO-2026-001286");
+    expect(narrowText.querySelector(".sr-only")!.textContent).toBe("SO-2026-");
+    expect(link.querySelector("span.max-md\\:hidden")!.textContent).toBe("SO-2026-001286");
   });
 
   test("item summary: one line is the name alone, more lines add 「외 n」 for the others", () => {
@@ -251,8 +289,8 @@ describe("list", () => {
 
   test("a column for a selection can be put in front by the screen, and a row has none by default", () => {
     const view = render(<OrdersTable rows={rows} orgId={orgId} />);
-    expect(document.querySelectorAll("thead th")).toHaveLength(7);
-    expect(document.querySelectorAll("tbody tr:first-child td")).toHaveLength(7);
+    expect(document.querySelectorAll("thead th")).toHaveLength(8);
+    expect(document.querySelectorAll("tbody tr:first-child td")).toHaveLength(8);
     view.unmount();
     render(
       <OrdersTable
@@ -262,7 +300,7 @@ describe("list", () => {
         selectionCell={(row) => <span>선택 {row.orderNo}</span>}
       />,
     );
-    expect(document.querySelectorAll("thead th")).toHaveLength(8);
+    expect(document.querySelectorAll("thead th")).toHaveLength(9);
     expect(screen.getByText("선택 SO-2026-001286")).toBeTruthy();
   });
 });
@@ -314,7 +352,27 @@ describe("filters write the address and the request", () => {
   test("there is no 검색 button: the search is sent by itself (the sheet)", () => {
     screenFor();
     expect(screen.queryByRole("button", { name: "검색" })).toBeNull();
-    expect(screen.getByRole("textbox", { name: /주문 검색/ }).getAttribute("placeholder")).toBe("주문 번호, SKU, 거래처");
+    expect(screen.getByRole("textbox", { name: /주문 검색/ }).getAttribute("placeholder")).toBe("주문 번호 · 원본 주문번호 · SKU · 거래처");
+  });
+
+  // 2.0 I-1: the server searches the original order number too, so the text goes to the same q parameter. Below 768px the placeholder is the shorter one.
+  test("the search text reaches the server as q (it covers the original order number), and below 768px the placeholder is shorter", async () => {
+    const view = screenFor();
+    await userEvent.type(screen.getByRole("textbox", { name: /주문 검색/ }), "ord-2026");
+    await waitFor(() => expect(listPaths().some((path) => path.includes("q=ord-2026"))).toBe(true));
+    view.unmount();
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      screenFor();
+      expect(screen.getByRole("textbox", { name: /주문 검색/ }).getAttribute("placeholder")).toBe("주문 번호 · 원본 주문번호 · SKU");
+    } finally {
+      delete (window as { matchMedia?: unknown }).matchMedia;
+    }
   });
 
   test("a new filter or search drops the cursor (the first page)", async () => {
@@ -562,8 +620,8 @@ describe("the skeleton has the columns of the table on screen", () => {
     return [...document.querySelectorAll("[data-slot='list-loading'] thead th")].map((th) => th.textContent);
   }
 
-  test("from 768px: six columns, the customer before the items", async () => {
-    expect(await loadingHead(false)).toEqual(["주문 번호", "상태", "거래처", "품목", "총 수량", "최종 변경"]);
+  test("from 768px: seven columns, the customer and the original order number before the items", async () => {
+    expect(await loadingHead(false)).toEqual(["주문 번호", "상태", "거래처", "원본 주문번호", "품목", "총 수량", "최종 변경"]);
   });
 
   test("the customer column's bar fills the 180px column (156px bar + 12px padding on each side)", async () => {
@@ -574,7 +632,7 @@ describe("the skeleton has the columns of the table on screen", () => {
   });
 
   test("below 768px: three columns, as the 390px sheet", async () => {
-    expect(await loadingHead(true)).toEqual(["주문 · 품목", "상태 · 최종 변경", "상세"]);
+    expect(await loadingHead(true)).toEqual(["주문 · 거래처", "상태 · 최종 변경", "상세"]);
   });
 });
 

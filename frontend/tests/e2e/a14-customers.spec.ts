@@ -147,7 +147,7 @@ test("거래처 없는 주문도 확정된다: 목록에는 「-」로 보인다
   await expect(page.locator(`tr[data-order-no="${draft.order_no}"]`).locator("td").nth(2)).toHaveText(/-/);
 });
 
-test("390px: 거래처 목록 행은 두 줄이고 등록은 전체 화면 시트이며 주문 목록 둘째 줄에 거래처가 앞선다", async ({ pageAs, apiAs }) => {
+test("390px: 거래처 목록 행은 두 줄이고 등록은 전체 화면 시트이며 주문 목록 첫 줄에 거래처가 있다", async ({ pageAs, apiAs }) => {
   const [admin, sales] = [await apiAs("admin"), await apiAs("sales")];
   const name = uniqueName();
   const customer = await admin.registerCustomer(name, "송다인");
@@ -176,7 +176,10 @@ test("390px: 거래처 목록 행은 두 줄이고 등록은 전체 화면 시�
 
   await page.goto(`${orgBase}/orders?q=${encodeURIComponent(name)}`);
   await expectNoHorizontalScroll(page);
-  await expect(page.locator(`tr[data-order-no="${draft.order_no}"]`)).toContainText(`${name} · `);
+  // 2.0 I-1(SB-ERP-S05-390-external): 첫 줄에 주문 번호 끝 6자리와 거래처, 둘째 줄에 「원본 -」와 수량이다.
+  const orderRow = page.locator(`tr[data-order-no="${draft.order_no}"]`);
+  await expect(orderRow).toContainText(name);
+  await expect(orderRow).toContainText("원본 -");
   await admin.updateCustomer(customer.id, { is_active: false });
   await sales.deleteDraft(await sales.order(draft.id));
 });

@@ -168,7 +168,7 @@ test("parsed values are camel-cased copies of the documented fields", () => {
     balance: { onHand: 120, reserved: 0, available: 120 }, movementId: receipt.movement_id, createdAt: "2026-12-02T09:00:00Z",
   });
   assert.deepEqual(parseOrderPage(orderPage).results[0], {
-    id: orderRow.id, orderNo: "SO-2026-000001", status: "CONFIRMED", updatedAt: "2026-12-02T10:00:00Z", customer: null,
+    id: orderRow.id, orderNo: "SO-2026-000001", status: "CONFIRMED", updatedAt: "2026-12-02T10:00:00Z", customer: null, externalOrderNo: null,
     lineCount: 2, firstProductName: "가상 상품", totalQuantity: 7,
   });
   const detail = parseOrderDetail(orderDetail);
@@ -196,6 +196,22 @@ test("an order carries its customer (id, name, active) or null, and an absent fi
   for (const customer of [{ id: "x" }, { ...customerRef, is_active: "yes" }, { ...customerRef, name: "" }, "해든", 5]) {
     assert.equal(parseOrderDetail({ ...orderDetail, customer }), null, JSON.stringify(customer));
     assert.equal(parseOrderPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...orderRow, customer }] }), null, JSON.stringify(customer));
+  }
+});
+
+// 2.0 I-1: the original order number of an order is a text or null; a body stored before it existed has no field and reads as null.
+test("an order carries its original order number as typed, null for none, and an absent field is null", () => {
+  const page = (row) => parseOrderPage({ count: 1, next_cursor: null, previous_cursor: null, results: [row] });
+  assert.equal(page({ ...orderRow, external_order_no: "ord-20261201-0457" }).results[0].externalOrderNo, "ord-20261201-0457");
+  assert.equal(page({ ...orderRow, external_order_no: null }).results[0].externalOrderNo, null);
+  assert.equal(page(orderRow).results[0].externalOrderNo, null);
+  assert.equal(parseOrderDetail({ ...orderDetail, external_order_no: "ORD-1" }).externalOrderNo, "ORD-1");
+  assert.equal(parseOrderDetail({ ...orderDetail, external_order_no: null }).externalOrderNo, null);
+  assert.equal(parseOrderDetail(orderDetail).externalOrderNo, null);
+  // Anything that is not a text makes the whole order unknown, never a silent "no number".
+  for (const external_order_no of ["", 5, true, ["ORD-1"], { value: "ORD-1" }]) {
+    assert.equal(parseOrderDetail({ ...orderDetail, external_order_no }), null, JSON.stringify(external_order_no));
+    assert.equal(page({ ...orderRow, external_order_no }), null, JSON.stringify(external_order_no));
   }
 });
 

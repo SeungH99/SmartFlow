@@ -7,7 +7,7 @@ import { Icon } from "@/components/icon";
 import type { CustomerRef } from "@/lib/erp";
 
 // 주문의 거래처 칸 (ERP-S06 초안 작성, ERP-S07 초안 상세, 1.0 계획 4절). 거래처는 선택 항목이다: 거래처 없이도 초안을 저장하고 확정한다.
-// 고르는 방법은 SKU 선택과 같은 검색 모달이다(customer-picker). 이미 붙은 거래처가 사용 안 함이어도 이름은 그대로 보이고 그대로 저장된다.
+// 2.0 I-1부터 원본 주문번호 칸과 두 열 한 줄에 놓인다(`OrderHeaderFields`가 감싸고 아래 간격을 준다). 고르는 방법은 SKU 선택과 같은 검색 모달이다(customer-picker). 이미 붙은 거래처가 사용 안 함이어도 이름은 그대로 보이고 그대로 저장된다.
 // `triggerId` is the id of the trigger button (the screen's summary link and the focus go there); `error` is the server's sentence about the
 // customer (400 /customer_id): the trigger takes the invalid border and the sentence stands under it, joined by aria-describedby.
 export function OrderCustomerField({ value, onPick, onClear, locked, triggerId, error = null }: {
@@ -20,7 +20,7 @@ export function OrderCustomerField({ value, onPick, onClear, locked, triggerId, 
 }) {
   const ids = { label: useId(), help: useId(), error: useId() };
   return (
-    <div data-slot="order-customer-field" className="mb-6 flex max-w-xl min-w-0 flex-col gap-2 max-md:mb-4">
+    <div data-slot="order-customer-field" className="flex min-w-0 flex-col gap-2">
       <span id={ids.label} className="text-label text-muted">
         거래처 <span className="ml-1 font-normal text-subtle">선택</span>
       </span>

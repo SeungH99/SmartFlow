@@ -370,6 +370,18 @@ test("a STOCK_CHANGED problem carries the server's current numbers and time, and
   }
 });
 
+// 2.0 I-1: the 409 names the order that already has the original order number; a wrong shape drops the field as a whole and keeps the problem.
+test("an EXTERNAL_ORDER_NO_ALREADY_EXISTS problem carries the existing order's id and number, and a wrong shape drops them as a whole", () => {
+  const body = { code: "EXTERNAL_ORDER_NO_ALREADY_EXISTS", existing_order: { id: "o-9", order_no: "SO-2026-001279" } };
+  assert.deepEqual(parseProblem(409, body), {
+    code: "EXTERNAL_ORDER_NO_ALREADY_EXISTS", status: 409,
+    existingOrder: { id: "o-9", orderNo: "SO-2026-001279" },
+  });
+  for (const existing_order of [undefined, null, "SO-2026-001279", { id: "o-9" }, { order_no: "SO-2026-001279" }, { id: "", order_no: "SO-2026-001279" }, { id: 9, order_no: "x" }]) {
+    assert.deepEqual(parseProblem(409, { ...body, existing_order }), { code: "EXTERNAL_ORDER_NO_ALREADY_EXISTS", status: 409 }, JSON.stringify(existing_order));
+  }
+});
+
 // 1.0 기능 5: 어느 요청이든 403 PASSWORD_CHANGE_REQUIRED나 403 MEMBERSHIP_INACTIVE를 받으면 앱 셸이 등록한 처리기가 한 번 불린다.
 test("the problem listener hears only 403 PASSWORD_CHANGE_REQUIRED and 403 MEMBERSHIP_INACTIVE, from reads and writes, and cannot break a request", async () => {
   const heard = [];

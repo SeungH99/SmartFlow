@@ -1242,3 +1242,171 @@ describe("unit price and amount", () => {
     expect(within(totalOf()).getByText("1,068,000원")).toBeTruthy();
   });
 });
+
+// 2.0 I-1: 원본 주문번호 (SB-ERP-S06-1440-external 3·4번, SB-ERP-S07-1440-confirmed 4번).
+describe("the original order number of the order", () => {
+  const field = () => screen.getByRole("textbox", { name: /^원본 주문번호/ }) as HTMLInputElement;
+  const unsaved = () => screen.queryByText("저장하지 않은 수정이 있습니다");
+  const existingLink = () => screen.queryByRole("link", { name: /기존 주문/ });
+
+  test("a draft shows the saved number in the field and is not edited by showing it", async () => {
+    current = orderBody({ external_order_no: "ORD-20261201-0457" });
+    render(tree("SALES"));
+    await loaded();
+    expect(field().value).toBe("ORD-20261201-0457");
+    expect(field().getAttribute("placeholder")).toBe("예: ORD-20261203-0112");
+    expect(field().className).toContain("font-mono");
+    expect(field().getAttribute("maxlength")).toBe("64");
+    expect(slot("order-external-no-field")!.textContent).toContain("선택");
+    expect(unsaved()).toBeNull();
+    // The field sits beside the customer field in one header row.
+    const row = slot("order-header-fields")!;
+    expect(row.contains(slot("order-customer-field"))).toBe(true);
+    expect(row.contains(slot("order-external-no-field"))).toBe(true);
+  });
+
+  test("an order without a number has an empty field; typing makes the draft unsaved and the save sends the number trimmed, then the draft is saved again", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    expect(field().value).toBe("");
+    await user.type(field(), "  ord-1  ");
+    expect(await screen.findByText("저장하지 않은 수정이 있습니다")).toBeTruthy();
+    const saved = orderBody({ version: 4, external_order_no: "ord-1" });
+    api.apiWrite.mockImplementation(async () => {
+      current = saved;
+      return ok(saved);
+    });
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toEqual({
+      version: 3,
+      lines: [{ product_id: "p-1", quantity: 120, unit_price: null }, { product_id: "p-3", quantity: 5, unit_price: null }],
+      customer_id: null,
+      external_order_no: "ord-1",
+    });
+    await waitFor(() => expect(unsaved()).toBeNull());
+    expect(field().value).toBe("ord-1");
+  });
+
+  test("a save that did not touch the number does not send it (the server keeps it)", async () => {
+    current = orderBody({ external_order_no: "ORD-1" });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.clear(screen.getByRole("textbox", { name: "1행 TWL-4001 수량" }));
+    await user.type(screen.getByRole("textbox", { name: "1행 TWL-4001 수량" }), "7");
+    api.apiWrite.mockResolvedValue(ok(orderBody({ version: 4, external_order_no: "ORD-1" })));
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).not.toHaveProperty("external_order_no");
+  });
+
+  test("clearing the field is an edit that sends null, and spaces alone count as empty", async () => {
+    current = orderBody({ external_order_no: "ORD-1" });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.clear(field());
+    await user.type(field(), "   ");
+    expect(await screen.findByText("저장하지 않은 수정이 있습니다")).toBeTruthy();
+    api.apiWrite.mockResolvedValue(ok(orderBody({ version: 4 })));
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect((sent()[0].body as { external_order_no: unknown }).external_order_no).toBeNull();
+  });
+
+  test("typing the same number again with other spaces is no edit", async () => {
+    current = orderBody({ external_order_no: "ORD-1" });
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.type(field(), "  ");
+    expect(unsaved()).toBeNull();
+  });
+
+  test("409 EXTERNAL_ORDER_NO_ALREADY_EXISTS: the field says it and links to the order that has the number, the input stays and takes the focus, no alert is added", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.type(field(), "ORD-20261130-0388");
+    api.apiWrite.mockResolvedValue(
+      problem(409, "EXTERNAL_ORDER_NO_ALREADY_EXISTS", { existingOrder: { id: "o-9", orderNo: "SO-2026-001279" } }),
+    );
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    const alert = await within(slot("order-external-no-field")!).findByRole("alert");
+    expect(alert.textContent).toBe("이미 등록된 원본 주문번호입니다");
+    expect(field().getAttribute("aria-invalid")).toBe("true");
+    expect(field().getAttribute("aria-describedby")).toContain(alert.id);
+    expect(field().value).toBe("ORD-20261130-0388");
+    expect(document.activeElement).toBe(field());
+    expect(existingLink()!.getAttribute("href")).toBe("/o/org-1/orders/o-9");
+    expect(existingLink()!.textContent).toContain("SO-2026-001279");
+    // Nothing else tells it: no rejected alert, and the draft is still unsaved.
+    expect(screen.queryByText(/요청을 처리하지 못했습니다/)).toBeNull();
+    expect(unsaved()).toBeTruthy();
+    // Typing takes the sentence and the link away.
+    await user.type(field(), "1");
+    expect(within(slot("order-external-no-field")!).queryByRole("alert")).toBeNull();
+    expect(existingLink()).toBeNull();
+  });
+
+  test("a 400 on /external_order_no goes under the field and into the summary, and the focus goes to the field", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.type(field(), "ORD-1");
+    api.apiWrite.mockResolvedValue(
+      problem(400, "INVALID_INPUT", { errors: [{ field: "/external_order_no", message: "사용할 수 없는 문자가 있습니다." }] }),
+    );
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    const alert = await within(slot("order-external-no-field")!).findByRole("alert");
+    expect(alert.textContent).toBe("사용할 수 없는 문자가 있습니다.");
+    expect(document.activeElement).toBe(field());
+    expect(existingLink()).toBeNull();
+    expect(screen.getByRole("link", { name: /원본 주문번호/ })).toBeTruthy();
+  });
+
+  test("a confirmed order shows the number as a read-only line beside the customer, 「-」 with the hidden words when it has none", async () => {
+    current = orderBody({ status: "CONFIRMED", version: 5, confirmed_at: "2026-12-01T07:40:00Z", external_order_no: "ORD-20261201-0457" });
+    const { unmount } = render(tree("SALES"));
+    await loaded();
+    expect(screen.queryByRole("textbox", { name: /^원본 주문번호/ })).toBeNull();
+    const line = slot("order-external-no-line")!;
+    expect(line.textContent).toBe("원본 주문번호ORD-20261201-0457");
+    expect(within(line).getByText("ORD-20261201-0457").className).toContain("font-mono");
+    expect(slot("order-customer-line")!.parentElement).toBe(line.parentElement);
+    unmount();
+
+    current = orderBody({ status: "CONFIRMED", version: 5, confirmed_at: "2026-12-01T07:40:00Z" });
+    render(tree("SALES"));
+    await loaded();
+    const none = slot("order-external-no-line")!;
+    expect(within(none).getByText("원본 주문번호 없음").className).toContain("sr-only");
+    expect(none.textContent).toContain("-");
+  });
+
+  test("a cancelled order keeps its number on the page", async () => {
+    current = orderBody({
+      status: "CANCELLED",
+      version: 6,
+      confirmed_at: "2026-12-01T07:40:00Z",
+      cancelled_at: "2026-12-02T07:40:00Z",
+      cancelled_by: { user_id: "user-2", display_name: "김서연" },
+      external_order_no: "ORD-20261201-0457",
+    });
+    render(tree("ADMIN"));
+    await loaded();
+    expect(slot("order-external-no-line")!.textContent).toContain("ORD-20261201-0457");
+  });
+
+  test("WAREHOUSE sees a draft's number as a read-only line", async () => {
+    current = orderBody({ external_order_no: "ORD-1" });
+    render(tree("WAREHOUSE"));
+    await loaded();
+    expect(screen.queryByRole("textbox", { name: /^원본 주문번호/ })).toBeNull();
+    expect(slot("order-external-no-line")!.textContent).toContain("ORD-1");
+  });
+});

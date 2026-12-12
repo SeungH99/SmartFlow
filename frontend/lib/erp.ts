@@ -143,6 +143,8 @@ export type OrderSummary = {
   updatedAt: string;
   // null: the order has no customer (the customer is optional).
   customer: CustomerRef | null;
+  // 2.0 I-1: the number the order has in the shop or the customer's system (null: none). Typed text, kept as it was typed.
+  externalOrderNo: string | null;
   lineCount: number;
   firstProductName: string | null;
   totalQuantity: number;
@@ -158,6 +160,8 @@ export type OrderDetail = {
   status: OrderStatus;
   version: number;
   customer: CustomerRef | null;
+  // 2.0 I-1: the original order number. Only a draft can change it; a cancelled order keeps it. null: none.
+  externalOrderNo: string | null;
   lines: OrderLine[];
   // 1.0 기능 7: the server's sum of the amounts of the lines that have a price (null when no line has one).
   orderTotal: number | null;
@@ -227,6 +231,13 @@ export function parseCustomerRef(data: unknown): CustomerRef | null {
 function parseOrderCustomer(value: unknown): CustomerRef | null | undefined {
   if (value === null || value === undefined) return null;
   return parseCustomerRef(value) ?? undefined;
+}
+
+// The original order number: null or absent is "none" (a body stored before the field existed has no key). A text is kept as it is; anything
+// else makes the whole order unreadable: undefined.
+function parseExternalOrderNo(value: unknown): string | null | undefined {
+  if (value === null || value === undefined) return null;
+  return typeof value === "string" && value !== "" ? value : undefined;
 }
 
 export function parseCustomerRow(data: unknown): CustomerRow | null {
@@ -417,13 +428,15 @@ export function parseOrderSummary(data: unknown): OrderSummary | null {
     return null;
   }
   const customer = parseOrderCustomer(data.customer);
-  if (customer === undefined) return null;
+  const externalOrderNo = parseExternalOrderNo(data.external_order_no);
+  if (customer === undefined || externalOrderNo === undefined) return null;
   return {
     id: data.id,
     orderNo: data.order_no,
     status: data.status,
     updatedAt: data.updated_at,
     customer,
+    externalOrderNo,
     lineCount: data.line_count,
     firstProductName: data.first_product_name,
     totalQuantity: data.total_quantity,
@@ -464,8 +477,9 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
   const cancelledBy = parseCancelledBy(data.cancelled_by);
   const cancelNote = data.cancel_note ?? null;
   const customer = parseOrderCustomer(data.customer);
+  const externalOrderNo = parseExternalOrderNo(data.external_order_no);
   const orderTotal = nullableMoney(data.order_total);
-  if (customer === undefined || orderTotal === undefined) return null;
+  if (customer === undefined || externalOrderNo === undefined || orderTotal === undefined) return null;
   if (cancelledAt === undefined || cancelledBy === undefined || (cancelNote !== null && typeof cancelNote !== "string")) return null;
   const lines: OrderLine[] = [];
   for (const row of data.lines) {
@@ -479,6 +493,7 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
     status: data.status,
     version: data.version,
     customer,
+    externalOrderNo,
     lines,
     orderTotal,
     createdAt: data.created_at,
