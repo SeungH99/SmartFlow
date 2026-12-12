@@ -32,6 +32,8 @@ export type Order = {
   order_total: number | null;
   cancel_note?: string | null;
   customer?: { id: string; name: string; is_active: boolean } | null;
+  // 2.0 I-1: 원본 주문번호(없으면 null).
+  external_order_no?: string | null;
 };
 export type StockMovement = {
   id: string;
@@ -190,6 +192,7 @@ export class ApiClient {
   async createDraft(
     lines: { productId: string; quantity: number; unitPrice?: number | null }[],
     customerId?: string,
+    externalOrderNo?: string,
   ): Promise<Order> {
     const body = {
       lines: lines.map(({ productId, quantity, unitPrice }) => {
@@ -197,7 +200,11 @@ export class ApiClient {
         return { product_id: productId, quantity, ...(price === null ? {} : { unit_price: price }) };
       }),
     };
-    return this.write("orders/", customerId ? { ...body, customer_id: customerId } : body);
+    return this.write("orders/", {
+      ...body,
+      ...(customerId ? { customer_id: customerId } : {}),
+      ...(externalOrderNo ? { external_order_no: externalOrderNo } : {}),
+    });
   }
 
   // 초안의 품목을 통째로 바꿔 저장한다(단가를 넣을 때 쓴다). 서버가 돌려준 최신 주문을 돌려준다.

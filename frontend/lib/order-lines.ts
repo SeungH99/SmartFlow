@@ -159,16 +159,24 @@ export function excessRowCount(lines: readonly DraftLine[]): number {
 // quantity is not valid or no line is left.
 // `customerId` is the order's customer after the edit (1.0 기능 4): a string, or null for none. Left out (undefined) the key is not sent and the
 // server keeps the customer.
+// `externalOrderNo` (2.0 I-1) is the original order number after the edit, in the text as typed: a string is sent trimmed, an empty one as null (the number
+// is cleared). Left out (undefined) the key is not sent and the server keeps the number.
 export function updateRequestBody(
   lines: readonly DraftLine[],
   version: number,
   customerId?: string | null,
-): { version: number; lines: RequestLine[]; customer_id?: string | null } | null {
+  externalOrderNo?: string,
+): { version: number; lines: RequestLine[]; customer_id?: string | null; external_order_no?: string | null } | null {
   // A save sends an empty price as an explicit null: the server keeps the saved price of a line whose price key is absent (so a screen of an older bundle
   // cannot wipe prices), and only a null clears it.
   const body = draftRequestBody(activeLines(lines), { clearEmptyPrice: true });
   if (!body) return null;
-  return customerId === undefined ? { version, lines: body.lines } : { version, lines: body.lines, customer_id: customerId };
+  return {
+    version,
+    lines: body.lines,
+    ...(customerId === undefined ? {} : { customer_id: customerId }),
+    ...(externalOrderNo === undefined ? {} : { external_order_no: normalizeExternalOrderNo(externalOrderNo) }),
+  };
 }
 
 // 1.0 기능 7: the unit price is in the request for a line that has one. An empty price is no key in a new draft (the server reads it as no price); in a
@@ -269,6 +277,31 @@ export function referenceExcess(line: DraftLine): number {
 export function splitCustomerError<T extends { field?: string; message: string }>(errors: readonly T[]): { customer: string | null; rest: T[] } {
   const found = errors.find((error) => error.field === "/customer_id" && error.message);
   return { customer: found?.message ?? null, rest: errors.filter((error) => error.field !== "/customer_id") };
+}
+
+// 2.0 I-1 원본 주문번호: the longest text the field takes (the server's limit, in characters), what the request carries and the server's 400 about it.
+export const maxExternalOrderNo = 64;
+
+// The text as the server stores it: without the spaces at both ends, and null when nothing is left (an empty field is no number).
+export function normalizeExternalOrderNo(text: string): string | null {
+  const value = text.trim();
+  return value === "" ? null : value;
+}
+
+// The field does not cut the text (a hard `maxlength` counts UTF-16 units of the raw text, spaces at the ends included, and would silently save
+// 63 characters of a pasted " " + 64): it checks the trimmed text in characters (code points, like the server) and says so in the server's words.
+export const externalOrderNoTooLongMessage = `원본 주문번호는 ${maxExternalOrderNo}자 이하로 입력하세요.`;
+
+export function externalOrderNoTooLong(text: string): boolean {
+  return [...text.trim()].length > maxExternalOrderNo;
+}
+
+// The server's 400 about the number (/external_order_no: not a text, a character it cannot store, over the limit) goes to the field.
+export function splitExternalOrderNoError<T extends { field?: string; message: string }>(
+  errors: readonly T[],
+): { externalOrderNo: string | null; rest: T[] } {
+  const found = errors.find((error) => error.field === "/external_order_no" && error.message);
+  return { externalOrderNo: found?.message ?? null, rest: errors.filter((error) => error.field !== "/external_order_no") };
 }
 
 // The server's 400 errors by place (Rulings G20): /lines/N/... goes to the N-th line as entered, /lines to the list, and the rest

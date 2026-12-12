@@ -23,11 +23,15 @@ import { parseOrderDetail, type CustomerRef } from "@/lib/erp";
 import {
   clientLineErrors,
   draftRequestBody,
+  externalOrderNoTooLong,
+  externalOrderNoTooLongMessage,
   lineProblemList,
   lineProblemSentence,
   maxOrderLines,
+  normalizeExternalOrderNo,
   serverLineProblems,
   splitCustomerError,
+  splitExternalOrderNoError,
   visibleLineErrors,
   type DraftLine,
   type ServerLineProblems,
@@ -37,6 +41,7 @@ import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { browserWriteStore } from "@/lib/write-store";
 import { LinesEditor, ReferenceHelp, type LinesEditorHandle } from "./lines-editor";
 import { OrderCustomerField } from "./order-customer-field";
+import { OrderExternalNoField, OrderHeaderFields } from "./order-external-no-field";
 import { PendingDraftAlert } from "./pending-draft-alert";
 
 // ERP-S06 주문 초안 작성 (화면정의서 ERP-S06, SB-ERP-S06-1440-empty, -1440-limit and -390, SB-09-1 입력 폐기, SB-09-2 and SB-09-4 쓰기 결과,
@@ -53,6 +58,19 @@ import { PendingDraftAlert } from "./pending-draft-alert";
 const label = "초안 저장";
 // The summary link of the customer field (goTo moves the focus to the trigger).
 const customerLink = "customer";
+// The summary link of the original order number field (goTo moves the focus to the input).
+const externalLink = "external-order-no";
+// 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS: the sentence the field shows (SB-ERP-S06-1440-external 3번).
+const externalTakenMessage = "이미 등록된 원본 주문번호입니다";
+
+// What the leave question names besides the lines: the customer and the original order number that would be lost.
+function draftNote(customer: CustomerRef | null, externalOrderNo: string): string | null {
+  const parts: string[] = [];
+  if (customer) parts.push(`거래처 ${customer.name}`);
+  const number = normalizeExternalOrderNo(externalOrderNo);
+  if (number !== null) parts.push(`원본 주문번호 ${number}`);
+  return parts.length > 0 ? parts.join(", ") : null;
+}
 
 function pendingLineCount(userId: string, orgId: string): number | null {
   const body = browserWriteStore().load({ userId, orgId, action: "draft-create", target: "collection" })?.body;
@@ -77,6 +95,18 @@ export function DraftForm() {
   function pickCustomer(next: CustomerRef | null) {
     setCustomer(next);
     setCustomerError(null);
+  }
+  // 2.0 I-1: the original order number is optional and typed as is (the request carries it trimmed, and not at all when empty).
+  const [externalOrderNo, setExternalOrderNo] = useState("");
+  const externalInputId = useId();
+  // The server's sentence about the number: a 400 (/external_order_no) or the 409 that names the order that has it. Typing takes it away.
+  const [externalError, setExternalError] = useState<string | null>(null);
+  const [existingOrder, setExistingOrder] = useState<{ id: string; orderNo: string } | null>(null);
+  function typeExternalOrderNo(next: string) {
+    setExternalOrderNo(next);
+    // Over the limit is told while typing (the field does not cut the text); any server sentence goes away.
+    setExternalError(externalOrderNoTooLong(next) ? externalOrderNoTooLongMessage : null);
+    setExistingOrder(null);
   }
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
@@ -166,6 +196,7 @@ export function DraftForm() {
     if (target === null) return;
     if (target === "list") editor.current?.focusSearch();
     else if (target === customerLink) document.getElementById(customerTriggerId)?.focus();
+    else if (target === externalLink) document.getElementById(externalInputId)?.focus();
     else if (target.startsWith("price:")) editor.current?.focusPrice(target.slice("price:".length));
     else editor.current?.focusQuantity(target);
   }
@@ -203,18 +234,29 @@ export function DraftForm() {
       saved(result);
       return;
     }
+    // 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS: nothing was saved. The field says so and links to the order that has the number; the input stays and the focus goes to the field.
+    if (result.problem?.code === "EXTERNAL_ORDER_NO_ALREADY_EXISTS") {
+      setExternalError(externalTakenMessage);
+      setExistingOrder(result.problem.existingOrder ?? null);
+      document.getElementById(externalInputId)?.focus();
+      return;
+    }
     if (resultKind === "invalid-input" && result.problem?.code === "INVALID_INPUT") {
       const split = splitCustomerError(result.problem.errors);
-      const found = serverLineProblems(split.rest, lines);
+      const external = splitExternalOrderNoError(split.rest);
+      const found = serverLineProblems(external.rest, lines);
       // The server's own sentence stands in only when it sent one; with nothing usable no empty item is made.
-      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0 && split.customer === null) {
+      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0 && split.customer === null && external.externalOrderNo === null) {
         const fallback = result.problem.detail || result.problem.title;
         if (fallback) found.other.push(fallback);
       }
       setServer(found);
       setCustomerError(split.customer);
-      // The first problem in the order of the screen: the customer field is above the lines.
+      setExternalError(external.externalOrderNo);
+      setExistingOrder(null);
+      // The first problem in the order of the screen: the customer field, then the number field, are above the lines.
       if (split.customer !== null) document.getElementById(customerTriggerId)?.focus();
+      else if (external.externalOrderNo !== null) document.getElementById(externalInputId)?.focus();
       else focusFirst(found);
     }
   }
@@ -225,6 +267,14 @@ export function DraftForm() {
     if (locked) return;
     setSubmitted(true);
     setServer(null);
+    setExternalError(null);
+    setExistingOrder(null);
+    // The number is over the limit (the field does not cut it): the field says so, the focus goes to it and nothing is sent.
+    if (externalOrderNoTooLong(externalOrderNo)) {
+      setExternalError(externalOrderNoTooLongMessage);
+      document.getElementById(externalInputId)?.focus();
+      return;
+    }
     const found = clientLineErrors(lines);
     if (found.list || Object.keys(found.rows).length > 0 || Object.keys(found.prices ?? {}).length > 0) {
       // The screen's own check stops the send: no focus moves (it stays on the pressed button), the assertive line reads the
@@ -236,7 +286,15 @@ export function DraftForm() {
     validation.clear();
     const body = draftRequestBody(lines);
     if (!body) return;
-    handle(await write.submit(customer ? { ...body, customer_id: customer.id } : body));
+    // A new draft sends the number only when there is one (an empty field is no key, like the customer).
+    const number = normalizeExternalOrderNo(externalOrderNo);
+    handle(
+      await write.submit({
+        ...body,
+        ...(customer ? { customer_id: customer.id } : {}),
+        ...(number !== null ? { external_order_no: number } : {}),
+      }),
+    );
   }
 
   function submit(event: FormEvent) {
@@ -261,7 +319,7 @@ export function DraftForm() {
   }
 
   // A stored request waits for its check: leaving loses nothing the person typed that the request does not hold.
-  const dirty = (lines.length > 0 || customer !== null) && !unconfirmed;
+  const dirty = (lines.length > 0 || customer !== null || externalOrderNo.trim() !== "") && !unconfirmed;
   const status = state.status;
 
   // The summary: the server's problems after a 400; the screen's own checks once two or more are in view.
@@ -273,6 +331,7 @@ export function DraftForm() {
           fieldId: problem.target ?? undefined,
         }))
       : [];
+  if (externalError && server && kind === "invalid-input") serverSummary.unshift({ label: "원본 주문번호", message: externalError, fieldId: externalLink });
   if (customerError && server && kind === "invalid-input") serverSummary.unshift({ label: "거래처", message: customerError, fieldId: customerLink });
   const localSummary: InputProblem[] =
     submitted && serverSummary.length === 0
@@ -281,7 +340,7 @@ export function DraftForm() {
 
   return (
     <div className="flex min-w-0 max-w-items flex-col gap-6 max-md:gap-4">
-      <DirtyGuard dirty={dirty} leaving={href !== null} summary={draftLeaveSummary(lines.length, customer ? `거래처 ${customer.name}` : null)} />
+      <DirtyGuard dirty={dirty} leaving={href !== null} summary={draftLeaveSummary(lines.length, draftNote(customer, externalOrderNo))} />
       <a
         href={ordersPath(organization)}
         className="inline-flex min-h-5.5 items-center gap-1 self-start text-caption pointer-coarse:min-h-11 max-md:min-h-11"
@@ -335,7 +394,7 @@ export function DraftForm() {
           <StorageBusyAlert alertRef={alertRef} label={label} requestId={outcome?.requestId} />
         )}
         {status === "settled" && kind === "not-sent" && <NotSentAlert alertRef={alertRef} label={label} />}
-        {status === "settled" && (kind === "rejected" || kind === "business-conflict") && (
+        {status === "settled" && (kind === "rejected" || kind === "business-conflict") && outcome?.problem?.code !== "EXTERNAL_ORDER_NO_ALREADY_EXISTS" && (
           <RejectedAlert
             alertRef={alertRef}
             detail={outcome?.problem?.detail}
@@ -369,14 +428,25 @@ export function DraftForm() {
         )}
 
         <form id={formId} noValidate onSubmit={submit} aria-busy={sendingFirst || href !== null || undefined}>
-          <OrderCustomerField
-            value={customer}
-            onPick={pickCustomer}
-            onClear={() => pickCustomer(null)}
-            locked={locked}
-            triggerId={customerTriggerId}
-            error={customerError}
-          />
+          <OrderHeaderFields>
+            <OrderCustomerField
+              value={customer}
+              onPick={pickCustomer}
+              onClear={() => pickCustomer(null)}
+              locked={locked}
+              triggerId={customerTriggerId}
+              error={customerError}
+            />
+            <OrderExternalNoField
+              value={externalOrderNo}
+              onChange={typeExternalOrderNo}
+              locked={locked}
+              inputId={externalInputId}
+              orgId={orgId}
+              error={externalError}
+              existing={existingOrder}
+            />
+          </OrderHeaderFields>
           <LinesEditor
             ref={editor}
             lines={lines}

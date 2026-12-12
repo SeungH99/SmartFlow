@@ -78,6 +78,8 @@ export function WriteAlerts({
         // PRODUCT_INACTIVE and UNIT_PRICE_REQUIRED have their own alerts on the order page (the lines carry the message).
         problem?.code !== "PRODUCT_INACTIVE" &&
         problem?.code !== "UNIT_PRICE_REQUIRED" &&
+        // EXTERNAL_ORDER_NO_ALREADY_EXISTS is told by the original order number field (the sentence and the link to the order that has it).
+        problem?.code !== "EXTERNAL_ORDER_NO_ALREADY_EXISTS" &&
         (kind === "rejected" ||
           (kind === "business-conflict" && problem?.code !== "INSUFFICIENT_STOCK" && problem?.code !== "ORDER_STATE_CONFLICT")) && (
           <RejectedAlert alertRef={alertRef} detail={problem?.detail} requestId={requestId} code={problem?.code} status={problem?.status} />

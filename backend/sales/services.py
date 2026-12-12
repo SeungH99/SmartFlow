@@ -11,7 +11,9 @@ OrderLine.shipped_quantity를 올린다. 출고 건 번호(SH-{연도}-{6자리}
 잠금 순서: 키 행 -> 조직 행 -> 주문 행(id 오름차순) -> 잔고 행(product_id 오름차순).
 """
 
-from django.db.models import F
+from django.db import IntegrityError, transaction
+from django.db.models import F, Value
+from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 
@@ -28,8 +30,40 @@ from sales.models import OrderLine, OrderStatus, SalesOrder, Shipment, ShipmentL
 ORDER_NO_PREFIX = "SO"
 SHIPMENT_NO_PREFIX = "SH"
 
-# update_order의 customer_id 기본값: 본문에 customer_id가 없으면 거래처를 그대로 둔다(None은 거래처 없음으로 바꾼다).
+# update_order의 customer_id와 external_order_no 기본값: 본문에 없으면 그대로 둔다(None은 거래처 없음, 원본 주문번호 없음으로 바꾼다).
 UNCHANGED = object()
+
+# models.SalesOrder의 원본 주문번호 부분 함수형 유일 인덱스 이름. IntegrityError가 이 제약 때문인지 가르는 데 쓴다.
+EXTERNAL_ORDER_NO_UNIQUE = "sales_order_org_external_no_uniq"
+
+
+def is_external_order_no_violation(error):
+    """IntegrityError가 원본 주문번호 유일 인덱스 위반인지 본다(psycopg가 알려 주는 제약 이름, 없으면 메시지)."""
+    name = getattr(getattr(error.__cause__, "diag", None), "constraint_name", None)
+    return name == EXTERNAL_ORDER_NO_UNIQUE or EXTERNAL_ORDER_NO_UNIQUE in str(error)
+
+
+def external_order_no_conflict(organization_id, external_order_no, own_order_id=None):
+    """같은 원본 주문번호를 가진 다른 주문(취소 제외, 대소문자 무시)을 찾아 저장되는 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS를 만든다.
+
+    확장 필드 existing_order는 기존 주문의 id와 번호다. 유일 인덱스가 막은 뒤에 다시 읽으므로 항상 있어야 하는데, 막은 주문이 그 사이
+    취소돼 사라졌다면 None이고 호출한 쪽이 원래 IntegrityError를 올린다.
+    """
+    taken = (
+        SalesOrder.objects.filter(org_id=organization_id)
+        .exclude(status=OrderStatus.CANCELLED)
+        .annotate(external_key=Lower("external_order_no"))
+        .filter(external_key=Lower(Value(external_order_no)))
+    )
+    if own_order_id is not None:
+        taken = taken.exclude(id=own_order_id)
+    existing = taken.order_by("created_at", "id").first()
+    if existing is None:
+        return None
+    return DeterministicConflict(
+        "EXTERNAL_ORDER_NO_ALREADY_EXISTS",
+        extra={"existing_order": {"id": str(existing.id), "order_no": existing.order_no}},
+    )
 
 
 def order_state_conflict(order, expected_status, provided_version):
@@ -70,9 +104,11 @@ def next_order_no(organization_id, now):
     return next_sequence_no(SalesOrder, "order_no", ORDER_NO_PREFIX, organization_id, now)
 
 
-def create_order(organization_id, lines, customer_id=None):
+def create_order(organization_id, lines, customer_id=None, external_order_no=None):
     """DRAFT 주문 한 건과 품목을 만든다. lines는 요청 순서의 (product_id, quantity, unit_price) 목록이고 customer_id는 선택 항목이다(1.0 기능 4).
     unit_price는 정수 원이거나 None(초안은 단가 없이 저장된다, 1.0 기능 7)이다.
+    external_order_no는 선택 항목이다(2.0 기능 5, 다듬은 값이거나 None). 같은 조직에 취소되지 않은 같은 번호(대소문자 무시)가 있으면
+    저장되는 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS이고 기존 주문의 id와 번호를 담는다. 판정은 DB 유일 인덱스가 하고 IntegrityError를 이 409로 바꾼다.
 
     - Organization 행을 FOR NO KEY UPDATE로 잠근 뒤 거래처(있으면)와 연결 상품을 잠가 확인한다. 현재 조직에 없으면 404(다른 조직의
       거래처와 상품도 같다). 사용 안 함 거래처는 400(/customer_id)이다.
@@ -84,15 +120,26 @@ def create_order(organization_id, lines, customer_id=None):
     customer_services.resolve_order_customer(organization_id, customer_id)
     ensure_products_in_organization(organization_id, [product_id for product_id, _, _ in lines])
     now = timezone.now()
-    order = SalesOrder.objects.create(
-        org_id=organization_id,
-        customer_id=customer_id,
-        order_no=next_order_no(organization_id, now),
-        status=OrderStatus.DRAFT,
-        version=1,
-        created_at=now,
-        updated_at=now,
-    )
+    order_no = next_order_no(organization_id, now)
+    try:
+        # 세이브포인트 안에서 저장해 유일 인덱스 위반이 바깥 트랜잭션을 깨뜨리지 않게 한다.
+        with transaction.atomic():
+            order = SalesOrder.objects.create(
+                org_id=organization_id,
+                customer_id=customer_id,
+                external_order_no=external_order_no,
+                order_no=order_no,
+                status=OrderStatus.DRAFT,
+                version=1,
+                created_at=now,
+                updated_at=now,
+            )
+    except IntegrityError as error:
+        if external_order_no is not None and is_external_order_no_violation(error):
+            conflict = external_order_no_conflict(organization_id, external_order_no)
+            if conflict is not None:
+                raise conflict from None
+        raise
     for position, (product_id, quantity, unit_price) in enumerate(lines, start=1):
         OrderLine.objects.create(
             org_id=organization_id,
@@ -105,8 +152,11 @@ def create_order(organization_id, lines, customer_id=None):
     return order
 
 
-def update_order(organization_id, order_id, version, lines, customer_id=UNCHANGED):
+def update_order(organization_id, order_id, version, lines, customer_id=UNCHANGED, external_order_no=UNCHANGED):
     """DRAFT 주문의 품목을 요청 목록으로 완전히 바꾼다(R20). customer_id를 주면 거래처도 바꾼다(None은 거래처 없음).
+    external_order_no를 주면 원본 주문번호도 바꾼다(2.0 기능 5, None은 지운다, 생략하면 그대로). 다른 취소되지 않은 주문이 같은 번호(대소문자 무시)를
+    쓰면 저장되는 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS이고, 이 주문 자신의 번호를 같은 값(표기만 다르게 포함)으로 다시 저장하는 것은 충돌이 아니다.
+    수정은 조직 행을 잠그지 않으므로 사전 조회가 아니라 유일 인덱스가 판정하고 IntegrityError를 409로 바꾼다(동시에 같은 번호로 바꾸면 한쪽만 통과한다).
 
     거래처는 상태와 버전 확인(409) 뒤, 연결 상품 확인(404) 앞에서 확인한다. 이미 붙어 있는 거래처는 사용 안 함이어도 그대로 둘 수 있고,
     다른 거래처로 바꿀 때는 사용 중이어야 한다.
@@ -150,9 +200,21 @@ def update_order(organization_id, order_id, version, lines, customer_id=UNCHANGE
     if customer_id is not UNCHANGED and customer_id != order.customer_id:
         order.customer_id = customer_id
         update_fields.append("customer")
+    changes_external_no = external_order_no is not UNCHANGED and external_order_no != order.external_order_no
+    if changes_external_no:
+        order.external_order_no = external_order_no
+        update_fields.append("external_order_no")
     order.version += 1
     order.updated_at = now
-    order.save(update_fields=update_fields)
+    try:
+        with transaction.atomic():
+            order.save(update_fields=update_fields)
+    except IntegrityError as error:
+        if changes_external_no and external_order_no is not None and is_external_order_no_violation(error):
+            conflict = external_order_no_conflict(organization_id, external_order_no, own_order_id=order.id)
+            if conflict is not None:
+                raise conflict from None
+        raise
     return order
 
 

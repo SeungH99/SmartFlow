@@ -74,18 +74,20 @@ const statusOptions = [
   { value: "CANCELLED", label: "취소됨" },
 ] as const;
 
-// The skeleton has the columns of the table on screen: five from 768px, three below (SB S05 390).
+// The skeleton has the columns of the table on screen: seven from 768px, three below (SB S05 390).
 const wideColumns = [
   { header: "주문 번호", width: 112 },
   { header: "상태", width: 64 },
   // The table column is 180px (w-45) with 12px of padding at each side: a 156px bar makes the skeleton column the same width.
   { header: "거래처", width: 156 },
+  // 2.0 I-1: the column is 170px (w-42.5), the bar 146px.
+  { header: "원본 주문번호", width: 146 },
   { header: "품목", width: 200 },
   { header: "총 수량", width: 40, align: "right" as const },
   { header: "최종 변경", width: 88 },
 ];
 const narrowColumns = [
-  { header: "주문 · 품목", width: 112, subWidth: 144 },
+  { header: "주문 · 거래처", width: 112, subWidth: 144 },
   { header: "상태 · 최종 변경", width: 64, subWidth: 80 },
   { header: <span className="sr-only">상세</span>, width: 16 },
 ];
@@ -308,7 +310,8 @@ export function OrdersScreen({ initialState, initial }: Props) {
       <FilterBar
         search={{
           label: "주문 검색",
-          placeholder: "주문 번호, SKU, 거래처",
+          // 2.0 I-1 (SB-ERP-S05-1440-external, -390-external): the original order number is searched too; below 768px the shorter text.
+          placeholder: narrow ? "주문 번호 · 원본 주문번호 · SKU" : "주문 번호 · 원본 주문번호 · SKU · 거래처",
           mode: "debounce",
           value: list.search,
           onSubmit: (search) => commit(withFilterChange(list, { search })),

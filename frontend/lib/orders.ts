@@ -303,12 +303,16 @@ export function releasedTotal(lines: readonly { quantity: number }[]): number {
 // 1.0 기능 4: 거래처도 복사한다. 다만 그 거래처가 그사이 사용 안 함이 됐으면 새 초안에는 붙이지 않는다(사용 안 함 거래처는 새로 고를 수 없고
 // 서버가 400으로 거절한다). 새 초안에서 다른 거래처를 고를 수 있다. 거래처가 없는 주문은 customer_id 키를 보내지 않는다.
 // 1.0 기능 7: a line's unit price is copied too (the new draft starts from what the cancelled order sold at); a line without one sends none.
+// 2.0 I-1: the original order number is copied too (Plan 5-B: a cancelled order releases its number so that a rewrite can use it again). An order without
+// one, or a caller that leaves it out (the retry that drops it), sends no key. The server may answer 409 when someone else has taken the number since.
 export function rewriteRequestBody(
   lines: readonly { product: { id: string }; quantity: number; unitPrice?: number | null }[],
   customer?: { id: string; isActive: boolean } | null,
+  externalOrderNo?: string | null,
 ): {
   lines: { product_id: string; quantity: number; unit_price?: number }[];
   customer_id?: string;
+  external_order_no?: string;
 } {
   const body = {
     lines: lines.map((line) => ({
@@ -317,7 +321,8 @@ export function rewriteRequestBody(
       ...(line.unitPrice !== undefined && line.unitPrice !== null ? { unit_price: line.unitPrice } : {}),
     })),
   };
-  return customer && customer.isActive ? { ...body, customer_id: customer.id } : body;
+  const withNumber = externalOrderNo ? { ...body, external_order_no: externalOrderNo } : body;
+  return customer && customer.isActive ? { ...withNumber, customer_id: customer.id } : withNumber;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -330,6 +335,10 @@ export const arrivalToastTtlMs = 60 * 1000;
 export const rewriteToastMessage = "같은 품목으로 새 초안을 만들었습니다";
 // 1.0 기능 4: 그사이 사용 안 함이 된 거래처는 새 초안에 붙지 않는다.
 export const rewriteWithoutCustomerToastMessage = "같은 품목으로 새 초안을 만들었습니다. 거래처는 사용 안 함이라 붙이지 않았습니다";
+// 2.0 I-1: the number was taken by another order since the cancel, and the person chose to write the draft without it.
+export const rewriteWithoutExternalNoToastMessage = "같은 품목으로 새 초안을 만들었습니다. 원본 주문번호는 다른 주문이 쓰고 있어 붙이지 않았습니다";
+export const rewriteWithoutCustomerAndExternalNoToastMessage =
+  "같은 품목으로 새 초안을 만들었습니다. 거래처는 사용 안 함이고 원본 주문번호는 다른 주문이 쓰고 있어 붙이지 않았습니다";
 export const deleteToastMessage = "초안을 삭제했습니다";
 
 export type ArrivalToast = { userId: string; orgId: string; message: string; savedAt: number };

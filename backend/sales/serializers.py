@@ -61,6 +61,8 @@ class OrderListSerializer(serializers.Serializer):
     updated_at = UtcDateTimeField(read_only=True)
     # 1.0 기능 4: 거래처는 선택 항목이라 없으면 null이다. 입력은 select_related("customer")로 읽은 SalesOrder다.
     customer = CustomerRefSerializer(read_only=True, allow_null=True)
+    # 2.0 기능 5: 원본 주문번호(입력한 표기 그대로, 없으면 null).
+    external_order_no = serializers.CharField(read_only=True, allow_null=True)
     line_count = serializers.IntegerField(read_only=True)
     first_product_name = serializers.CharField(read_only=True, allow_null=True)
     total_quantity = serializers.IntegerField(read_only=True)
@@ -107,6 +109,8 @@ class OrderDetailSerializer(serializers.Serializer):
     status = serializers.CharField(read_only=True)
     version = serializers.IntegerField(read_only=True)
     customer = CustomerRefSerializer(read_only=True, allow_null=True)
+    # 2.0 기능 5: 원본 주문번호. 초안에서만 바뀌고 취소된 주문에도 남는다(없으면 null).
+    external_order_no = serializers.CharField(read_only=True, allow_null=True)
     lines = OrderLineSerializer(many=True, read_only=True)
     # 1.0 기능 7: 단가가 있는 품목의 금액 합계. 단가가 있는 품목이 하나도 없으면 null이다(확정된 주문은 모든 품목에 단가가 있다).
     order_total = serializers.SerializerMethodField()

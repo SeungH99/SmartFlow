@@ -12,11 +12,16 @@ import {
   shortageMessage,
   shortageRows,
   updateRequestBody,
+  externalOrderNoTooLong,
+  externalOrderNoTooLongMessage,
   lineMessages,
   lineProblemList,
+  maxExternalOrderNo,
   maxOrderLines,
+  normalizeExternalOrderNo,
   referenceExcess,
   serverLineProblems,
+  splitExternalOrderNoError,
   visibleLineErrors,
 } from "../lib/order-lines.ts";
 
@@ -159,6 +164,53 @@ test("the update request carries the version that was read and the lines still o
   // No line left, or a quantity that is not valid: no request.
   assert.equal(updateRequestBody([{ ...one, removed: true }], 3), null);
   assert.equal(updateRequestBody([{ ...one, quantityText: "" }], 3), null);
+});
+
+// 2.0 I-1 원본 주문번호: the text is sent trimmed, empty is no number, and an update names it only when the screen has an edit to send.
+test("the original order number is trimmed, an empty text is null, and the limit is the server's 64", () => {
+  assert.equal(maxExternalOrderNo, 64);
+  assert.equal(normalizeExternalOrderNo("  ord-1 \t"), "ord-1");
+  assert.equal(normalizeExternalOrderNo(" Ord 1 "), "Ord 1");
+  assert.equal(normalizeExternalOrderNo(""), null);
+  assert.equal(normalizeExternalOrderNo(" \t\n "), null);
+});
+
+// The field does not cut the text; the trimmed text is counted in characters (code points), like the server's str.strip() and len().
+test("an original order number is too long only when the trimmed text has more than 64 characters, and the sentence is the server's", () => {
+  assert.equal(externalOrderNoTooLongMessage, "원본 주문번호는 64자 이하로 입력하세요.");
+  assert.equal(externalOrderNoTooLong("A".repeat(64)), false);
+  assert.equal(externalOrderNoTooLong("A".repeat(65)), true);
+  // Spaces at the ends do not count (the server trims them), so a pasted " " + 64 characters is fine.
+  assert.equal(externalOrderNoTooLong(` ${"A".repeat(64)} `), false);
+  assert.equal(externalOrderNoTooLong(`\t${"A".repeat(65)}\n`), true);
+  assert.equal(externalOrderNoTooLong(""), false);
+  // Characters, not UTF-16 units: 64 emoji are 128 units and fine; Hangul counts one each.
+  assert.equal(externalOrderNoTooLong("\u{1F600}".repeat(64)), false);
+  assert.equal(externalOrderNoTooLong("\u{1F600}".repeat(65)), true);
+  assert.equal(externalOrderNoTooLong("가".repeat(64)), false);
+  assert.equal(externalOrderNoTooLong("가".repeat(65)), true);
+  // Inner spaces count.
+  assert.equal(externalOrderNoTooLong(`${"A".repeat(32)} ${"A".repeat(32)}`), true);
+});
+
+test("the update request leaves the number out unless it was given: a text goes trimmed, an empty one as null", () => {
+  const [one] = linesFromOrder(savedOrder);
+  const lines = [{ product_id: "p-1", quantity: 360, unit_price: null }];
+  assert.deepEqual(updateRequestBody([one], 3, null), { version: 3, lines, customer_id: null });
+  assert.deepEqual(updateRequestBody([one], 3, "c-1", " ORD-1 "), { version: 3, lines, customer_id: "c-1", external_order_no: "ORD-1" });
+  assert.deepEqual(updateRequestBody([one], 3, null, "  "), { version: 3, lines, customer_id: null, external_order_no: null });
+  assert.deepEqual(updateRequestBody([one], 3, undefined, ""), { version: 3, lines, external_order_no: null });
+  assert.ok(!("external_order_no" in updateRequestBody([one], 3, null, undefined)));
+});
+
+test("the server's 400 about the number goes to its field and the other errors stay for the lines", () => {
+  const errors = [
+    { field: "/external_order_no", message: "사용할 수 없는 문자가 있습니다." },
+    { field: "/lines/0/quantity", message: "수량을 입력하세요." },
+  ];
+  assert.deepEqual(splitExternalOrderNoError(errors), { externalOrderNo: "사용할 수 없는 문자가 있습니다.", rest: [errors[1]] });
+  assert.deepEqual(splitExternalOrderNoError([errors[1]]), { externalOrderNo: null, rest: [errors[1]] });
+  assert.deepEqual(splitExternalOrderNoError([{ field: "/external_order_no", message: "" }]), { externalOrderNo: null, rest: [] });
 });
 
 test("a deleted line is not checked and does not count; the shortage rows are the server's numbers by SKU", () => {

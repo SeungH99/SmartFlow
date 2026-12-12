@@ -44,8 +44,12 @@ import {
   inactiveMessage,
   inactiveRows,
   missingPriceRows,
+  externalOrderNoTooLong,
+  externalOrderNoTooLongMessage,
+  normalizeExternalOrderNo,
   serverLineProblems,
   splitCustomerError,
+  splitExternalOrderNoError,
   shortageMessage,
   shortageRows,
   updateRequestBody,
@@ -71,6 +75,7 @@ import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { LinesEditor, type LinesEditorHandle } from "./lines-editor";
 import { OrderCustomerField, OrderCustomerLine } from "./order-customer-field";
+import { OrderExternalNoField, OrderExternalNoLine, OrderHeaderFields } from "./order-external-no-field";
 import { DraftSavedAlert } from "./draft-saved-alert";
 import { OrderHistory, orderHistoryKey } from "./order-history";
 import { useArrivalToast } from "./arrival-toast";
@@ -95,6 +100,10 @@ import { InactiveProductAlert, MissingPriceAlert, ShipShortageAlert, ShortageAle
 const label = orderWriteLabels;
 // The summary link of the customer field (goTo moves the focus to the trigger).
 const customerLink = "customer";
+// The summary link of the original order number field (goTo moves the focus to the input).
+const externalLink = "external-order-no";
+// 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS: the sentence the field shows (SB-ERP-S06-1440-external 3번; ERP-S07 draft uses the same field).
+const externalTakenMessage = "이미 등록된 원본 주문번호입니다";
 const wideBar = "flex items-center gap-2";
 
 export const orderKey = (scope: { userId: string; orgId: string }, orderId: string) => queryKey(scope, "order", orderId);
@@ -259,6 +268,22 @@ function OrderView({
   }
   // The customer id of the order as it was last seeded: a pick or a clear that differs from it is an unsaved edit.
   const baseCustomerId = useRef(order.customer?.id ?? null);
+  // 2.0 I-1: the original order number the draft will be saved with (typed as is; the saved order's own until the person edits it).
+  const [externalOrderNo, setExternalOrderNo] = useState(order.externalOrderNo ?? "");
+  const externalRef = useRef(externalOrderNo);
+  externalRef.current = externalOrderNo;
+  const externalInputId = useId();
+  // The server's sentence about the number: a 400 (/external_order_no) or the 409 that names the order that has it. Typing, a re-seed takes it away.
+  const [externalError, setExternalError] = useState<string | null>(null);
+  const [existingOrder, setExistingOrder] = useState<{ id: string; orderNo: string } | null>(null);
+  function typeExternalOrderNo(next: string) {
+    setExternalOrderNo(next);
+    // Over the limit is told while typing (the field does not cut the text); any server sentence goes away.
+    setExternalError(externalOrderNoTooLong(next) ? externalOrderNoTooLongMessage : null);
+    setExistingOrder(null);
+  }
+  // The number of the order as it was last seeded (trimmed, null for none): a text that differs from it is an unsaved edit.
+  const baseExternalOrderNo = useRef<string | null>(order.externalOrderNo);
   // The version the edits are based on: the saved order they were read from (a conflict drops the edits and takes the latest).
   const baseVersion = useRef(order.version);
   const reseedNext = useRef(false);
@@ -290,6 +315,10 @@ function OrderView({
     setCustomer(from.customer);
     setCustomerError(null);
     baseCustomerId.current = from.customer?.id ?? null;
+    setExternalOrderNo(from.externalOrderNo ?? "");
+    setExternalError(null);
+    setExistingOrder(null);
+    baseExternalOrderNo.current = from.externalOrderNo;
     baseVersion.current = from.version;
     reseedNext.current = false;
     resetMarks();
@@ -300,7 +329,10 @@ function OrderView({
     if (!editable) return;
     if (
       reseedNext.current ||
-      (order.version !== baseVersion.current && !isDraftChanged(linesRef.current) && (customerRef.current?.id ?? null) === baseCustomerId.current)
+      (order.version !== baseVersion.current &&
+        !isDraftChanged(linesRef.current) &&
+        (customerRef.current?.id ?? null) === baseCustomerId.current &&
+        normalizeExternalOrderNo(externalRef.current) === baseExternalOrderNo.current)
     ) {
       seed(order);
     }
@@ -310,7 +342,8 @@ function OrderView({
   // The reference numbers read after the lines were made: put them on the saved lines. An added line keeps the number its search gave.
   const editorLines = lines.map((line) => (references[line.productId] !== undefined ? { ...line, available: references[line.productId] } : line));
   const customerChanged = editable && (customer?.id ?? null) !== (order.customer?.id ?? null);
-  const dirty = editable && (isDraftChanged(lines) || customerChanged);
+  const externalChanged = editable && normalizeExternalOrderNo(externalOrderNo) !== order.externalOrderNo;
+  const dirty = editable && (isDraftChanged(lines) || customerChanged || externalChanged);
   const shownCount = activeLines(lines).length;
 
   function editedLine(key: string) {
@@ -510,6 +543,7 @@ function OrderView({
     if (target === null) return;
     if (target === "list") editor.current?.focusSearch();
     else if (target === customerLink) document.getElementById(customerTriggerId)?.focus();
+    else if (target === externalLink) document.getElementById(externalInputId)?.focus();
     else if (target.startsWith("price:")) editor.current?.focusPrice(target.slice("price:".length));
     else editor.current?.focusQuantity(target);
   }
@@ -569,17 +603,28 @@ function OrderView({
       focusTitle();
       return;
     }
+    // 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS: nothing was saved. The field says so and links to the order that has the number; the input stays and the focus goes to the field.
+    if (kind === "rejected" && result.problem?.code === "EXTERNAL_ORDER_NO_ALREADY_EXISTS") {
+      setExternalError(externalTakenMessage);
+      setExistingOrder(result.problem.existingOrder ?? null);
+      document.getElementById(externalInputId)?.focus();
+      return;
+    }
     if (kind === "invalid-input" && result.problem?.code === "INVALID_INPUT") {
       const split = splitCustomerError(result.problem.errors);
-      const found = serverLineProblems(split.rest, activeLines(lines));
-      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0 && split.customer === null) {
+      const external = splitExternalOrderNoError(split.rest);
+      const found = serverLineProblems(external.rest, activeLines(lines));
+      if (!found.list && Object.keys(found.rows).length === 0 && found.other.length === 0 && split.customer === null && external.externalOrderNo === null) {
         const fallback = result.problem.detail || result.problem.title;
         if (fallback) found.other.push(fallback);
       }
       setServer(found);
       setCustomerError(split.customer);
-      // The customer field is above the lines: it is the first problem on screen.
+      setExternalError(external.externalOrderNo);
+      setExistingOrder(null);
+      // The customer field, then the number field, are above the lines: they are the first problem on screen.
       if (split.customer !== null) document.getElementById(customerTriggerId)?.focus();
+      else if (external.externalOrderNo !== null) document.getElementById(externalInputId)?.focus();
       else focusFirst(found);
       return;
     }
@@ -733,6 +778,14 @@ function OrderView({
     setConflict(null);
     setSubmitted(true);
     setServer(null);
+    setExternalError(null);
+    setExistingOrder(null);
+    // The number is over the limit (the field does not cut it): the field says so, the focus goes to it and nothing is sent.
+    if (externalOrderNoTooLong(externalOrderNo)) {
+      setExternalError(externalOrderNoTooLongMessage);
+      document.getElementById(externalInputId)?.focus();
+      return;
+    }
     const found = clientLineErrors(lines);
     if (found.list || Object.keys(found.rows).length > 0 || Object.keys(found.prices ?? {}).length > 0) {
       validation.fail(lineProblemSentence(activeLines(lines), found), [], lineProblemList(activeLines(lines), found).length);
@@ -740,7 +793,8 @@ function OrderView({
       return;
     }
     validation.clear();
-    const body = updateRequestBody(lines, baseVersion.current, customer?.id ?? null);
+    // The number is sent only when it was edited (a key left out keeps it, so a save that did not touch it cannot clear what another save wrote).
+    const body = updateRequestBody(lines, baseVersion.current, customer?.id ?? null, externalChanged ? externalOrderNo : undefined);
     if (!body) return;
     await afterSave(await update.submit(body));
   }
@@ -851,6 +905,7 @@ function OrderView({
           fieldId: problem.target ?? undefined,
         }))
       : [];
+  if (externalError && server && updateKind === "invalid-input") serverSummary.unshift({ label: "원본 주문번호", message: externalError, fieldId: externalLink });
   if (customerError && server && updateKind === "invalid-input") serverSummary.unshift({ label: "거래처", message: customerError, fieldId: customerLink });
   const localSummary: InputProblem[] =
     submitted && serverSummary.length === 0
@@ -973,12 +1028,20 @@ function OrderView({
   ) : undefined;
 
   const keyConflictHref = orderDetailHref(orgId, orderId);
+  // What the leave question names besides the lines: the customer and the original order number edits that would be lost.
+  const editNotes: string[] = [];
+  if (customerChanged) editNotes.push(customer ? `거래처 ${customer.name}` : "거래처 지움");
+  if (externalChanged) {
+    const number = normalizeExternalOrderNo(externalOrderNo);
+    editNotes.push(number !== null ? `원본 주문번호 ${number}` : "원본 주문번호 지움");
+  }
+  const editNote = editNotes.length > 0 ? editNotes.join(", ") : null;
   const updateDetail = updateState.outcome?.problem;
   const confirmDetail = confirmState.outcome?.problem;
 
   return (
     <div className="flex min-w-0 max-w-items flex-col gap-6 max-md:gap-4">
-      <DirtyGuard dirty={dirty && !updateUnconfirmed} summary={draftLeaveSummary(shownCount, customerChanged ? (customer ? `거래처 ${customer.name}` : "거래처 지움") : null)} leaving={lifecycle.leaving} />
+      <DirtyGuard dirty={dirty && !updateUnconfirmed} summary={draftLeaveSummary(shownCount, editNote)} leaving={lifecycle.leaving} />
       <a
         href={backHref}
         className="inline-flex min-h-5.5 items-center gap-1 self-start text-caption pointer-coarse:min-h-11 max-md:min-h-11"
@@ -1168,14 +1231,25 @@ function OrderView({
             }}
             aria-busy={updateSending || undefined}
           >
-            <OrderCustomerField
-              value={customer}
-              onPick={pickCustomer}
-              onClear={() => pickCustomer(null)}
-              locked={editorLocked}
-              triggerId={customerTriggerId}
-              error={customerError}
-            />
+            <OrderHeaderFields>
+              <OrderCustomerField
+                value={customer}
+                onPick={pickCustomer}
+                onClear={() => pickCustomer(null)}
+                locked={editorLocked}
+                triggerId={customerTriggerId}
+                error={customerError}
+              />
+              <OrderExternalNoField
+                value={externalOrderNo}
+                onChange={typeExternalOrderNo}
+                locked={editorLocked}
+                inputId={externalInputId}
+                orgId={orgId}
+                error={externalError}
+                existing={existingOrder}
+              />
+            </OrderHeaderFields>
             <LinesEditor
               ref={editor}
               lines={editorLines}
@@ -1196,7 +1270,10 @@ function OrderView({
           </form>
         ) : (
           <>
-            <OrderCustomerLine customer={order.customer} />
+            <div className="flex min-w-0 flex-wrap gap-x-8 gap-y-2">
+              <OrderCustomerLine customer={order.customer} />
+              <OrderExternalNoLine value={order.externalOrderNo} />
+            </div>
             <ReadOnlyLines order={order} narrow={narrow} />
           </>
         )}

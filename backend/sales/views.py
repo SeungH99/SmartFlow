@@ -1,3 +1,5 @@
+import unicodedata
+
 from django.db.models import Exists, OuterRef, Q
 from rest_framework.exceptions import NotFound
 from rest_framework.generics import ListAPIView, RetrieveAPIView
@@ -12,7 +14,15 @@ from idempotency.service import read_idempotency_key, run_idempotent
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
 from organizations.models import Role
 from sales import services
-from sales.models import MAX_CANCEL_NOTE, MAX_LINE_QUANTITY, MAX_LINES, OrderLine, OrderStatus, SalesOrder
+from sales.models import (
+    MAX_CANCEL_NOTE,
+    MAX_EXTERNAL_ORDER_NO,
+    MAX_LINE_QUANTITY,
+    MAX_LINES,
+    OrderLine,
+    OrderStatus,
+    SalesOrder,
+)
 from sales.serializers import (
     OrderDetailSerializer,
     OrderListSerializer,
@@ -52,24 +62,52 @@ def read_customer_id(data, errors):
     return customer_id
 
 
+def read_external_order_no(data, errors):
+    """본문의 선택 항목 external_order_no를 읽는다(2.0 기능 5). 없으면 services.UNCHANGED, null이거나 공백뿐이면 None(없음), 있으면 앞뒤 공백을 지운 문자열이다.
+
+    문자열이 아니거나, NUL이나 짝 없는 서로게이트가 있거나(PostgreSQL이 저장하지 못한다), 줄바꿈이나 탭 같은 제어 문자(Cc)가 있거나(상품 SKU, 거래처 이름과 같다), 지운 뒤 MAX_EXTERNAL_ORDER_NO자를 넘으면
+    errors에 더하고 UNCHANGED를 돌려준다. 생성은 UNCHANGED를 없음으로 본다.
+    """
+    if "external_order_no" not in data:
+        return services.UNCHANGED
+    raw = data["external_order_no"]
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        errors.append({"field": "/external_order_no", "message": "원본 주문번호는 문자열로 입력하세요."})
+        return services.UNCHANGED
+    value = raw.strip()
+    if not is_storable_text(value) or any(unicodedata.category(char) == "Cc" for char in value):
+        errors.append({"field": "/external_order_no", "message": "사용할 수 없는 문자가 있습니다."})
+        return services.UNCHANGED
+    if len(value) > MAX_EXTERNAL_ORDER_NO:
+        errors.append(
+            {"field": "/external_order_no", "message": f"원본 주문번호는 {MAX_EXTERNAL_ORDER_NO}자 이하로 입력하세요."}
+        )
+        return services.UNCHANGED
+    return value or None
+
+
 def read_order_body(data, *, with_version):
-    """주문 본문(생성은 lines와 선택 customer_id, 수정은 lines, version과 선택 customer_id)의 형식을 검증하고 정규화한다(저장 상태와 무관, R15).
+    """주문 본문(생성은 lines와 선택 customer_id, external_order_no, 수정은 lines, version과 선택 customer_id, external_order_no)의 형식을 검증하고 정규화한다(저장 상태와 무관, R15).
 
     오류는 모아서 한 번에 InvalidInput(JSON Pointer)으로 낸다. 정수는 JSON 정수만 받는다(불리언, 소수, 문자열 거절).
-    돌려주는 값은 (lines, version, customer_id)이다. lines는 요청 배열 순서의 [(UUID, 수량, 단가)]이고 생성에는 version이 None이다.
+    돌려주는 값은 (lines, version, customer_id, external_order_no)이다. lines는 요청 배열 순서의 [(UUID, 수량, 단가)]이고 생성에는 version이 None이다.
     단가(unit_price, 1.0 기능 7)는 선택이다. null은 None(단가 없음)이고, 키가 없으면 생성은 None, 수정은 services.UNCHANGED다(그 상품의 품목에 저장된
     단가를 그대로 둔다: 단가 기능 전의 번들이 연 화면이 초안을 저장해도 단가가 지워지지 않는다. 지우려면 null을 명시한다).
     customer_id는 본문에 없으면 services.UNCHANGED, null이면 None, 있으면 UUID다.
+    external_order_no(2.0 기능 5)는 본문에 없으면 services.UNCHANGED, null이나 공백뿐이면 None, 있으면 앞뒤 공백을 지운 문자열이다.
     """
     if not isinstance(data, dict):
         raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
 
     errors = []
-    allowed = {"lines", "version", "customer_id"} if with_version else {"lines", "customer_id"}
+    allowed = {"lines", "version", "customer_id", "external_order_no"} if with_version else {"lines", "customer_id", "external_order_no"}
     for key in data:
         if key not in allowed:
             errors.append({"field": pointer(key), "message": "허용하지 않는 항목입니다."})
     customer_id = read_customer_id(data, errors)
+    external_order_no = read_external_order_no(data, errors)
 
     lines = []
     raw_lines = data.get("lines")
@@ -124,7 +162,7 @@ def read_order_body(data, *, with_version):
 
     if errors:
         raise InvalidInput(errors)
-    return lines, version, customer_id
+    return lines, version, customer_id, external_order_no
 
 
 def check_version(data, errors, field="/version"):
@@ -261,19 +299,21 @@ def canonical_lines(lines, *, keep_null=False):
     return items
 
 
-def canonical_order(lines, customer_id, *, keep_null=False, **extra):
+def canonical_order(lines, customer_id, external_order_no=services.UNCHANGED, *, keep_null=False, **extra):
     """멱등 해시용 정규 주문 본문. customer_id는 거래처가 있을 때만 넣어, 거래처 없는 요청은 거래처 기능 전과 같은 해시다(배포 전에 저장된 키가 재생된다).
+    external_order_no(2.0 기능 5)도 값이 있을 때만 넣어, 원본 주문번호 없는 요청은 그 기능 전과 같은 해시다.
 
-    keep_null은 수정이다: 수정에서는 customer_id를 생략한 요청(거래처 그대로)과 null인 요청(거래처 지움)이 다른 요청이므로 null도 넣는다.
+    keep_null은 수정이다: 수정에서는 customer_id, external_order_no를 생략한 요청(그대로)과 null인 요청(지움)이 다른 요청이므로 null도 넣는다.
     생성에서는 생략과 null이 같은 요청이라 넣지 않는다.
     """
     body = {"lines": canonical_lines(lines, keep_null=keep_null), **extra}
-    if customer_id is services.UNCHANGED:
-        return body
-    if customer_id is not None:
-        body["customer_id"] = str(customer_id)
-    elif keep_null:
-        body["customer_id"] = None
+    for name, value in (("customer_id", customer_id), ("external_order_no", external_order_no)):
+        if value is services.UNCHANGED:
+            continue
+        if value is not None:
+            body[name] = str(value)
+        elif keep_null:
+            body[name] = None
     return body
 
 
@@ -306,7 +346,7 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
 
         q = read_search_text(params)
         if q:
-            # 주문 번호 접두(대소문자 무시), 품목 SKU 접두 또는 거래처 이름 부분 일치(대소문자 무시, 1.0 기능 4).
+            # 주문 번호 접두(대소문자 무시), 품목 SKU 접두, 거래처 이름 부분 일치(대소문자 무시, 1.0 기능 4) 또는 원본 주문번호 접두(대소문자 무시, 2.0 기능 5).
             # startswith, contains 계열은 LIKE 와일드카드를 이스케이프한다. 품목은 EXISTS로 찾으므로 여러 품목이 맞아도 주문은 한 번만 나온다.
             # 거래처는 주문마다 하나(nullable FK)라 조인해도 행이 늘지 않는다.
             sku_match = Exists(
@@ -316,18 +356,25 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
                     product__sku__startswith=normalize_sku(q),
                 )
             )
-            queryset = queryset.filter(Q(order_no__istartswith=q) | Q(sku_match) | Q(customer__name__icontains=q))
+            queryset = queryset.filter(
+                Q(order_no__istartswith=q)
+                | Q(sku_match)
+                | Q(customer__name__icontains=q)
+                | Q(external_order_no__istartswith=q)
+            )
         return queryset
 
     def post(self, request, org_id):
         # R16 순서: 헤더(400) -> 본문 형식(400) -> run_idempotent.
         key = read_idempotency_key(request)
-        lines, _, customer_id = read_order_body(request.data, with_version=False)
+        lines, _, customer_id, external_order_no = read_order_body(request.data, with_version=False)
         if customer_id is services.UNCHANGED:
             customer_id = None
+        if external_order_no is services.UNCHANGED:
+            external_order_no = None
 
         def work():
-            order = services.create_order(self.organization_id, lines, customer_id)
+            order = services.create_order(self.organization_id, lines, customer_id, external_order_no)
             return 201, order_detail_body(self.organization_id, order.id)
 
         return run_idempotent(
@@ -336,7 +383,7 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
             membership=self.membership,
             operation="orders.create",
             target_key="collection",
-            canonical=canonical_order(lines, customer_id),
+            canonical=canonical_order(lines, customer_id, external_order_no),
             work=work,
         )
 
@@ -360,13 +407,13 @@ class OrderDetail(OrganizationScopedMixin, RetrieveAPIView):
     def patch(self, request, org_id, order_id):
         # R16 순서: 헤더(400) -> 본문 형식(400) -> 경로 주문이 현재 조직에 있는지(404) -> run_idempotent.
         key = read_idempotency_key(request)
-        lines, version, customer_id = read_order_body(request.data, with_version=True)
+        lines, version, customer_id, external_order_no = read_order_body(request.data, with_version=True)
         order_id = self.get_order_id()
         if not SalesOrder.objects.filter(org_id=self.organization_id, id=order_id).exists():
             raise NotFound()
 
         def work():
-            services.update_order(self.organization_id, order_id, version, lines, customer_id)
+            services.update_order(self.organization_id, order_id, version, lines, customer_id, external_order_no)
             return 200, order_detail_body(self.organization_id, order_id)
 
         return run_idempotent(
@@ -375,7 +422,7 @@ class OrderDetail(OrganizationScopedMixin, RetrieveAPIView):
             membership=self.membership,
             operation="orders.update",
             target_key=str(order_id),
-            canonical=canonical_order(lines, customer_id, keep_null=True, version=version),
+            canonical=canonical_order(lines, customer_id, external_order_no, keep_null=True, version=version),
             work=work,
         )
 

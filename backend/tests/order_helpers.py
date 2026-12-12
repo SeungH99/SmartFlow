@@ -36,13 +36,14 @@ def make_order(
     customer=None,
     unit_price=1000,
     shipments=True,
+    external_order_no=None,
 ):
     """주문과 품목을 만든다.
 
     lines는 (sku, quantity) 목록이고 이 순서가 position 1..n이다. user는 User이고 없으면 조직의 ADMIN 멤버다
     (SHIPPED의 출고자). CONFIRMED는 확정 시각과 품목별 RESERVE 행, SHIPPED는 거기에 출고 시각과 품목별 SHIP 행을
     만들고, CANCELLED는 RESERVE에 품목별 RELEASE 행을 더하고 취소 시각(확정 20분 뒤)과 취소한 사용자(user)를 채운다.
-    customer는 주문에 붙일 Customer(없으면 거래처 없음)다. unit_price는 모든 품목의 판매 단가(1.0 기능 7)이고 기본은 1,000원이다(None이면 단가 없음).
+    customer는 주문에 붙일 Customer(없으면 거래처 없음), external_order_no는 주문에 붙일 원본 주문번호(없으면 없음, 2.0 기능 5)다. unit_price는 모든 품목의 판매 단가(1.0 기능 7)이고 기본은 1,000원이다(None이면 단가 없음).
     lines의 항목이 (sku, quantity, unit_price) 세 값이면 그 품목만 그 단가다. ledger=True이면 원장이 말하는 순변화를 잔고에도 반영한다(CHECK를 지키도록 on_hand가 모자라면 올린다).
     정확한 잔고가 필요한 테스트는 호출 뒤에 직접 맞춘다. order_id를 주면 그 UUID가 주문 id다(id 순서를 정해야 할 때).
     SHIPPED는 출고 건 한 개(번호는 서비스와 같은 규칙, 출고 시각의 UTC 연도), 품목마다 출고 품목 한 행, shipped_quantity = 수량,
@@ -72,6 +73,7 @@ def make_order(
         cancelled_by_user=user if status == OrderStatus.CANCELLED else None,
         cancel_note=cancel_note if status == OrderStatus.CANCELLED else None,
         customer=customer,
+        external_order_no=external_order_no,
     )
     shipment = None
     if status == OrderStatus.SHIPPED and shipments:

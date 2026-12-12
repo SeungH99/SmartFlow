@@ -103,6 +103,7 @@ function initialFor(): OrdersInitialRead {
         status: raw.status,
         updatedAt: raw.updated_at,
         customer: null,
+        externalOrderNo: null,
         lineCount: raw.line_count,
         firstProductName: raw.first_product_name,
         totalQuantity: raw.total_quantity,

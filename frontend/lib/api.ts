@@ -23,6 +23,7 @@ export const problemCodes = [
   "ORDER_STATE_CONFLICT",
   "USERNAME_ALREADY_EXISTS",
   "SKU_ALREADY_EXISTS",
+  "EXTERNAL_ORDER_NO_ALREADY_EXISTS",
   "CUSTOMER_NAME_ALREADY_EXISTS",
   "PRODUCT_HAS_RESERVATION",
   "PRODUCT_HAS_HISTORY",
@@ -59,6 +60,10 @@ export type InactiveProduct = { id: string; sku: string };
 // id, the SKU and the 1-based position in the order.
 export type MissingPrice = { lineId: string; sku: string; position: number };
 
+// 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS (2.0 I-1, 원본 주문번호): another order of the organization that is not cancelled already has the number.
+// `existingOrder` is that order (id and order number) so the screen can link to it.
+export type ExistingOrder = { id: string; orderNo: string };
+
 // 409 STOCK_CHANGED (1.0 기능 3, D6): the on-hand the screen saw (`expectedOnHand`) is not the server's now. The numbers are the
 // server's current ones and `asOf` is the time it read them (UTC ISO 8601).
 export type StockChange = { expectedOnHand: number; currentOnHand: number; currentReserved: number; asOf: string };
@@ -92,6 +97,7 @@ export type Problem =
   | (ProblemText & { code: "PRODUCT_INACTIVE"; products?: InactiveProduct[] })
   | (ProblemText & { code: "UNIT_PRICE_REQUIRED"; missingPrices?: MissingPrice[] })
   | (ProblemText & { code: "STOCK_CHANGED"; stockChange?: StockChange })
+  | (ProblemText & { code: "EXTERNAL_ORDER_NO_ALREADY_EXISTS"; existingOrder?: ExistingOrder })
   | (ProblemText & {
       code: Exclude<
         ProblemCode,
@@ -102,6 +108,7 @@ export type Problem =
         | "PRODUCT_INACTIVE"
         | "UNIT_PRICE_REQUIRED"
         | "STOCK_CHANGED"
+        | "EXTERNAL_ORDER_NO_ALREADY_EXISTS"
       >;
     });
 
@@ -218,6 +225,13 @@ function parseStockChange(body: Record<string, unknown>): StockChange | null {
   return { expectedOnHand: expected, currentOnHand: current, currentReserved: reserved, asOf };
 }
 
+function parseExistingOrder(value: unknown): ExistingOrder | undefined {
+  if (!isRecord(value) || typeof value.id !== "string" || value.id === "" || typeof value.order_no !== "string" || value.order_no === "") {
+    return undefined;
+  }
+  return { id: value.id, orderNo: value.order_no };
+}
+
 export function parseProblem(status: number, body: unknown): Problem | null {
   if (!isRecord(body) || !isProblemCode(body.code)) return null;
 
@@ -263,6 +277,10 @@ export function parseProblem(status: number, body: unknown): Problem | null {
   if (body.code === "UNIT_PRICE_REQUIRED") {
     const missingPrices = parseMissingPrices(body.missing_prices);
     return missingPrices ? { code: body.code, ...text, missingPrices } : { code: body.code, ...text };
+  }
+  if (body.code === "EXTERNAL_ORDER_NO_ALREADY_EXISTS") {
+    const existingOrder = parseExistingOrder(body.existing_order);
+    return existingOrder ? { code: body.code, ...text, existingOrder } : { code: body.code, ...text };
   }
   if (body.code === "STOCK_CHANGED") {
     const stockChange = parseStockChange(body);
