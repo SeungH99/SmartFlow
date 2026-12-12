@@ -36,6 +36,19 @@ export function lowStockListHref(orgId: string): string {
   return `${stockListPath(orgId)}?low_stock=1`;
 }
 
+// ERP-S09's 재고 부족 area counts only rows with 판매 가능 1 or more (판매 가능 0 belongs to 판매 불가, 3-D), so its 「전체 보기」 link adds
+// stock_state=AVAILABLE: the list it opens has the same rows as the area's count.
+export function lowStockAreaHref(orgId: string): string {
+  return `${stockListPath(orgId)}?stock_state=AVAILABLE&low_stock=1`;
+}
+
+// A row patched at once with the server's confirmed numbers (an adjustment, a receipt, a 409 STOCK_CHANGED) keeps its 부족 flag in step
+// until the list is read again: the server's rule (사용 중 and 판매 가능 below a safety stock above 0) applied to those same numbers.
+// Without it the caption could stay next to a number that is no longer low, for good if the re-read fails.
+export function lowStockAfter(row: { isActive: boolean; safetyStock: number }, available: number): boolean {
+  return row.isActive && row.safetyStock > 0 && available < row.safetyStock;
+}
+
 // DESIGN HistoryPanel: the change type is one of five words (the API value stays out of the screen).
 export const movementTypeLabels: Record<MovementType, string> = {
   RECEIPT: "입고",

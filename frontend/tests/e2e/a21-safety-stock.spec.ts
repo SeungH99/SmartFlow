@@ -121,9 +121,9 @@ test("A21: 안전재고 칸으로 정하고 재고 표 캡션과 [부족] 토글
     await expect(area.getByRole("link", { name: low.name })).toBeVisible();
     await expect(area.locator("tbody tr").first().locator("td").nth(1)).toHaveText(String(lowAreaRows[0].available));
     await page.screenshot({ path: testInfo.outputPath("dashboard-low-1440.png"), fullPage: true });
-    // 「재고 부족 전체 보기」는 [부족] 토글이 켜진 재고 목록으로 간다.
+    // 「재고 부족 전체 보기」는 [부족] 토글이 켜지고 판매 가능 1 이상으로 좁힌 재고 목록으로 간다(영역 건수와 같은 행, 판매 가능 0은 판매 불가 영역).
     await area.getByRole("link", { name: "재고 부족 전체 보기" }).click();
-    await expect(page).toHaveURL(/\/inventory\?low_stock=1$/);
+    await expect(page).toHaveURL(/\/inventory\?stock_state=AVAILABLE&low_stock=1$/);
     await expect(page.getByRole("button", { name: "부족" })).toHaveAttribute("aria-pressed", "true");
 
     // ---- 창고 담당과 영업 담당은 같은 영역을 역할별 순서로 본다 ----
@@ -203,7 +203,7 @@ test("A21: 390px에서 안전재고 칸(시트), 재고 행의 캡션, [부족] 
     const lowCell = area.locator("tr", { has: page.getByRole("link", { name: low.name }) }).locator("td").last();
     await expect(lowCell).toContainText("3");
     await expect(lowCell).toContainText("안전재고 1,500");
-    await expect(area.getByRole("link", { name: "재고 부족 전체 보기" })).toHaveAttribute("href", `${orgBase}/inventory?low_stock=1`);
+    await expect(area.getByRole("link", { name: "재고 부족 전체 보기" })).toHaveAttribute("href", `${orgBase}/inventory?stock_state=AVAILABLE&low_stock=1`);
     await expectNoHorizontalScroll(page);
     await page.screenshot({ path: testInfo.outputPath("dashboard-low-390.png"), fullPage: true });
   } finally {

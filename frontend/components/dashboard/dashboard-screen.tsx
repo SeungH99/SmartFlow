@@ -42,7 +42,7 @@ import {
   type Unavailable,
 } from "@/lib/dashboard";
 import { formatCount } from "@/lib/format";
-import { lowStockListHref } from "@/lib/inventory";
+import { lowStockAreaHref } from "@/lib/inventory";
 import { itemSummary, orderDetailHref } from "@/lib/orders";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { skeletonDelayMs, useDelayedFlag } from "@/lib/use-delayed-flag";
@@ -418,7 +418,7 @@ function areaListHref(kind: AreaKey, orgId: string): string {
   const id = encodeURIComponent(orgId);
   if (kind === "awaitingShip") return `/o/${id}/orders?status=CONFIRMED`;
   if (kind === "drafts") return `/o/${id}/orders?status=DRAFT`;
-  if (kind === "lowStock") return lowStockListHref(orgId);
+  if (kind === "lowStock") return lowStockAreaHref(orgId);
   return `/o/${id}/inventory?stock_state=OUT_OF_STOCK`;
 }
 

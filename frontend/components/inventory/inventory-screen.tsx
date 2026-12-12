@@ -20,6 +20,7 @@ import { canAdjustStock, canRegisterReceipt } from "@/lib/auth";
 import { parseReceipt, parseStockBalancePage, type Page, type Receipt, type StockAdjustment, type StockBalance } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import {
+  lowStockAfter,
   readFailureCause,
   stockBalancesPath,
   stockTotalPath,
@@ -370,11 +371,11 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     const available = onHand - reserved;
     queryClient.setQueriesData<Page<StockBalance>>({ queryKey: queryKey(scope, "stock-balances") }, (old) =>
       old
-        ? { ...old, results: old.results.map((row) => (row.product.id === productId ? { ...row, onHand, reserved, available } : row)) }
+        ? { ...old, results: old.results.map((row) => (row.product.id === productId ? { ...row, onHand, reserved, available, isLowStock: lowStockAfter(row, available) } : row)) }
         : old,
     );
     setPanel((current) =>
-      current && current.row.product.id === productId ? { ...current, row: { ...current.row, onHand, reserved, available } } : current,
+      current && current.row.product.id === productId ? { ...current, row: { ...current.row, onHand, reserved, available, isLowStock: lowStockAfter(current.row, available) } } : current,
     );
   }
 
@@ -391,7 +392,7 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
     const { onHand, reserved, available } = receipt.balance;
     queryClient.setQueriesData<Page<StockBalance>>({ queryKey: queryKey(scope, "stock-balances") }, (old) =>
       old
-        ? { ...old, results: old.results.map((row) => (row.product.id === receipt.product.id ? { ...row, onHand, reserved, available } : row)) }
+        ? { ...old, results: old.results.map((row) => (row.product.id === receipt.product.id ? { ...row, onHand, reserved, available, isLowStock: lowStockAfter(row, available) } : row)) }
         : old,
     );
     // 날아가는 읽기는 쓰기보다 먼저 보낸 것이라 옛 수량이 마지막 답이 될 수 있다: 취소하고 쓰기 뒤의 새 읽기로 바꾼다(refreshAfterWrite).

@@ -50,10 +50,10 @@ def area_timing(runs):
     values = []
     for _ in range(runs):
         start = time.perf_counter()
-        body = low_stock(PERF_ORG_ID)
+        low_stock(PERF_ORG_ID)
         values.append((time.perf_counter() - start) * 1000)
     with CaptureQueriesContext(connection) as captured:
-        low_stock(PERF_ORG_ID)
+        body = low_stock(PERF_ORG_ID)
     return values, body, list(captured.captured_queries)
 
 

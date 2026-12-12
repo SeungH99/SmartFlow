@@ -154,7 +154,7 @@ describe("정상(ADMIN, 30일)", () => {
     const area = within(document.querySelector<HTMLElement>("[data-area=lowStock]")!);
     expect(area.getByRole("link", { name: "밀폐 보관용기 500ml 4개입" }).getAttribute("href")).toBe("/o/org-1/inventory?sku=BOX-STR-500&product=p-5");
     expect(area.getByText("BOX-STR-500")).toBeTruthy();
-    expect(area.getByRole("link", { name: "재고 부족 전체 보기" }).getAttribute("href")).toBe("/o/org-1/inventory?low_stock=1");
+    expect(area.getByRole("link", { name: "재고 부족 전체 보기" }).getAttribute("href")).toBe("/o/org-1/inventory?stock_state=AVAILABLE&low_stock=1");
     const table = area.getByRole("region", { name: "재고 부족 목록" });
     // 1440: 상품 · 판매 가능 · 안전재고 열. 390: 판매 가능 아래 「안전재고 n」(768px 미만에서만 보이는 칸).
     expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["상품", "판매 가능", "안전재고", "판매 가능"]);
@@ -203,7 +203,7 @@ describe("정상(ADMIN, 30일)", () => {
     expect(drafts.getByRole("link", { name: "초안 주문 전체 보기" }).getAttribute("href")).toBe("/o/org-1/orders?status=DRAFT");
   });
 
-  test("SALES는 판매 불가 다음에 초안 주문이고 출고 대기는 없다", () => {
+  test("SALES는 판매 불가, 재고 부족, 초안 주문 순서이고 출고 대기는 없다", () => {
     screenFor({ role: "SALES", initial: initialOf(moneyBody()) });
     expect(headings().slice(2)).toEqual(["판매 불가3개", "재고 부족4개", "초안 주문4건"]);
     expect(kpis()[0]).toContain("매출");

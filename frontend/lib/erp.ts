@@ -97,8 +97,9 @@ export type StockBalance = {
   defaultPrice: number | null;
   // The default purchase price in won (null: none). The receipt form fills the purchase price field with it.
   defaultCost: number | null;
-  // 2.0 기능 3: the product's safety stock (0: no alert) and whether the SERVER found 판매 가능 below it. The screen never works the
-  // flag out itself (설계: 값은 서버가 계산한다). A body from before the field existed reads as 0 and false.
+  // 2.0 기능 3: the product's safety stock (0: no alert) and whether the SERVER found 판매 가능 below it. The screen does not work the
+  // flag out from its own numbers (설계: 값은 서버가 계산한다); only a row patched with the server's confirmed numbers follows them
+  // (inventory.ts lowStockAfter) until the re-read. A body from before the field existed reads as 0 and false.
   safetyStock: number;
   isLowStock: boolean;
 };
