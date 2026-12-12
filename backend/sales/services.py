@@ -5,27 +5,28 @@ confirm_order, ship_order, cancel_order, delete_order도 같다. 확정과 출�
 나뉘어 있다. T6의 일괄 출고(lock_orders, ensure_orders_state, ship_orders)는 주문 행을 id 오름차순 한 쿼리로 잠그고
 주문마다 잔고를 잠그지 않고 모든 품목의 잔고를 한 번에 잠근다.
 재고 변경은 inventory.services의 함수로만 한다.
+
+2.0 I-3: 출고(단건 ship_order, 일괄 ship_orders)는 주문마다 출고 건(Shipment)과 품목마다 출고 품목(ShipmentLine)을 만들고
+OrderLine.shipped_quantity를 올린다. 출고 건 번호(SH-{연도}-{6자리})를 만들어야 하므로 두 경로 모두 키 행 다음에 조직 행을 먼저 잠근다.
+잠금 순서: 키 행 -> 조직 행 -> 주문 행(id 오름차순) -> 잔고 행(product_id 오름차순).
 """
 
-import datetime
-
-from django.db.models import IntegerField, Max
-from django.db.models.functions import Cast, Substr
+from django.db.models import F
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 
 from catalog import services as catalog_services
 from catalog.models import Product
 from config.api_exceptions import StorageIntegrityError
+from config.numbering import next_sequence_no, next_sequence_nos
 from customers import services as customer_services
 from idempotency.service import DeterministicConflict
 from inventory import services as inventory_services
 from organizations.models import Organization
-from sales.models import OrderLine, OrderStatus, SalesOrder
+from sales.models import OrderLine, OrderStatus, SalesOrder, Shipment, ShipmentLine
 
 ORDER_NO_PREFIX = "SO"
-ORDER_NO_DIGITS = 6
-MAX_ORDER_SEQUENCE = 999999
+SHIPMENT_NO_PREFIX = "SH"
 
 # update_order의 customer_id 기본값: 본문에 customer_id가 없으면 거래처를 그대로 둔다(None은 거래처 없음으로 바꾼다).
 UNCHANGED = object()
@@ -62,22 +63,11 @@ def ensure_products_in_organization(organization_id, product_ids):
 
 
 def next_order_no(organization_id, now):
-    """R11: 조직별, UTC 연도별 순번으로 SO-{YYYY}-{6자리}를 만든다.
+    """R11: 조직별, UTC 연도별 순번으로 SO-{YYYY}-{6자리}를 만든다(규칙은 config.numbering이 정한다).
 
     호출하기 전에 Organization 행을 FOR NO KEY UPDATE로 잠가야 한다(같은 조직의 동시 생성을 직렬화한다).
-    최댓값은 문자열 정렬이 아니라 숫자로 바꿔 SQL에서 구한다. 형식이 맞지 않는 번호는 대상이 아니다.
     """
-    year = now.astimezone(datetime.timezone.utc).year
-    prefix = f"{ORDER_NO_PREFIX}-{year:04d}-"
-    highest = (
-        SalesOrder.objects.filter(org_id=organization_id, order_no__regex=rf"^{prefix}[0-9]{{{ORDER_NO_DIGITS}}}$")
-        .annotate(sequence=Cast(Substr("order_no", len(prefix) + 1), IntegerField()))
-        .aggregate(highest=Max("sequence"))["highest"]
-    )
-    sequence = (highest or 0) + 1
-    if sequence > MAX_ORDER_SEQUENCE:
-        raise StorageIntegrityError(f"order_no_sequence_exhausted org={organization_id} year={year}")
-    return f"{prefix}{sequence:0{ORDER_NO_DIGITS}d}"
+    return next_sequence_no(SalesOrder, "order_no", ORDER_NO_PREFIX, organization_id, now)
 
 
 def create_order(organization_id, lines, customer_id=None):
@@ -229,17 +219,59 @@ def confirm_order(organization_id, membership, order_id, version):
     return confirm_locked_order(organization_id, membership, order, version)
 
 
-def ship_locked_order(organization_id, membership, order, version):
-    """이미 잠근 CONFIRMED 주문을 출고한다: 모든 품목을 SHIP 원장과 잔고에 반영하고 SHIPPED로 바꾼다.
+def open_full_shipments(organization_id, membership, orders, lines):
+    """전량 출고의 출고 건을 만드는 함수를 돌려준다. 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각 now로 부른다.
 
-    상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(R17, 기대 상태 CONFIRMED)다. 예약이 사라졌거나 잔고가 없는 것은
-    데이터 계약 위반이므로 재고 함수가 500 STORAGE_INTEGRITY_ERROR를 낸다. 출고 시각, 갱신 시각, 원장과 잔고의 시각은
-    재고 함수가 잠금을 모두 얻은 뒤 읽은 같은 값이다(R21). 출고자는 요청한 멤버십의 사용자다.
+    orders는 id 오름차순의 주문 목록, lines는 그 주문들의 품목(전체 수량을 출고한다)이다. 호출하는 쪽이 조직 행과 주문 행을 이미 잠갔어야 한다.
+    부르면 주문마다 출고 건 한 개(번호는 MAX 조회 한 번으로 연속해서 받는다, E2-6)와 품목마다 출고 품목 한 행을 만들고
+    품목의 shipped_quantity를 수량으로 올린 뒤 {주문 id: 출고 건 id}를 돌려준다. SHIP 원장 행이 이 id를 가진다.
+    """
+
+    def create(now):
+        numbers = next_sequence_nos(
+            Shipment, "shipment_no", SHIPMENT_NO_PREFIX, organization_id, now, count=len(orders), label="shipment_no"
+        )
+        shipments = [
+            Shipment(
+                org_id=organization_id,
+                shipment_no=number,
+                order_id=order.id,
+                shipped_at=now,
+                shipped_by_user_id=membership.user_id,
+            )
+            for order, number in zip(orders, numbers)
+        ]
+        Shipment.objects.bulk_create(shipments)
+        by_order = {shipment.order_id: shipment.id for shipment in shipments}
+        ShipmentLine.objects.bulk_create(
+            [
+                ShipmentLine(
+                    org_id=organization_id, shipment_id=by_order[line.order_id], order_line_id=line.id, quantity=line.quantity
+                )
+                for line in lines
+            ]
+        )
+        OrderLine.objects.filter(org_id=organization_id, id__in=[line.id for line in lines]).update(
+            shipped_quantity=F("quantity")
+        )
+        return by_order
+
+    return create
+
+
+def ship_locked_order(organization_id, membership, order, version):
+    """이미 잠근 CONFIRMED 주문을 출고한다: 모든 품목을 SHIP 원장과 잔고에 반영하고 출고 건을 만든 뒤 SHIPPED로 바꾼다.
+
+    호출하는 쪽이 조직 행을 먼저, 그 다음 주문 행을 잠가야 한다(출고 건 번호, E2-6). 상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT
+    (R17, 기대 상태 CONFIRMED)다. 예약이 사라졌거나 잔고가 없는 것은 데이터 계약 위반이므로 재고 함수가 500 STORAGE_INTEGRITY_ERROR를 낸다.
+    출고 시각, 갱신 시각, 출고 건과 원장과 잔고의 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 같은 값이다(R21). 출고자는 요청한 멤버십의 사용자다.
     """
     ensure_order_state(order, OrderStatus.CONFIRMED, version)
 
     lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
-    shipped = inventory_services.ship_order_lines(organization_id, membership, lines)
+    shipped = inventory_services.ship_order_lines(
+        organization_id, membership, lines, open_full_shipments(organization_id, membership, [order], lines)
+    )
 
     order.status = OrderStatus.SHIPPED
     order.version += 1
@@ -250,8 +282,14 @@ def ship_locked_order(organization_id, membership, order, version):
     return order
 
 
+def lock_organization(organization_id):
+    """Organization 행을 FOR NO KEY UPDATE로 잠근다. 번호(SH, SO, RC)를 만드는 쓰기는 모두 가장 먼저 이 행을 잠가 같은 조직의 채번을 직렬화한다."""
+    Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+
+
 def ship_order(organization_id, membership, order_id, version):
-    """주문 행을 잠그고 출고한다. 잠금 순서(R19): 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
+    """조직 행과 주문 행을 잠그고 출고한다. 잠금 순서(R19, E2-6): 조직 행 -> 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
+    lock_organization(organization_id)
     order = lock_order(organization_id, order_id)
     return ship_locked_order(organization_id, membership, order, version)
 
@@ -334,12 +372,14 @@ def ensure_orders_state(orders, versions):
 def ship_orders(organization_id, membership, items):
     """CONFIRMED 주문 여러 건을 한 번에 출고한다. items는 id 오름차순의 (UUID, version) 목록이다(R37).
 
-    잠금 순서(R35): 주문 행들(id 오름차순, 한 쿼리) -> 상태와 버전 확인(409면 잔고를 잠그지 않는다) -> 모든 품목의
+    잠금 순서(R35, E2-6): 조직 행 -> 주문 행들(id 오름차순, 한 쿼리) -> 상태와 버전 확인(409면 잔고를 잠그지 않는다) -> 모든 품목의
     잔고 행들(product_id 오름차순, 한 쿼리). 주문마다 ship_locked_order를 부르지 않는다(교착 방지, inventory.services 참고).
+    주문마다 출고 건 한 개를 만들고 번호는 주문 id 오름차순으로 연속해서 받는다(MAX 조회 한 번).
     모든 주문이 같은 shipped_at, updated_at(재고 함수가 잠금을 모두 얻은 뒤 읽은 시각)을 갖는다(R21).
     전이한 주문 목록(id 오름차순)을 돌려준다.
     """
     versions = dict(items)
+    lock_organization(organization_id)
     orders = lock_orders(organization_id, versions)
     ensure_orders_state(orders, versions)
 
@@ -351,7 +391,9 @@ def ship_orders(organization_id, membership, items):
     with_lines = {line.order_id for line in lines}
     if any(order.id not in with_lines for order in orders):
         raise StorageIntegrityError(f"order_lines_invalid org={organization_id} orders={len(orders)}")
-    shipped = inventory_services.ship_batch_lines(organization_id, membership, lines)
+    shipped = inventory_services.ship_batch_lines(
+        organization_id, membership, lines, open_full_shipments(organization_id, membership, orders, lines)
+    )
 
     for order in orders:
         order.status = OrderStatus.SHIPPED

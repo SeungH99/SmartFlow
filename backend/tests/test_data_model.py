@@ -446,8 +446,9 @@ def test_second_receipt_movement_for_the_same_receipt_is_rejected(world):
 
 
 def test_second_movement_of_the_same_type_for_one_order_line_is_rejected(world):
+    # SHIP은 출고 건마다 하나라서 이 인덱스의 대상이 아니다(tests/test_shipment_model.py가 stock_movement_ship_uniq를 시험한다).
     line = make_order_line(world.org_a, world.product_a1, quantity=2).id
-    for type, on_hand_delta, reserved_delta in [("RESERVE", 0, 2), ("SHIP", -2, -2), ("RELEASE", 0, -2)]:
+    for type, on_hand_delta, reserved_delta in [("RESERVE", 0, 2), ("RELEASE", 0, -2)]:
         insert(
             "inventory_stockmovement",
             **movement_columns(
@@ -593,6 +594,11 @@ EXPECTED_FOREIGN_KEYS = {
     "sales_order_org_customer_fk": ("sales_salesorder", "FOREIGN KEY (org_id, customer_id) REFERENCES customers_customer(org_id, id)"),
     "order_line_org_order_fk": ("sales_orderline", "FOREIGN KEY (org_id, order_id) REFERENCES sales_salesorder(org_id, id)"),
     "order_line_org_product_fk": ("sales_orderline", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
+    "stock_movement_org_shipment_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, shipment_id) REFERENCES sales_shipment(org_id, id)"),
+    "shipment_org_order_fk": ("sales_shipment", "FOREIGN KEY (org_id, order_id) REFERENCES sales_salesorder(org_id, id)"),
+    "shipment_org_shipped_by_membership_fk": ("sales_shipment", "FOREIGN KEY (org_id, shipped_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "shipment_line_org_shipment_fk": ("sales_shipmentline", "FOREIGN KEY (org_id, shipment_id) REFERENCES sales_shipment(org_id, id)"),
+    "shipment_line_org_order_line_fk": ("sales_shipmentline", "FOREIGN KEY (org_id, order_line_id) REFERENCES sales_orderline(org_id, id)"),
     "idempotency_org_user_membership_fk": ("idempotency_idempotencyrecord", "FOREIGN KEY (org_id, user_id) REFERENCES organizations_membership(org_id, user_id)"),
 }
 
@@ -629,7 +635,7 @@ def test_indexes_match_erd_section_five():
     assert "WHERE (receipt_id IS NOT NULL)" in receipt_index
     line_index = indexes["stock_movement_order_line_type_uniq"]
     assert "UNIQUE" in line_index and "(org_id, order_line_id, type)" in line_index
-    assert "WHERE (order_line_id IS NOT NULL)" in line_index
+    assert "RESERVE" in line_index and "RELEASE" in line_index and "SHIP" not in line_index
     assert "(org_id, sku)" in indexes["product_org_sku_uniq"]
     assert "(org_id, id)" in indexes["product_org_id_uniq"]
     assert "(org_id, user_id, operation, target_key, key)" in indexes["idempotency_scope_uniq"]
@@ -656,6 +662,8 @@ def test_new_app_migrations_reverse_and_reapply():
         "idempotency_idempotencyrecord",
         "sales_salesorder",
         "sales_orderline",
+        "sales_shipment",
+        "sales_shipmentline",
     }
     assert tables() == all_tables
     try:

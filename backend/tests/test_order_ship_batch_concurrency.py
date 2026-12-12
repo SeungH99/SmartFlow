@@ -14,9 +14,9 @@ import pytest
 from idempotency.models import IdempotencyRecord
 from inventory import services as inventory_services
 from inventory.models import MovementType, StockMovement
-from order_helpers import make_order
+from order_helpers import assert_books_balance, make_order
 from organizations.models import User
-from sales.models import SalesOrder
+from sales.models import SalesOrder, Shipment, ShipmentLine
 
 from test_auth import ORG_A_ID, browser, fast_password_hashing, seeded  # noqa: F401
 from test_order_confirm import confirm, receive_direct, stock_of
@@ -315,4 +315,59 @@ def test_concurrent_batches_with_the_same_key_ship_once_and_both_get_the_same_20
         f"{responses[0].status_code} {responses[1].status_code}, "
         f"SHIP 행 품목 수{'만큼 한 번' if ship_rows() == sum(len(lines) for lines in THREE) else ' 불일치'}, "
         f"version {responses[0].json()['orders'][0]['version']}",
+    )
+
+
+# ---------- 출고 건 번호와 조직 행 잠금(2.0 I-3, E2-6) ----------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_batch_single_ship_and_confirm_overlapping_never_deadlock_and_numbers_stay_consecutive(
+    browser, seeded, monkeypatch, evidence
+):
+    """일괄 출고, 단건 출고, 단건 확정을 같은 상품으로 동시에 10라운드 보낸다. 출고 건 번호를 만드는 두 경로가 조직 행을 먼저
+    잠그므로 잔고 쪽 잠금과 순환하지 않아야 하고, 번호는 건너뜀과 중복 없이 이어져야 한다."""
+    low_sku, high_sku = lock_order_skus()
+    receive_direct(low_sku, 100)
+    receive_direct(high_sku, 100)
+    token = sign_in(browser, "admin-a")
+    clients = [thread_client(browser) for _ in range(3)]
+    slow_balance_writes(monkeypatch)
+    codes = []
+
+    for number in range(1, ROUNDS + 1):
+        base = number * 10
+        first = confirmed_order(base + 1, [(high_sku, 1)])
+        second = confirmed_order(base + 2, [(low_sku, 1)])
+        single = confirmed_order(base + 3, [(low_sku, 1), (high_sku, 1)])
+        draft = make_order(ORG_A_ID, [(high_sku, 1), (low_sku, 1)], order_id=uuid.UUID(int=base + 4))
+
+        responses = run_in_threads(
+            [
+                lambda: ship_batch(clients[0], token, [(first.id, 2), (second.id, 2)]),
+                lambda: ship(clients[1], token, single.id, 2),
+                lambda: confirm(clients[2], token, draft.id, 1),
+            ]
+        )
+
+        codes.extend(r.status_code for r in responses)
+        assert [r.status_code for r in responses] == [200, 200, 200], (number, detail(responses))
+        assert order_states(first, second, single, draft) == [
+            *shipped_v3(first, second, single),
+            (draft.id, "CONFIRMED", 2),
+        ], number
+
+    numbers = sorted(Shipment.objects.values_list("shipment_no", flat=True))
+    year = Shipment.objects.first().shipped_at.year
+    assert numbers == [f"SH-{year}-{n:06d}" for n in range(1, 3 * ROUNDS + 1)]
+    assert ShipmentLine.objects.count() == 4 * ROUNDS
+    assert ship_rows() == 4 * ROUNDS
+    assert_books_balance(ORG_A_ID)
+    deadlocks = sum(1 for code in codes if code in (500, 503))
+    evidence(
+        "A10b",
+        "일괄 출고, 단건 출고, 단건 확정이 같은 상품으로 동시에 와도 교착 없이 모두 200이고 출고 건 번호가 연속이다",
+        "200 x30, 교착 0, 출고 건 30개 번호 연속",
+        f"200 x{len(codes) - deadlocks}, 교착 {deadlocks}, 출고 건 {Shipment.objects.count()}개 번호 "
+        + ("연속" if numbers == [f"SH-{year}-{n:06d}" for n in range(1, 3 * ROUNDS + 1)] else "불연속"),
     )

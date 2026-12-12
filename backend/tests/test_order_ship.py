@@ -70,7 +70,7 @@ RECEIPTS_A = f"/api/v1/organizations/{ORG_A_ID}/receipts/"
 CUP = "CUP-200-WH"
 ORDER_KEYS = {
     "id", "order_no", "status", "version", "customer", "lines", "order_total", "created_at", "updated_at",
-    "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
+    "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "shipments", "movements_url",
 }  # fmt: skip
 
 
@@ -732,10 +732,11 @@ def test_ship_locks_the_order_row_then_balances_in_one_ordered_for_update_query(
     sql = [query["sql"] for query in captured.captured_queries]
     balance_locks = [i for i, text in enumerate(sql) if "FROM \"inventory_stockbalance\"" in text and "FOR UPDATE" in text]
     order_locks = [i for i, text in enumerate(sql) if "FROM \"sales_salesorder\"" in text and "FOR UPDATE" in text]
-    assert len(balance_locks) == 1 and len(order_locks) == 1
+    org_locks = [i for i, text in enumerate(sql) if "FROM \"organizations_organization\"" in text and "FOR NO KEY UPDATE" in text]
+    assert len(balance_locks) == 1 and len(order_locks) == 1 and len(org_locks) == 1
     assert re.search(r'ORDER BY "inventory_stockbalance"\."product_id"( ASC)? FOR UPDATE', sql[balance_locks[0]])
-    # R19: 키 행 선점 -> 주문 행 -> 잔고 행들.
-    assert order_locks[0] < balance_locks[0]
+    # R19, E2-6: 키 행 선점 -> 조직 행(출고 건 번호) -> 주문 행 -> 잔고 행들.
+    assert org_locks[0] < order_locks[0] < balance_locks[0]
     assert_ship_books()
 
 

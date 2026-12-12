@@ -26,7 +26,7 @@ from inventory.models import MovementType, Receipt, StockBalance, StockMovement
 from order_helpers import make_order
 from organizations.management.commands import reset_demo
 from organizations.models import Membership, Organization, Role, User
-from sales.models import OrderLine, SalesOrder
+from sales.models import OrderLine, SalesOrder, Shipment, ShipmentLine
 
 from test_auth import ORG_A_ID, ORG_B_ID, fast_password_hashing  # noqa: F401
 from test_order_confirm import assert_books_balance
@@ -109,8 +109,18 @@ def fingerprint():
         (r.org_id, r.receipt_no, r.product.sku, r.quantity, r.unit_cost)
         for r in Receipt.objects.select_related("product").order_by("org_id", "receipt_no")
     ]
+    shipments = [
+        (
+            s.org_id,
+            s.shipment_no,
+            s.order.order_no,
+            tuple(sorted((row.order_line.product.sku, row.quantity) for row in s.lines.select_related("order_line__product"))),
+        )
+        for s in Shipment.objects.select_related("order").order_by("org_id", "shipment_no")
+    ]
     return {
         "orders": orders,
+        "shipments": shipments,
         "receipts": receipts,
         "default_prices": sorted(Product.objects.values_list("org_id", "sku", "default_price", "default_cost")),
         "balances": {org_id: balances_of(org_id) for org_id in BALANCES},
@@ -154,6 +164,8 @@ def outsider_snapshot(org):
         "movements": rows(StockMovement.objects.filter(org=org)),
         "orders": rows(SalesOrder.objects.filter(org=org)),
         "lines": rows(OrderLine.objects.filter(org=org)),
+        "shipments": rows(Shipment.objects.filter(org=org)),
+        "shipment_lines": rows(ShipmentLine.objects.filter(org=org)),
         "keys": rows(IdempotencyRecord.objects.filter(org=org)),
         "sessions": sorted(Session.objects.values_list("session_key", flat=True)),
     }
@@ -178,6 +190,15 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
         assert ships == (1 if line.order.status == "SHIPPED" else 0)
     shipped = SalesOrder.objects.filter(status="SHIPPED")
     assert all(order.shipped_by_user_id and order.shipped_at for order in shipped)
+    # 2.0 I-3: 출고한 주문마다 출고 건이 정확히 하나이고(서비스가 만든다) 출고하지 않은 주문에는 없다. 번호는 조직별, 연도별로 이어진다.
+    assert Shipment.objects.count() == shipped.count() == sum(counts["SHIPPED"] for counts in STATUS_COUNTS.values())
+    assert not Shipment.objects.exclude(order__status="SHIPPED").exists()
+    for order in shipped:
+        shipment = Shipment.objects.get(order=order)
+        assert (shipment.shipped_at, shipment.shipped_by_user_id) == (order.shipped_at, order.shipped_by_user_id)
+    for org_id in STATUS_COUNTS:
+        shipments = Shipment.objects.filter(org_id=org_id).order_by("shipped_at", "shipment_no")
+        assert [s.shipment_no for s in shipments] == expected_numbers("SH", [s.shipped_at for s in shipments])
 
     # 번호의 연도는 실행 시각이 아니라 행의 시각(UTC)이 정한다. 시나리오는 과거 시각으로 만들므로 연초에는 해가 갈린다.
     # 번호는 조직마다 연도별로 1부터 이어진다(서비스의 번호 규칙).

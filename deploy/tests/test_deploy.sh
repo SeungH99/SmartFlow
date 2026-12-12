@@ -36,8 +36,13 @@ STUB
 case "$2" in
   ps) if [ -f "$STUB/db_running" ]; then echo db-container; fi ;;
   exec)
-    echo "dump for $(cat "$STUB/current" 2>/dev/null)"
-    [ ! -f "$STUB/dump_fails" ] ;;
+    if [ "$4" = backend ]; then
+      echo "backfill $(cat "$STUB/current")" >> "$STUB/calls"
+      ! grep -qx "$(cat "$STUB/current")" "$STUB/backfill_fails" 2>/dev/null
+    else
+      echo "dump for $(cat "$STUB/current" 2>/dev/null)"
+      [ ! -f "$STUB/dump_fails" ]
+    fi ;;
   prune) echo "prune" >> "$STUB/calls" ;;
   pull)
     echo "pull $SMARTFLOW_TAG" >> "$STUB/calls"
@@ -76,7 +81,7 @@ last_good() { cat "$work/state/LAST_GOOD" 2>/dev/null || echo none; }
 
 setup
 check "첫 배포: 종료 코드" "$(deploy aaa)" 0
-check "첫 배포: 받기 → 기동 → smoke 순서" "$(calls)" "pull aaa;up aaa;smoke aaa erp.demo.example;prune;"
+check "첫 배포: 받기 → 기동 → 백필 → smoke 순서" "$(calls)" "pull aaa;up aaa;backfill aaa;smoke aaa erp.demo.example;prune;"
 check "첫 배포: LAST_GOOD 기록" "$(last_good)" aaa
 check "첫 배포: 상태 디렉터리의 deploy.lock을 잠금" "$(cat "$work/stub/locks")" "flock -w 600 9"
 check "첫 배포: 잠금 파일이 상태 디렉터리에 있음" "$(test -f "$work/state/deploy.lock" && echo yes || echo no)" yes
@@ -92,7 +97,7 @@ check "다음 배포: 스냅샷은 이전 커밋의 DB" "$(cat "$work/state/snap
 echo ccc > "$work/stub/smoke_fails"
 : > "$work/stub/calls"
 check "smoke 실패: 0이 아닌 종료 코드" "$(deploy ccc)" 1
-check "smoke 실패: LAST_GOOD으로 다시 기동" "$(calls)" "pull ccc;up ccc;smoke ccc erp.demo.example;pull bbb;up bbb;smoke bbb erp.demo.example;"
+check "smoke 실패: LAST_GOOD으로 다시 기동" "$(calls)" "pull ccc;up ccc;backfill ccc;smoke ccc erp.demo.example;pull bbb;up bbb;smoke bbb erp.demo.example;"
 check "smoke 실패: LAST_GOOD 유지" "$(last_good)" bbb
 check "smoke 실패: 코드도 LAST_GOOD으로" "$(cat "$work/stub/current")" bbb
 
@@ -102,6 +107,12 @@ check "이미지 받기 실패: 0이 아닌 종료 코드" "$(deploy ddd)" 1
 check "이미지 받기 실패: 새 커밋을 기동하지 않고 되돌림" "$(calls)" "pull ddd;pull bbb;up bbb;smoke bbb erp.demo.example;"
 check "이미지 받기 실패: LAST_GOOD 유지" "$(last_good)" bbb
 
+echo fff > "$work/stub/backfill_fails"
+: > "$work/stub/calls"
+check "백필 실패: 0이 아닌 종료 코드" "$(deploy fff)" 1
+check "백필 실패: smoke 없이 LAST_GOOD으로 되돌리고 되돌릴 때는 백필하지 않음" "$(calls)" "pull fff;up fff;backfill fff;pull bbb;up bbb;smoke bbb erp.demo.example;"
+check "백필 실패: LAST_GOOD 유지" "$(last_good)" bbb
+
 for n in 1 2 3 4 5 6; do touch -d "2026-01-0$n" "$work/state/snapshots/2026010${n}T000000Z-before-old$n.dump"; done
 rm -f "$work/stub/pull_fails"
 check "스냅샷 정리: 종료 코드" "$(deploy eee)" 0
@@ -110,7 +121,7 @@ check "스냅샷 정리: 최근 5개만 남김" "$(ls "$work/state/snapshots" | 
 setup
 echo aaa > "$work/stub/smoke_fails"
 check "첫 배포 실패: 0이 아닌 종료 코드" "$(deploy aaa)" 1
-check "첫 배포 실패: 되돌릴 곳이 없어 다시 기동하지 않음" "$(calls)" "pull aaa;up aaa;smoke aaa erp.demo.example;"
+check "첫 배포 실패: 되돌릴 곳이 없어 다시 기동하지 않음" "$(calls)" "pull aaa;up aaa;backfill aaa;smoke aaa erp.demo.example;"
 check "첫 배포 실패: LAST_GOOD 없음" "$(last_good)" none
 
 setup

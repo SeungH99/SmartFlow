@@ -46,7 +46,7 @@ pytestmark = pytest.mark.django_db
 
 DETAIL_KEYS = {
     "id", "order_no", "status", "version", "customer", "lines", "order_total", "created_at", "updated_at",
-    "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "movements_url",
+    "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "shipments", "movements_url",
 }  # fmt: skip
 
 

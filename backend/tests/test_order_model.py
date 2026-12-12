@@ -44,6 +44,11 @@ NEW_FOREIGN_KEYS = {
     "sales_order_org_customer_fk",
     "order_line_org_order_fk",
     "order_line_org_product_fk",
+    "stock_movement_org_shipment_fk",
+    "shipment_org_order_fk",
+    "shipment_org_shipped_by_membership_fk",
+    "shipment_line_org_shipment_fk",
+    "shipment_line_org_order_line_fk",
 }
 
 
@@ -511,6 +516,15 @@ def test_ledger_has_no_single_column_foreign_key_on_order_line_id():
         assert cursor.fetchall() == [("stock_movement_org_product_order_line_fk", 3)]
 
 
+def indexes_before_shipments(indexes):
+    """출고 건 마이그레이션(inventory 0008~0010)이 바꾸거나 더한 인덱스를 뺀 목록. 그 앞 마이그레이션의 되돌리기 시험이 비교한다."""
+    return [
+        item
+        for item in indexes
+        if item[0] not in ("stock_movement_order_line_type_uniq", "stock_movement_ship_uniq", "stock_mv_org_shipment_idx")
+    ]
+
+
 def ledger_constraint_and_index_definitions():
     with connection.cursor() as cursor:
         cursor.execute(
@@ -524,11 +538,12 @@ def ledger_constraint_and_index_definitions():
         return constraints, cursor.fetchall()
 
 
-def test_partial_unique_index_is_unchanged_and_the_check_knows_release():
+def test_partial_unique_index_is_narrowed_to_reserve_and_release_and_the_check_knows_release():
+    # 2.0 I-3: SHIP은 출고 건마다 하나(stock_movement_ship_uniq)라서 이 인덱스는 RESERVE와 RELEASE만 막는다.
     constraints, indexes = ledger_constraint_and_index_definitions()
     index = dict(indexes)["stock_movement_order_line_type_uniq"]
     assert "UNIQUE" in index and "(org_id, order_line_id, type)" in index
-    assert "WHERE (order_line_id IS NOT NULL)" in index
+    assert "RESERVE" in index and "RELEASE" in index and "SHIP" not in index
     check = dict(constraints)["stock_movement_type_source_deltas"]
     assert "order_line_id IS NULL" in check and "order_line_id IS NOT NULL" in check
     assert "RELEASE" in check
@@ -543,14 +558,16 @@ def existing_tables():
 
 
 def ledger_columns(include_adjust=False):
-    """원장의 열. 재고 조정의 사유와 메모(inventory 0005)는 이 파일의 되돌리기 시험이 다루는 0001~0004에는 없으므로 기본은 뺀다."""
+    """원장의 열. 재고 조정의 사유와 메모(inventory 0005)와 출고 건(inventory 0008)은 이 파일의 되돌리기 시험이 다루는 0001~0004에는 없으므로 기본은 뺀다."""
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
             "WHERE table_name = 'inventory_stockmovement' ORDER BY column_name"
         )
         columns = cursor.fetchall()
-    return [column for column in columns if include_adjust or column[0] not in ("adjust_reason", "adjust_note")]
+    return [
+        column for column in columns if include_adjust or column[0] not in ("adjust_reason", "adjust_note", "shipment_id")
+    ]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -590,7 +607,10 @@ def test_inventory_0002_reverse_removes_only_the_ledger_foreign_key():
         call_command("migrate", "inventory", "0001", verbosity=0)
         # 주문 테이블과 그 복합 FK는 그대로이고 원장의 새 복합 FK만 사라진다.
         assert {"sales_salesorder", "sales_orderline"} <= existing_tables()
-        assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS) - {"stock_movement_org_product_order_line_fk"}
+        assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS) - {
+            "stock_movement_org_product_order_line_fk",
+            "stock_movement_org_shipment_fk",
+        }
         assert ledger_columns() == columns_before
         assert ledger_constraint_and_index_definitions() == definitions_without_release
     finally:
@@ -608,7 +628,10 @@ def test_inventory_0004_reverse_removes_release_from_the_ledger_check_and_reappl
         call_command("migrate", "inventory", "0003", verbosity=0)
         constraints, indexes = ledger_constraint_and_index_definitions()
         assert "RELEASE" not in dict(constraints)["stock_movement_type_source_deltas"]
-        assert indexes == definitions_before[1]
+        assert indexes_before_shipments(indexes) == indexes_before_shipments(definitions_before[1])
+        # 출고 건 마이그레이션(2.0 I-3)을 되돌리면 유일 인덱스가 옛 정의(품목 행당 한 행)로 돌아간다.
+        assert "WHERE (order_line_id IS NOT NULL)" in dict(indexes)["stock_movement_order_line_type_uniq"]
+        assert "stock_movement_ship_uniq" not in dict(indexes)
     finally:
         call_command("migrate", verbosity=0)
     assert ledger_constraint_and_index_definitions() == definitions_before
@@ -627,7 +650,7 @@ def test_inventory_0005_reverse_removes_adjust_from_the_ledger_and_reapplies_it(
         assert not {"adjust_reason", "adjust_note"} & {column[0] for column in ledger_columns(include_adjust=True)}
         assert "ADJUST" not in dict(constraints)["stock_movement_type_source_deltas"]
         assert "stock_movement_adjust_detail" not in dict(constraints)
-        assert indexes == definitions_before[1]
+        assert indexes_before_shipments(indexes) == indexes_before_shipments(definitions_before[1])
     finally:
         call_command("migrate", verbosity=0)
     assert ledger_columns(include_adjust=True) == columns_before
@@ -642,17 +665,22 @@ def test_inventory_0005_reverse_refuses_while_adjust_rows_exist_and_deletes_noth
         "inventory_stockmovement",
         **movement_columns(world.org_a, world.product_a1, world.user_a, "ADJUST", -3, 0, adjust_reason="COUNT_DIFF"),
     )
-    definitions_before = ledger_constraint_and_index_definitions()
     try:
+        # 출고 건 마이그레이션(0008~0010)은 먼저 되돌려진다. 거절하는 것은 그 다음의 0005다.
+        call_command("migrate", "inventory", "0005", verbosity=0)
+        definitions_before = ledger_constraint_and_index_definitions()
         with pytest.raises(IrreversibleError, match="ADJUST"):
             call_command("migrate", "inventory", "0004", verbosity=0)
-        # 거절은 아무것도 지우지 않고 스키마도 그대로다.
+        # 거절은 아무것도 지우지 않고 스키마도 그대로다. 출고 건 열이 없는 상태라 ORM이 아니라 SQL로 읽는다.
         assert row_count("inventory_stockmovement") == 1
-        assert StockMovement.objects.get().adjust_reason == "COUNT_DIFF"
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT adjust_reason FROM inventory_stockmovement")
+            assert cursor.fetchone()[0] == "COUNT_DIFF"
         assert {"adjust_reason", "adjust_note"} <= {column[0] for column in ledger_columns(include_adjust=True)}
         assert ledger_constraint_and_index_definitions() == definitions_before
     finally:
-        StockMovement.objects.all().delete()
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM inventory_stockmovement")
         call_command("migrate", verbosity=0)
 
 

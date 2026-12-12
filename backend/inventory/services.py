@@ -6,21 +6,18 @@ receive, adjust_stock, reserve_order_lines, ship_order_lines, release_order_line
 import datetime
 from dataclasses import dataclass
 
-from django.db.models import IntegerField, Max
-from django.db.models.functions import Cast, Substr
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 
 from catalog.models import Product
 from config.api_exceptions import InvalidInput, StorageIntegrityError
+from config.numbering import next_sequence_no
 from config.serializer_fields import UtcDateTimeField
 from idempotency.service import DeterministicConflict
 from inventory.models import STOCK_LIMIT, MovementType, Receipt, StockBalance, StockMovement
 from organizations.models import Organization
 
 RECEIPT_NO_PREFIX = "RC"
-RECEIPT_NO_DIGITS = 6
-MAX_RECEIPT_SEQUENCE = 999999
 
 
 @dataclass
@@ -32,24 +29,11 @@ class ReceiveResult:
 
 
 def next_receipt_no(organization_id, now):
-    """조직별, UTC 연도별 순번으로 RC-{YYYY}-{6자리}를 만든다(주문 번호 sales.services.next_order_no와 같은 규칙).
+    """조직별, UTC 연도별 순번으로 RC-{YYYY}-{6자리}를 만든다(규칙은 config.numbering이 정한다).
 
     호출하기 전에 Organization 행을 FOR NO KEY UPDATE로 잠가야 한다(같은 조직의 동시 입고를 직렬화한다).
-    최댓값은 문자열 정렬이 아니라 숫자로 바꿔 SQL에서 구한다. 형식이 맞지 않는 번호는 대상이 아니다.
     """
-    year = now.astimezone(datetime.timezone.utc).year
-    prefix = f"{RECEIPT_NO_PREFIX}-{year:04d}-"
-    highest = (
-        Receipt.objects.filter(
-            org_id=organization_id, receipt_no__regex=rf"^{prefix}[0-9]{{{RECEIPT_NO_DIGITS}}}$"
-        )
-        .annotate(sequence=Cast(Substr("receipt_no", len(prefix) + 1), IntegerField()))
-        .aggregate(highest=Max("sequence"))["highest"]
-    )
-    sequence = (highest or 0) + 1
-    if sequence > MAX_RECEIPT_SEQUENCE:
-        raise StorageIntegrityError(f"receipt_no_sequence_exhausted org={organization_id} year={year}")
-    return f"{prefix}{sequence:0{RECEIPT_NO_DIGITS}d}"
+    return next_sequence_no(Receipt, "receipt_no", RECEIPT_NO_PREFIX, organization_id, now)
 
 
 def receive(organization_id, membership, product_id, quantity, unit_cost):
@@ -199,8 +183,8 @@ def reserve_order_lines(organization_id, membership, lines):
     return ReserveResult(now=now, movements=movements)
 
 
-def record_ship_movement(organization_id, membership, line, now):
-    """SHIP 원장 1행(on_hand_delta -수량, reserved_delta -수량)을 쓴다."""
+def record_ship_movement(organization_id, membership, line, now, shipment_id):
+    """SHIP 원장 1행(on_hand_delta -수량, reserved_delta -수량)을 쓴다. shipment_id는 이 출고가 속한 출고 건이다."""
     return StockMovement.objects.create(
         org_id=organization_id,
         product_id=line.product_id,
@@ -210,6 +194,7 @@ def record_ship_movement(organization_id, membership, line, now):
         actor_user_id=membership.user_id,
         occurred_at=now,
         order_line_id=line.id,
+        shipment_id=shipment_id,
     )
 
 
@@ -225,9 +210,11 @@ def apply_shipped(organization_id, balance, quantity, now):
     balance.updated_at = now
 
 
-def ship_order_lines(organization_id, membership, lines):
-    """주문 품목 전체를 한 번에 출고한다. lines는 id, product_id, quantity를 가진 주문 품목 목록이다.
+def ship_order_lines(organization_id, membership, lines, open_shipments):
+    """주문 품목 전체를 한 번에 출고한다. lines는 id, order_id, product_id, quantity를 가진 주문 품목 목록이다.
 
+    - open_shipments(now)는 잠금을 모두 얻은 뒤 읽은 시각으로 출고 건과 출고 품목을 만들고 {주문 id: 출고 건 id}를 돌려주는 함수다
+      (sales.services.open_full_shipments). SHIP 원장 행이 출고 건 id를 가져야 하므로 원장보다 먼저 부른다. 시각은 원장, 잔고와 같은 값이다.
     - 잔고 행을 product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다(R19). 호출하는 쪽이 주문 행을 먼저 잠가야 한다.
       일괄 출고는 주문마다 이 함수를 부르지 않고 ship_batch_lines로 모든 잔고를 한 번에 잠근다(교착 방지).
       돌려받은 행 수가 품목 수와 다르면 StorageIntegrityError(500)이고 0 잔고를 암묵적으로 만들지 않는다.
@@ -261,17 +248,19 @@ def ship_order_lines(organization_id, membership, lines):
 
     # 잠금을 얻은 뒤의 시각을 쓴다(R21).
     now = timezone.now()
+    shipment_ids = open_shipments(now)
     movements = []
     for line in ordered:
-        movements.append(record_ship_movement(organization_id, membership, line, now))
+        movements.append(record_ship_movement(organization_id, membership, line, now, shipment_ids[line.order_id]))
         apply_shipped(organization_id, balances[line.product_id], line.quantity, now)
     return ShipResult(now=now, movements=movements)
 
 
-def ship_batch_lines(organization_id, membership, lines):
+def ship_batch_lines(organization_id, membership, lines, open_shipments):
     """여러 주문의 품목 전체를 한 번에 출고한다(T6 일괄 출고). lines는 모든 주문의 품목을 합친 목록이다.
+    open_shipments(now)는 ship_order_lines와 같다: 주문마다 출고 건을 만들고 {주문 id: 출고 건 id}를 돌려준다.
 
-    잠금 순서(R35): 호출하는 쪽이 키 행과 모든 주문 행(id 오름차순)을 먼저 잠근다. 이 함수는 모든 주문의 잔고 행을
+    잠금 순서(R35, E2-6): 호출하는 쪽이 키 행, 조직 행, 모든 주문 행(id 오름차순)을 먼저 잠근다. 이 함수는 모든 주문의 잔고 행을
     product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다. 주문마다 ship_order_lines를 부르지 않는 이유(교착): 주문마다
     잔고를 잠그면 먼저 처리한 주문의 큰 product_id 잔고를 쥔 채 다음 주문의 작은 product_id 잔고를 기다리게 된다.
     단건 확정과 출고는 자기 잔고를 product_id 오름차순으로 한 번에 잠그므로 두 요청이 서로를 기다려 교착(40P01)한다.
@@ -311,7 +300,10 @@ def ship_batch_lines(organization_id, membership, lines):
 
     # 잠금을 얻은 뒤의 시각을 쓴다(R21).
     now = timezone.now()
-    movements = [record_ship_movement(organization_id, membership, line, now) for line in ordered]
+    shipment_ids = open_shipments(now)
+    movements = [
+        record_ship_movement(organization_id, membership, line, now, shipment_ids[line.order_id]) for line in ordered
+    ]
     for balance in locked:
         apply_shipped(organization_id, balance, totals[balance.product_id], now)
     return ShipResult(now=now, movements=movements)
