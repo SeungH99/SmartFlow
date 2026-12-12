@@ -20,9 +20,9 @@ export default async function OrdersPage({ params, searchParams }: PageProps<"/o
 
   const role = membership.organization.role;
   const query = await searchParams;
-  // The address is the source of truth (G12): a reload keeps whatever status it names (ALL, DRAFT, SHIPPED, ...). Only a
+  // The address is the source of truth (G12): a reload keeps whatever status it names (ALL, DRAFT, SHIPPED, CONFIRMED,PARTIALLY_SHIPPED, ...). Only a
   // bare address gets the role's first filter. A name that is not a status falls back in the list schema, not here.
-  // WAREHOUSE's first filter is CONFIRMED (G13), and the schema's fallback gives it to a status the list does not know too.
+  // WAREHOUSE's first filter is 출고 대기, CONFIRMED,PARTIALLY_SHIPPED (G13, 2.0 I-4), and the schema's fallback gives it to a status the list does not know too.
   // The other parameters of the address (q, cursor) go with the redirect, so a reload of a bare address keeps them.
   if (role === "WAREHOUSE" && query.status === undefined) {
     const rest = new URLSearchParams();

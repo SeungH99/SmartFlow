@@ -61,8 +61,8 @@ import {
   type Shortage,
 } from "@/lib/order-lines";
 import {
+  awaitingShipOrdersHref,
   canCreateOrder,
-  confirmedOrdersHref,
   draftLeaveSummary,
   orderBackHref,
   orderDetailHref,
@@ -73,6 +73,8 @@ import {
 } from "@/lib/orders";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
+import { remainingTotal, shipmentTotal, type shipRequestBody } from "@/lib/ship";
+import { useCloseRemaining } from "./close-remaining";
 import { LinesEditor, type LinesEditorHandle } from "./lines-editor";
 import { OrderCustomerField, OrderCustomerLine } from "./order-customer-field";
 import { OrderExternalNoField, OrderExternalNoLine, OrderHeaderFields } from "./order-external-no-field";
@@ -81,7 +83,8 @@ import { OrderHistory, orderHistoryKey } from "./order-history";
 import { useArrivalToast } from "./arrival-toast";
 import { useOrderLifecycle } from "./order-lifecycle";
 import { orderWriteLabels, WriteAlerts } from "./order-write-alerts";
-import { ShipDialog } from "./ship-dialog";
+import { OrderRecords } from "./order-records";
+import { ShipDialog, type ShipConflictNotice } from "./ship-dialog";
 import { InactiveProductAlert, MissingPriceAlert, ShipShortageAlert, ShortageAlert } from "./shortage-table";
 
 // ERP-S07 주문 상세·수정 (화면정의서 ERP-S07, SB-ERP-S07-1440-draft-unsaved / -draft-saved / -confirmed / -shipped / -409 and -390,
@@ -89,15 +92,47 @@ import { InactiveProductAlert, MissingPriceAlert, ShipShortageAlert, ShortageAle
 //   DRAFT      ADMIN and SALES: the S06 lines editor on the saved lines, [초안 저장] (PATCH with the version that was read),
 //              [주문 확정] (POST confirm with the version of the last saved order) and [수정 취소]. Edits that are not saved block
 //              [주문 확정] at every width and [초안 저장] is the accent (Q9; the sheets). WAREHOUSE sees the lines as text.
-//   CONFIRMED  ADMIN과 WAREHOUSE: [전체 출고]가 ERP-S08 대화상자(ShipDialog)를 연다. 대화상자는 주문을 다시 읽고 그 읽기의 `version`을
+//   CONFIRMED  ADMIN과 WAREHOUSE: [출고]가 ERP-S08 대화상자(ShipDialog)를 연다. 대화상자는 주문을 다시 읽고 그 읽기의 `version`과 품목별 출고 수량을
 //              보낸다. 돌아온 결과(성공, 상태 충돌, 결과 미확정, 오류)는 이 페이지가 그리고, 포커스는 제목이나 알림으로 간다
 //              (SB-09-2, 9-4, DESIGN Dialog 포커스).
-//   SHIPPED    state and history, no action.
+//   PARTIALLY_SHIPPED (일부 출고, 2.0 I-4) ADMIN과 WAREHOUSE: 주 동작은 [남은 수량 출고](같은 ShipDialog)이고 보조 [잔량 취소](useCloseRemaining)가 남은 예약을 풀고 CLOSED로 끝낸다.
+//   SHIPPED    state, shipment records and history, no action.
+//   CLOSED     (종결) state, shipment records (with the 「잔량 취소」 line) and history, no action. 반품(I-5)은 아직 없다.
 // The order and its history are two reads: when only the history fails, the status and the lines stay and the history area has its
 // own retry (OrderHistory). A 404 (or an order outside the organization) is the access state with nothing of the order on it.
 // Every number on the page is the server's: after a save or a confirm the page reads the order and its history again.
 
 const label = orderWriteLabels;
+
+// 출고(ERP-S08)가 보낸 본문: version과, 수량이 잔량 전부가 아닐 때만 lines.
+type ShipBody = ReturnType<typeof shipRequestBody>;
+
+// 출고 직후의 알림이 말하는 것(SB-ERP-S07-1440-partial, -shipped): 일부 출고(n개를 출고, 나머지 m개 예약 유지), 남은 수량 출고(출고 완료가 됐다, 이번에 낸 품목),
+// 처음부터 전량 출고. 서버가 돌려준 주문의 마지막 출고 건과 품목의 출고 누계에서 만든다. `status`는 그 출고가 만든 상태다.
+type ShippedNote = {
+  status: "PARTIALLY_SHIPPED" | "SHIPPED";
+  mode: "partial" | "rest" | "all";
+  total: number;
+  rest: number;
+  last: { sku: string; quantity: number }[];
+};
+
+function shippedNoteOf(order: Order): ShippedNote {
+  const last = order.shipments[order.shipments.length - 1];
+  const items = (last?.lines ?? []).map((line) => ({ sku: line.product.sku, quantity: line.quantity }));
+  const total = last ? shipmentTotal(last.lines) : 0;
+  if (order.status === "PARTIALLY_SHIPPED") {
+    const rest = remainingTotal(order.lines.map((line) => ({ quantity: line.quantity, shipped: line.shippedQuantity })));
+    return { status: "PARTIALLY_SHIPPED", mode: "partial", total, rest, last: items };
+  }
+  return { status: "SHIPPED", mode: order.shipments.length > 1 ? "rest" : "all", total, rest: 0, last: items };
+}
+
+// 409 ORDER_STATE_CONFLICT인데 주문이 아직 출고할 수 있는 상태다: 다른 사람이 먼저 출고해(또는 같은 주문을 고쳐) 버전만 달라졌다. 잔량이 달라졌을 수 있다.
+function stillShippable(problem: Problem | undefined): boolean {
+  if (problem?.code !== "ORDER_STATE_CONFLICT" || !problem.stateConflict) return false;
+  return problem.stateConflict.currentStatus === "CONFIRMED" || problem.stateConflict.currentStatus === "PARTIALLY_SHIPPED";
+}
 // The summary link of the customer field (goTo moves the focus to the trigger).
 const customerLink = "customer";
 // The summary link of the original order number field (goTo moves the focus to the input).
@@ -228,7 +263,7 @@ function OrderView({
   const backHref = useDetailLinks(orgId, userId, order.orderNo, ordersPath(organization));
 
   const editable = order.status === "DRAFT" && canCreateOrder(role);
-  const canShip = order.status === "CONFIRMED" && (role === "ADMIN" || role === "WAREHOUSE");
+  const canShip = (order.status === "CONFIRMED" || order.status === "PARTIALLY_SHIPPED") && (role === "ADMIN" || role === "WAREHOUSE");
 
   // ---- the reference sellable numbers (판매 가능 (참고)): read every time the page opens, again by [재고 다시 읽기] -----------
   const refQueries = useQueries({
@@ -250,6 +285,23 @@ function OrderView({
     if (found && !found.isActive) switchedOff.add(line.product.id);
   });
   const [rereading, setRereading] = useState(false);
+
+  // ---- 출고 확인(ERP-S08)의 판매 가능 (참고): 대화상자를 열 때 읽는다(같은 쿼리 키라 초안의 읽기와 캐시를 나눈다) ---------------------------
+  const [shipOpen, setShipOpen] = useState(false);
+  const shipRefQueries = useQueries({
+    queries: (canShip ? order.lines : []).map((line) => ({
+      queryKey: queryKey(scope, "order-line-stock", line.product.id),
+      queryFn: async ({ signal }: { signal: AbortSignal }) =>
+        unwrapRead(await apiFetch(referenceSearchPath(orgId, line.product.sku), { signal }), parseStockBalancePage),
+      enabled: shipOpen,
+      refetchOnMount: "always" as const,
+      refetchOnWindowFocus: false,
+    })),
+  });
+  const shipAvailable: Record<string, number | undefined> = {};
+  (canShip ? order.lines : []).forEach((line, index) => {
+    shipAvailable[line.product.id] = shipRefQueries[index]?.data?.results.find((balance) => balance.product.id === line.product.id)?.available;
+  });
 
   // ---- the lines being edited ---------------------------------------------------------------------------------------
   const [lines, setLines] = useState<DraftLine[]>(() => linesFromOrder(order.lines));
@@ -373,10 +425,13 @@ function OrderView({
   const confirm = useWrite({ action: "confirm", target: orderId, readOrder: () => apiFetch(orderPath(orgId, orderId)) });
   // 출고(ERP-S08): 쓰기는 대화상자의 버튼이 보내지만 이 페이지가 쥔다. 대화상자를 닫아도 응답한 결과가 페이지에 남는다.
   const ship = useWrite({ action: "ship", target: orderId, readOrder: () => apiFetch(orderPath(orgId, orderId)) });
-  const [shipOpen, setShipOpen] = useState(false);
   const shipOpenRef = useRef(false);
   shipOpenRef.current = shipOpen;
-  const [shippedNote, setShippedNote] = useState(false);
+  // 출고 직후의 알림: 이번 출고 건(부분이면 나머지 수량)을 담는다. 서버가 돌려준 주문에서 만든다(화면이 합을 새로 만들지 않는다).
+  const [shippedNote, setShippedNote] = useState<ShippedNote | null>(null);
+  // 다른 사람이 먼저 출고했다는 서버의 답(409): 출고 확인 대화상자가 열린 채 주문을 다시 읽고 알림을 보인다.
+  const [shipConflict, setShipConflict] = useState<ShipConflictNotice | null>(null);
+  const shipConflictToken = useRef(0);
   const [shipShortage, setShipShortage] = useState<ShortageState | null>(null);
   // 대화상자의 최신 읽기가 404나 403이라 주문이나 그 권한이 사라졌다.
   const [accessLost, setAccessLost] = useState<403 | 404 | null>(null);
@@ -385,8 +440,8 @@ function OrderView({
   const shipButton = useRef<HTMLButtonElement>(null);
   // 대화상자가 닫힌 뒤 포커스가 갈 곳: 버튼([취소], Esc), 제목(성공), 결과가 올린 알림.
   const closeTarget = useRef<"button" | "title" | "alert">("button");
-  // 마지막 [전체 출고 기록]이 보낸 version. CSRF 실패 뒤 [다시 제출]에 쓴다.
-  const lastShipVersion = useRef<number | null>(null);
+  // 마지막 [출고]가 보낸 본문(version과 선택 lines). CSRF 실패 뒤 [다시 제출]에 쓴다.
+  const lastShipBody = useRef<ShipBody | null>(null);
   // 확정 취소, 초안 삭제, 다시 작성(1.0 기능 1). 버튼, 알림, 대화상자는 이 훅이 주고 아래에서 자리에 놓는다.
   const lifecycle = useOrderLifecycle({
     order,
@@ -409,7 +464,26 @@ function OrderView({
       setConflict(null);
       setShortage(null);
       setShipShortage(null);
-      setShippedNote(false);
+      setShippedNote(null);
+    },
+  });
+  // 잔량 취소(2.0 I-4): PARTIALLY_SHIPPED 주문의 남은 예약을 풀고 종결한다(ADMIN, WAREHOUSE). 버튼, 알림, 대화상자는 이 훅이 주고 아래에서 자리에 놓는다.
+  const closing = useCloseRemaining({
+    order,
+    orgId,
+    orderId,
+    role,
+    refreshOrder,
+    takeServerOrder,
+    keyConflictHref: orderDetailHref(orgId, orderId),
+    otherWriteHeld: update.locked || confirm.locked || ship.locked || lifecycle.holdsOrder,
+    onStart: () => {
+      setFlash(null);
+      setConfirmedNote(false);
+      setConflict(null);
+      setShortage(null);
+      setShipShortage(null);
+      setShippedNote(null);
     },
   });
   // 새 초안 상세로 오면(다시 작성) 이전 화면이 남긴 토스트를 한 번 알린다.
@@ -446,8 +520,8 @@ function OrderView({
   const lastShipPending = useRef(shipState.pending);
   if (shipState.pending) lastShipPending.current = shipState.pending;
   const shipPending = shipState.pending ?? lastShipPending.current;
-  // 결과를 모르는 요청(또는 다른 탭의 작업)은 이 주문의 [전체 출고]를 막는다. 요청이 날아가는 중이면 버튼이 기록 중으로 막힌다.
-  const shipHeld = (ship.locked && !shipSending) || lifecycle.holdsOrder;
+  // 결과를 모르는 요청(또는 다른 탭의 작업)은 이 주문의 [출고]를 막는다. 요청이 날아가는 중이면 버튼이 기록 중으로 막힌다.
+  const shipHeld = (ship.locked && !shipSending) || lifecycle.holdsOrder || closing.holdsOrder;
 
   // A send of one action holds the other until it has an answer; an unconfirmed one holds only its own action (and a save of unknown
   // result also holds [주문 확정]: the latest saved version is not known).
@@ -462,6 +536,7 @@ function OrderView({
   const denied =
     accessLost ??
     lifecycle.denied?.status ??
+    closing.denied?.status ??
     (updateKind === "access-denied" ? updateState.outcome?.problem?.status
     : confirmKind === "access-denied" ? confirmState.outcome?.problem?.status
     : shipKind === "access-denied" ? shipState.outcome?.problem?.status
@@ -529,8 +604,10 @@ function OrderView({
   }, [conflict]);
   // The note shows once the page has read the confirmed order (the alert is not drawn over a draft), so the focus waits for it.
   // 확정 직후의 알림은 확정된(또는 그 뒤 출고된) 주문에만 보인다. 그 사이 다른 사람이 취소했으면 취소됨 상태만 보인다.
-  const confirmedShown = confirmedNote && (order.status === "CONFIRMED" || order.status === "SHIPPED");
-  const shippedShown = shippedNote && order.status === "SHIPPED";
+  const confirmedShown =
+    confirmedNote && (order.status === "CONFIRMED" || order.status === "PARTIALLY_SHIPPED" || order.status === "SHIPPED" || order.status === "CLOSED");
+  // 출고 직후의 알림은 그 출고가 만든 상태에서만 보인다(그 사이 다른 사람이 더 출고하거나 종결했으면 지금 상태가 알림과 다르다).
+  const shippedShown = shippedNote !== null && order.status === shippedNote.status;
   useEffect(() => {
     if (confirmedShown) successAlert.current?.focus();
   }, [confirmedShown]);
@@ -678,16 +755,20 @@ function OrderView({
     }
   }
 
-  // 전체 출고: 쓰기의 응답을 처리한다. 성공이면 페이지가 서버가 돌려준 주문(또는 결과 확인이 읽은 주문)을 받아 주문과 이력을 다시
+  // 출고: 쓰기의 응답을 처리한다. 성공이면 페이지가 서버가 돌려준 주문(또는 결과 확인이 읽은 주문)을 받아 주문과 이력을 다시
   // 읽고, 대화상자를 닫은 뒤 포커스를 제목으로 보낸다. 그 밖의 결과도 대화상자를 닫고 페이지가 그린다.
   // 다른 탭이 락을 쥐어 보내지 못한 경우(null)는 대화상자를 연 채 둔다. 락이 풀리면 대화상자가 주문을 다시 읽는다.
+  // 다른 사람이 먼저 출고했다는 409(SHIP_QUANTITY_EXCEEDS_REMAINING, 또는 아직 출고할 수 있는 상태의 ORDER_STATE_CONFLICT)는 대화상자를 연 채 두고
+  // 대화상자가 주문을 다시 읽어 알림을 보인다(SB-ERP-S08-1440-errors 4번).
   async function afterShip(result: WriteOutcome | null) {
     if (!result) return;
     const kind = result.classification.kind;
     if (kind === "success") {
       setConflict(null);
       setShipShortage(null);
-      setShippedNote(true);
+      setShipConflict(null);
+      const served = parseOrderDetail(result.data);
+      setShippedNote(served ? shippedNoteOf(served) : { status: "SHIPPED", mode: "all", total: 0, rest: 0, last: [] });
       closeTarget.current = "title";
       void takeServerOrder(result.data);
       if (shipOpenRef.current) setShipOpen(false);
@@ -702,6 +783,12 @@ function OrderView({
           code: result.problem.code,
           status: result.problem.status,
         });
+      } else if (result.problem?.code === "SHIP_QUANTITY_EXCEEDS_REMAINING" || stillShippable(result.problem)) {
+        // 대화상자가 닫혀 있으면(결과 확인이 저장된 409를 되받았다) 다시 열어 같은 알림을 보인다. 아무것도 출고되지 않았다.
+        shipConflictToken.current += 1;
+        setShipConflict({ token: shipConflictToken.current, requestId: result.requestId, code: result.problem?.code, status: result.problem?.status });
+        if (!shipOpenRef.current) setShipOpen(true);
+        return;
       } else if (result.problem?.code === "ORDER_STATE_CONFLICT") {
         // 대화상자를 먼저 닫는다. 읽기를 기다리는 동안 포커스를 쥐고 있지 않게 하고, 알림이 뜨면 포커스가 거기로 간다.
         closeTarget.current = "alert";
@@ -714,15 +801,15 @@ function OrderView({
     setShipOpen(false);
   }
 
-  // 대화상자가 방금 읽은 version이다(대화상자는 더 오래된 version을 보내지 않는다).
-  async function shipOrder(version: number) {
-    lastShipVersion.current = version;
+  // 대화상자가 방금 읽은 version과 입력한 수량이다(대화상자는 더 오래된 version을 보내지 않는다).
+  async function shipOrder(body: ShipBody) {
+    lastShipBody.current = body;
     setFlash(null);
     setConfirmedNote(false);
     setConflict(null);
     setShipShortage(null);
-    setShippedNote(false);
-    await afterShip(await ship.submit({ version }));
+    setShippedNote(null);
+    await afterShip(await ship.submit(body));
   }
 
   async function recheckShip() {
@@ -734,11 +821,12 @@ function OrderView({
     // 새 시도다. 지난 시도의 결과(서버 바쁨, 연결 끊김)는 그 뒤에 남겨 두지 않는다.
     ship.reset();
     setShipShortage(null);
+    setShipConflict(null);
     closeTarget.current = "button";
     setShipOpen(true);
   }
 
-  // 최신 읽기가 주문이 더는 CONFIRMED가 아니라고 한다. 닫고 지금 상태를 알린다(SB-ERP-S08-1440 6번, SB-09-2 3번).
+  // 최신 읽기가 주문이 더는 출고할 수 있는 상태(CONFIRMED, PARTIALLY_SHIPPED)가 아니라고 한다. 닫고 지금 상태를 알린다(SB-ERP-S08-1440 6번, SB-09-2 3번).
   function shipStale(fresh: Order) {
     setConflict({
       current: { status: fresh.status, version: fresh.version },
@@ -859,8 +947,8 @@ function OrderView({
         message={
           denied === 403
             ? deniedByShip
-              ? "전체 출고는 관리자와 창고 담당만 할 수 있습니다."
-              : (lifecycle.denied?.message ?? "이 주문은 관리자와 영업 담당만 고칠 수 있습니다.")
+              ? "출고는 관리자와 창고 담당만 할 수 있습니다."
+              : (closing.denied?.message ?? lifecycle.denied?.message ?? "이 주문은 관리자와 영업 담당만 고칠 수 있습니다.")
             : undefined
         }
       />
@@ -926,10 +1014,20 @@ function OrderView({
         {`버전 ${order.version} · 확정 `}
         <KoreaTime value={order.confirmedAt} style="detail" />
       </>
+    ) : order.status === "PARTIALLY_SHIPPED" && order.shipments[0] ? (
+      <>
+        {`버전 ${order.version} · 첫 출고 `}
+        <KoreaTime value={order.shipments[0].shippedAt} style="detail" />
+      </>
     ) : order.status === "SHIPPED" && order.shippedAt ? (
       <>
-        {`버전 ${order.version} · 출고 `}
+        {`버전 ${order.version} · 출고 완료 `}
         <KoreaTime value={order.shippedAt} style="detail" />
+      </>
+    ) : order.status === "CLOSED" && order.closedAt ? (
+      <>
+        {`버전 ${order.version} · 종결 `}
+        <KoreaTime value={order.closedAt} style="detail" />
       </>
     ) : order.status === "CANCELLED" && order.cancelledAt ? (
       <>
@@ -1005,6 +1103,8 @@ function OrderView({
         <span className="hidden text-body-strong text-strong max-md:inline">{`품목 ${order.lines.length}개`}</span>
       )}
       {lifecycle.cancelButton}
+      {/* 일부 출고(2.0 I-4): 위험 [잔량 취소], 주 [남은 수량 출고] 순이다. 390px는 바가 버튼 둘까지라 [잔량 취소]를 본문 끝의 전폭 보조 버튼에 둔다(SB-ERP-S07-390-partial 3번). */}
+      {!narrow && closing.button}
       {canShip && (
         <Button
           ref={shipButton}
@@ -1016,7 +1116,7 @@ function OrderView({
           disabled={shipHeld}
           className="min-w-30 max-md:min-w-36 max-md:flex-1"
         >
-          전체 출고
+          {order.status === "PARTIALLY_SHIPPED" ? "남은 수량 출고" : "출고"}
         </Button>
       )}
     </div>
@@ -1084,23 +1184,9 @@ function OrderView({
         {confirmedShown && (
           <InlineAlert ref={successAlert} tabIndex={-1} tone="success" data-slot="confirm-success-alert" title="주문을 확정했습니다" />
         )}
-        {shippedShown && (
-          <InlineAlert
-            tone="success"
-            tabIndex={-1}
-            data-slot="ship-success-alert"
-            title="전체 출고를 기록했습니다"
-            actions={
-              <Button asChild size="sm">
-                <a href={confirmedOrdersHref(orgId)}>확정 주문 목록으로</a>
-              </Button>
-            }
-          >
-            <span className="font-mono text-mono">{order.orderNo}</span>
-            {` 주문이 출고 완료 상태가 됐습니다. 품목 ${formatCount(order.lines.length)}개의 실재고와 예약을 차감했습니다.`}
-          </InlineAlert>
-        )}
+        {shippedShown && shippedNote && <ShippedAlert note={shippedNote} order={order} orgId={orgId} />}
         {lifecycle.alerts}
+        {closing.alerts}
         {order.status === "CANCELLED" && order.cancelNote && (
           <p data-slot="cancel-note-line" className="m-0 text-body text-default">
             <span className="text-muted">사유 메모 </span>
@@ -1210,7 +1296,7 @@ function OrderView({
             problem={shipState.outcome?.problem}
             requestId={shipState.outcome?.requestId}
             onResubmit={() => {
-              if (lastShipVersion.current !== null) void shipOrder(lastShipVersion.current);
+              if (lastShipBody.current !== null) void shipOrder(lastShipBody.current);
             }}
             onRecheck={() => void recheckShip()}
           />
@@ -1275,6 +1361,12 @@ function OrderView({
               <OrderExternalNoLine value={order.externalOrderNo} />
             </div>
             <ReadOnlyLines order={order} narrow={narrow} />
+            {narrow && closing.button && (
+              <div data-slot="close-remaining-row" className="flex">
+                {closing.button}
+              </div>
+            )}
+            <OrderRecords order={order} narrow={narrow} />
           </>
         )}
       </div>
@@ -1294,9 +1386,11 @@ function OrderView({
           orderNo={order.orderNo}
           lineCount={order.lines.length}
           read={refreshOrder}
+          available={shipAvailable}
           sending={shipSending}
           blocked={shipHeld}
-          onConfirm={(fresh) => void shipOrder(fresh.version)}
+          conflict={shipConflict}
+          onConfirm={(_, body) => void shipOrder(body)}
           onStale={shipStale}
           onLost={shipLost}
           onCloseAutoFocus={afterShipClose}
@@ -1304,6 +1398,7 @@ function OrderView({
       )}
 
       {lifecycle.dialogs}
+      {closing.dialog}
 
       <AlertDialog open={discarding} onOpenChange={setDiscarding}>
         <AlertDialogContent
@@ -1339,11 +1434,15 @@ function StateConflictAlert({ conflict, alertRef, onRetry }: { conflict: Conflic
   const sentence =
     conflict.current.status === "CONFIRMED"
       ? "이미 확정된 주문입니다."
-      : conflict.current.status === "SHIPPED"
-        ? "이미 출고된 주문입니다."
-        : conflict.current.status === "CANCELLED"
-          ? "이미 확정이 취소된 주문입니다."
-          : conflict.stale
+      : conflict.current.status === "PARTIALLY_SHIPPED"
+        ? "이미 일부 출고된 주문입니다."
+        : conflict.current.status === "SHIPPED"
+          ? "이미 출고된 주문입니다."
+          : conflict.current.status === "CLOSED"
+            ? "이미 종결된 주문입니다."
+            : conflict.current.status === "CANCELLED"
+              ? "이미 확정이 취소된 주문입니다."
+              : conflict.stale
             ? "다른 곳에서 고쳐 버전이 달라졌습니다."
             : "다른 곳에서 고쳐 버전이 달라졌습니다. 최신 버전을 불러왔습니다.";
   return (
@@ -1372,12 +1471,46 @@ function StateConflictAlert({ conflict, alertRef, onRetry }: { conflict: Conflic
   );
 }
 
-// ---- the lines as text (CONFIRMED, SHIPPED, CANCELLED, and a draft seen by WAREHOUSE) ------------------------------------
+// 출고 직후의 success 알림(SB-ERP-S07-1440-partial 4번, -shipped 3번). 일부 출고는 낸 수와 예약이 유지되는 나머지 수를, 남은 수량 출고는 출고 완료가 됐다는 것과 이번에 낸 품목을,
+// 처음부터 전량 출고는 기존 문장을 말한다. 수는 모두 서버가 돌려준 주문에서 온다. [출고 대기 주문 목록으로]는 출고할 다음 주문으로 이어 준다.
+function ShippedAlert({ note, order, orgId }: { note: ShippedNote; order: Order; orgId: string }) {
+  const orderNo = <span className="font-mono text-mono">{order.orderNo}</span>;
+  const listLink = (
+    <Button asChild size="sm">
+      <a href={awaitingShipOrdersHref(orgId)}>출고 대기 주문 목록으로</a>
+    </Button>
+  );
+  if (note.mode === "partial") {
+    return (
+      <InlineAlert tone="success" tabIndex={-1} data-slot="ship-success-alert" title={`${formatCount(note.total)}개를 출고했습니다`}>
+        {`나머지 ${formatCount(note.rest)}개는 예약이 유지됩니다. 아직 출고하지 않은 품목은 [남은 수량 출고]로 이어서 출고하세요.`}
+      </InlineAlert>
+    );
+  }
+  if (note.mode === "rest") {
+    return (
+      <InlineAlert tone="success" tabIndex={-1} data-slot="ship-success-alert" title="남은 수량을 출고했습니다" actions={listLink}>
+        {orderNo}
+        {` 주문이 출고 완료 상태가 됐습니다. 이번에 ${note.last.map((item) => `${item.sku} ${formatCount(item.quantity)}개`).join(" · ")}를 출고했습니다.`}
+      </InlineAlert>
+    );
+  }
+  return (
+    <InlineAlert tone="success" tabIndex={-1} data-slot="ship-success-alert" title="전체 출고를 기록했습니다" actions={listLink}>
+      {orderNo}
+      {` 주문이 출고 완료 상태가 됐습니다. 품목 ${formatCount(order.lines.length)}개의 실재고와 예약을 차감했습니다.`}
+    </InlineAlert>
+  );
+}
+
+// ---- the lines as text (CONFIRMED, PARTIALLY_SHIPPED, SHIPPED, CLOSED, CANCELLED, and a draft seen by WAREHOUSE) ------------------------------------
 // 1.0 기능 7 (SB-ERP-S07-1440-price-confirmed): the unit price and the amount are the server's saved numbers (text-strong, no 「예상」) and the
 // price is text, not a field: after the confirm it cannot be changed (the server refuses). Everyone who can see the order sees them.
 
 function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
   const count = order.lines.length;
+  // 2.0 I-4: 확정 뒤의 표는 「출고」 열(지금까지 나간 수량)이 있다. 반품 열은 반품(I-5)이 생긴 뒤에 더한다.
+  const shipping = order.status !== "DRAFT";
   const unpriced = order.lines.filter((line) => line.unitPrice === null).length;
   const notes = [
     order.status === "DRAFT" ? null : "확정 뒤에는 단가를 바꿀 수 없습니다",
@@ -1398,7 +1531,29 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
       <h2 id="order-lines-title" className={narrow ? "sr-only" : "text-body-strong text-strong"}>
         {`품목 ${formatCount(count)}개`}
       </h2>
-      {narrow ? (
+      {narrow && shipping ? (
+        // 390px, 확정 뒤(SB-ERP-S07-390-partial 2번): 두 줄 카드. 첫 줄 SKU(mono)와 상품, 둘째 줄 「수량 n · 출고 n · 단가」(출고 0은 「-」), 오른쪽에 금액이다.
+        <ul aria-label="품목 목록" className="m-0 flex list-none flex-col divide-y divide-hairline rounded-md border border-panel bg-surface-1 p-0">
+          {order.lines.map((line) => (
+            <li key={line.id} className="flex items-end justify-between gap-3 px-3 py-3">
+              <div className="grid min-w-0 gap-1">
+                <div className="flex min-w-0 items-baseline gap-2">
+                  <span className="shrink-0 font-mono text-mono text-strong">{line.product.sku}</span>
+                  <span className="min-w-0 truncate text-caption text-muted" title={line.product.name}>
+                    {line.product.name}
+                  </span>
+                </div>
+                <p className="m-0 text-caption text-muted">
+                  {`수량 ${formatCount(line.quantity)} · 출고 ${line.shippedQuantity === 0 ? blankAmount : formatCount(line.shippedQuantity)} · ${
+                    line.unitPrice === null ? blankAmount : formatWon(line.unitPrice)
+                  }`}
+                </p>
+              </div>
+              <span className="num shrink-0 font-medium text-strong">{line.lineAmount === null ? blankAmount : formatWon(line.lineAmount)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : narrow ? (
         <ul aria-label="품목 목록" className="m-0 flex list-none flex-col divide-y divide-hairline rounded-md border border-panel bg-surface-1 p-0">
           {order.lines.map((line) => (
             <li key={line.id} className="flex flex-col gap-1 px-3 py-3">
@@ -1431,6 +1586,7 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
               <TableHead className="w-48">SKU</TableHead>
               <TableHead>상품</TableHead>
               <TableHead className="num w-40">수량</TableHead>
+              {shipping && <TableHead className="num w-28">출고</TableHead>}
               <TableHead className="num w-44">단가</TableHead>
               <TableHead className="num w-48">금액</TableHead>
             </TableRow>
@@ -1447,6 +1603,12 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
                 <TableCell className="num">
                   <Quantity value={line.quantity} size="key" tone="strong" />
                 </TableCell>
+                {shipping && (
+                  // 지금까지 나간 수량(서버가 센 누계). 0은 「-」다. 수량보다 눈에 띄지 않게 text-default다(기준 문장: 판매 가능 숫자가 주인공).
+                  <TableCell className="num text-default" data-slot="shipped-quantity">
+                    {line.shippedQuantity === 0 ? <span className="text-muted">{blankAmount}</span> : formatCount(line.shippedQuantity)}
+                  </TableCell>
+                )}
                 <TableCell className="num text-default">{line.unitPrice === null ? blankAmount : formatWon(line.unitPrice)}</TableCell>
                 <TableCell className="num font-medium text-strong">{line.lineAmount === null ? blankAmount : formatWon(line.lineAmount)}</TableCell>
               </TableRow>

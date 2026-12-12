@@ -14,13 +14,14 @@ import { PendingOrderAlert } from "./pending-order-alert";
 
 // The words of the order writes in the alert titles (「{이름} 요청을 보내지 못했습니다」 and so on) and the verb that closes the
 // key-conflict sentence (「…바꾼 내용은 다시 {동사}하세요」).
-export type OrderWriteName = "save" | "confirm" | "ship" | "cancel" | "delete" | "rewrite";
+export type OrderWriteName = "save" | "confirm" | "ship" | "cancel" | "close" | "delete" | "rewrite";
 
 export const orderWriteLabels: Record<OrderWriteName, string> = {
   save: "초안 저장",
   confirm: "주문 확정",
   ship: "출고",
   cancel: "확정 취소",
+  close: "잔량 취소",
   delete: "초안 삭제",
   rewrite: "다시 작성",
 };
@@ -30,6 +31,7 @@ const keyConflictVerbs: Record<OrderWriteName, string> = {
   confirm: "저장",
   ship: "기록",
   cancel: "취소",
+  close: "취소",
   delete: "삭제",
   rewrite: "작성",
 };
@@ -81,7 +83,11 @@ export function WriteAlerts({
         // EXTERNAL_ORDER_NO_ALREADY_EXISTS is told by the original order number field (the sentence and the link to the order that has it).
         problem?.code !== "EXTERNAL_ORDER_NO_ALREADY_EXISTS" &&
         (kind === "rejected" ||
-          (kind === "business-conflict" && problem?.code !== "INSUFFICIENT_STOCK" && problem?.code !== "ORDER_STATE_CONFLICT")) && (
+          (kind === "business-conflict" &&
+            problem?.code !== "INSUFFICIENT_STOCK" &&
+            problem?.code !== "ORDER_STATE_CONFLICT" &&
+            // 2.0 I-4: 출고 수량이 잔량을 넘었다는 409는 출고 확인 대화상자가 말한다(주문을 다시 읽고 알림을 보인다).
+            problem?.code !== "SHIP_QUANTITY_EXCEEDS_REMAINING")) && (
           <RejectedAlert alertRef={alertRef} detail={problem?.detail} requestId={requestId} code={problem?.code} status={problem?.status} />
         )}
       {(status === "settled" || status === "unconfirmed") && kind === "key-conflict" && (

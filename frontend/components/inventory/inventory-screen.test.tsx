@@ -1024,7 +1024,7 @@ describe("stock adjustment", () => {
     expect(sent()[0].body).toEqual({ counted_quantity: 30, expected_on_hand: 1240, reason: "COUNT_DIFF" });
     expect((await within(dialog()).findByRole("alert")).textContent).toBe("확정 주문이 예약한 40개보다 적게 맞출 수 없습니다. 먼저 확정을 취소하거나 수량을 줄이세요.");
     const link = within(dialog()).getByRole("link", { name: "TWL-4001의 확정 주문 보기" });
-    expect(link.getAttribute("href")).toBe(`/o/${orgId}/orders?status=CONFIRMED&q=TWL-4001`);
+    expect(link.getAttribute("href")).toBe(`/o/${orgId}/orders?status=CONFIRMED%2CPARTIALLY_SHIPPED&q=TWL-4001`);
     expect(diff()).toBe("현재 실재고 1,240 → 실사 30, 차이 −1,210");
     expect(document.activeElement).toBe(countedBox());
   });

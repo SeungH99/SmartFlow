@@ -27,12 +27,12 @@ describe("주문 초안 작성 페이지", () => {
     expect((element as { type: unknown }).type).toBe(DraftForm);
   });
 
-  test("WAREHOUSE가 주소로 열면 403 접근 상태가 본문을 대신하고 주문 목록(WAREHOUSE의 첫 필터 확정)으로 돌아가는 링크를 준다", async () => {
+  test("WAREHOUSE가 주소로 열면 403 접근 상태가 본문을 대신하고 주문 목록(WAREHOUSE의 첫 필터 출고 대기)으로 돌아가는 링크를 준다", async () => {
     const element = (await open("WAREHOUSE")) as { type: unknown; props: Record<string, string> };
     expect(element.type).toBe(AccessState);
     expect(element.props).toMatchObject({
       kind: "forbidden",
-      href: "/o/org-1/orders?status=CONFIRMED",
+      href: "/o/org-1/orders?status=CONFIRMED,PARTIALLY_SHIPPED",
       linkLabel: "주문 목록으로 돌아가기",
       message: "주문 초안 작성은 관리자와 영업 담당만 할 수 있습니다.",
     });

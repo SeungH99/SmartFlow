@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Search } from "lucide-react";
+import { ChevronDown, Search } from "lucide-react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useNarrow } from "@/components/use-narrow";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 // DESIGN FilterBar (SB S03 and S05): a search field, a status segment, and on the right a status line.
@@ -19,6 +20,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 //           `mode="debounce"` is the other way (ERP-S05, sheet: 「250ms 지연」, user decision 2026-12-08): the text is sent `delayMs`
 //            (250) after typing stops, Enter sends it at once, and there is no [검색] button. The input stays mounted and keeps the
 //            focus while the list reads again, and the text the person typed is never replaced by the committed value.
+//            `narrowAsSelect` (ERP-S05 with its eight statuses, SB-ERP-S05-390-external 3번): below 768px the eight values do not fit one line, so the segment
+//            is a native select (44px) that changes the list as soon as a value is picked. A list with few values keeps the segment at every width.
 //   toggle   one on/off button under its own label (ERP-S03 안전재고 [부족], 2.0 기능 3). Radix ToggleGroup type="multiple" with one item,
 //            so the item is a button with aria-pressed (the single group makes radios). Pressing the pressed one turns it off.
 //   status   the right side line, role="status" aria-live="polite": "재고를 불러오는 중", "1,284개 SKU · 12-06 14:20 기준".
@@ -46,6 +49,7 @@ type SegmentProps = {
   options: readonly SegmentOption[];
   value: string;
   onChange: (value: string) => void;
+  narrowAsSelect?: boolean;
 };
 
 type ToggleProps = {
@@ -159,8 +163,31 @@ function SearchField({ label, placeholder, help, value, onSubmit, mode = "submit
   );
 }
 
-function Segment({ label, options, value, onChange }: SegmentProps) {
+function Segment({ label, options, value, onChange, narrowAsSelect = false }: SegmentProps) {
   const labelId = useId();
+  const narrow = useNarrow();
+  if (narrowAsSelect && narrow) {
+    return (
+      <div className="flex flex-col gap-2 max-md:w-full">
+        <span id={labelId} className="text-label text-muted">{label}</span>
+        <div className="relative">
+          <select
+            aria-labelledby={labelId}
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            className="min-h-11 w-full appearance-none rounded-sm border border-control bg-surface-1 pr-8 pl-3 text-panel-title font-normal text-default transition-colors hover:border-control-hover focus-visible:border-control-hover focus-visible:focus-ring"
+          >
+            {options.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <Icon icon={ChevronDown} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-2 max-md:w-full">
       <span id={labelId} className="text-label text-muted">{label}</span>
