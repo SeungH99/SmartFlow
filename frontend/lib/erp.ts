@@ -783,6 +783,9 @@ function classifyRecheck(result: ApiResult): Cell {
       if (matches(problem, 409, "IDEMPOTENCY_KEY_CONFLICT")) {
         return { ...settled("key-conflict", "navigate"), leaveMarker: true };
       }
+      // 2.0 I-1: the stored 409 is replayed (the server keeps a deterministic 409 with the key). Nothing was saved, so the form is free as after
+      // the first send: the screen shows the field's sentence and the link to the order that has the number.
+      if (matches(problem, 409, "EXTERNAL_ORDER_NO_ALREADY_EXISTS")) return settled("rejected", "resubmit");
       // Only this attempt was refused. Whether the first request took effect is still unknown, so
       // the stored request stays. After logging in again as the same user the check is still
       // open (R7), so the attempt is not counted.

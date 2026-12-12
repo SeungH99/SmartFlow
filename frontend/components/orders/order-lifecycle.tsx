@@ -20,7 +20,9 @@ import {
   releasedTotal,
   rewriteRequestBody,
   rewriteToastMessage,
+  rewriteWithoutCustomerAndExternalNoToastMessage,
   rewriteWithoutCustomerToastMessage,
+  rewriteWithoutExternalNoToastMessage,
   saveArrivalToast,
 } from "@/lib/orders";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
@@ -324,9 +326,13 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
   // ---- 다시 작성 ---------------------------------------------------------------------------------------------------
   // 새 초안에 거래처를 붙였는데 서버가 그 거래처를 거절하면(읽은 뒤 사용 안 함이 됐다: 400 /customer_id) 거래처 없이 한 번 더 보낸다.
   // 새 요청이다(본문이 달라 키도 새것). 새 초안은 거래처 없이 만들어지고 토스트가 그렇게 말한다.
-  async function afterRewrite(result: WriteOutcome | null, withoutCustomer = false) {
+  // 2.0 I-1: 새 초안에는 취소된 주문의 원본 주문번호도 붙인다. 그사이 다른 주문이 그 번호를 가졌으면 서버가 409로 거절하고(저장되는 응답) 만들어진 것은 없다.
+  // 그때는 아래 알림이 그 사실과 기존 주문 링크를 말하고, 사람이 [원본 주문번호 없이 다시 작성]을 고를 때만 번호 없이 한 번 더 보낸다(새 요청).
+  async function afterRewrite(result: WriteOutcome | null, dropped: { customer?: boolean; externalNo?: boolean } = {}) {
     if (!result) return;
-    const customer = latest.current.order.customer;
+    const withoutCustomer = dropped.customer === true;
+    const withoutExternalNo = dropped.externalNo === true;
+    const { customer, externalOrderNo } = latest.current.order;
     if (
       !withoutCustomer &&
       customer?.isActive &&
@@ -334,7 +340,8 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
       result.problem?.code === "INVALID_INPUT" &&
       result.problem.errors.some((error) => error.field === "/customer_id")
     ) {
-      await afterRewrite(await rewriteWrite.submit(rewriteRequestBody(latest.current.order.lines)), true);
+      const keep = withoutExternalNo ? null : externalOrderNo;
+      await afterRewrite(await rewriteWrite.submit(rewriteRequestBody(latest.current.order.lines, null, keep)), { ...dropped, customer: true });
       return;
     }
     if (result.classification.kind !== "success") return;
@@ -344,7 +351,14 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
         saveArrivalToast(window.sessionStorage, {
           userId,
           orgId,
-          message: withoutCustomer ? rewriteWithoutCustomerToastMessage : rewriteToastMessage,
+          message:
+            withoutCustomer && withoutExternalNo
+              ? rewriteWithoutCustomerAndExternalNoToastMessage
+              : withoutCustomer
+                ? rewriteWithoutCustomerToastMessage
+                : withoutExternalNo
+                  ? rewriteWithoutExternalNoToastMessage
+                  : rewriteToastMessage,
           savedAt: Date.now(),
         });
       } catch {
@@ -355,12 +369,19 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
     window.location.assign(created ? orderDetailHref(orgId, created.id) : ordersListHref(orgId));
   }
 
-  async function sendRewrite() {
+  async function sendRewrite(withoutExternalNo = false) {
     latest.current.onStart();
-    await afterRewrite(await rewriteWrite.submit(rewriteRequestBody(latest.current.order.lines, latest.current.order.customer)));
+    const { lines, customer, externalOrderNo } = latest.current.order;
+    await afterRewrite(await rewriteWrite.submit(rewriteRequestBody(lines, customer, withoutExternalNo ? null : externalOrderNo)), {
+      externalNo: withoutExternalNo,
+    });
   }
 
   const rewriteOutcome = rewriteWrite.state.outcome;
+  // 409 EXTERNAL_ORDER_NO_ALREADY_EXISTS on the rewrite: nothing was made. (WriteAlerts leaves this code to the one who can name the number.)
+  const takenProblem =
+    rewriteWrite.state.status === "settled" && rewriteOutcome?.problem?.code === "EXTERNAL_ORDER_NO_ALREADY_EXISTS" ? rewriteOutcome.problem : undefined;
+  const takenBy = takenProblem?.code === "EXTERNAL_ORDER_NO_ALREADY_EXISTS" ? takenProblem.existingOrder : undefined;
   useEffect(() => {
     if (!rewriteOutcome) return;
     if (["storage-busy", "not-sent", "rejected", "key-conflict", "unconfirmed"].includes(rewriteOutcome.classification.kind)) {
@@ -446,6 +467,31 @@ export function useOrderLifecycle(handlers: Handlers): OrderLifecycle {
         onResubmit={() => void sendDelete()}
         onRecheck={() => void recheckDelete()}
       />
+      {takenProblem && order.externalOrderNo && (
+        <InlineAlert
+          ref={rewriteAlert}
+          tabIndex={-1}
+          tone="warning"
+          data-slot="rewrite-external-no-taken-alert"
+          title="이미 등록된 원본 주문번호입니다"
+          actions={
+            <>
+              {takenBy && (
+                <Button asChild size="sm">
+                  <a href={orderDetailHref(orgId, takenBy.id)}>
+                    기존 주문&nbsp;<span className="font-mono text-mono-sm">{takenBy.orderNo}</span>&nbsp;열기
+                  </a>
+                </Button>
+              )}
+              <Button size="sm" onClick={() => void sendRewrite(true)} disabled={rewriteState.sending}>
+                원본 주문번호 없이 다시 작성
+              </Button>
+            </>
+          }
+        >
+          다른 주문이 같은 원본 주문번호(<span className="font-mono text-mono">{order.externalOrderNo}</span>)를 쓰고 있어 새 초안을 만들지 못했습니다. 만들어진 것은 없습니다.
+        </InlineAlert>
+      )}
       <WriteAlerts
         action="rewrite"
         write={rewriteWrite}

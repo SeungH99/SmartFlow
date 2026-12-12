@@ -363,3 +363,14 @@ test("the rewrite body copies the customer unless it was switched off or there i
   assert.deepEqual(rewriteRequestBody(lines, { id: "c-1", isActive: true }), { lines: [{ product_id: "p-1", quantity: 3 }], customer_id: "c-1" });
   assert.deepEqual(rewriteRequestBody(lines, { id: "c-1", isActive: false }), { lines: [{ product_id: "p-1", quantity: 3 }] });
 });
+
+// 2.0 I-1: a cancelled order released its original order number so the rewrite can reuse it (Plan 5-B); the retry that drops it sends null.
+test("the rewrite body copies the original order number, and sends no key when there is none or the caller drops it", async () => {
+  const { rewriteRequestBody } = await import("../lib/orders.ts");
+  const lines = [{ product: { id: "p-1" }, quantity: 3 }];
+  const body = [{ product_id: "p-1", quantity: 3 }];
+  assert.deepEqual(rewriteRequestBody(lines, null, "ORD-1"), { lines: body, external_order_no: "ORD-1" });
+  assert.deepEqual(rewriteRequestBody(lines, { id: "c-1", isActive: true }, "ORD-1"), { lines: body, external_order_no: "ORD-1", customer_id: "c-1" });
+  assert.deepEqual(rewriteRequestBody(lines, { id: "c-1", isActive: false }, "ORD-1"), { lines: body, external_order_no: "ORD-1" });
+  for (const none of [null, undefined, ""]) assert.deepEqual(rewriteRequestBody(lines, null, none), { lines: body });
+});

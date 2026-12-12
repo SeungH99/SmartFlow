@@ -112,6 +112,52 @@ test("확정된 주문은 번호를 읽기 전용으로 보이고, 확정 취소
   }
 });
 
+test("취소된 주문의 [다시 작성]은 번호를 새 초안에 옮기고, 그 번호를 다른 주문이 쥐면 알림과 기존 주문 링크를 보인다", async ({ pageAs, apiAs, idleProducts }) => {
+  const [product] = await idleProducts(1);
+  const [sales, warehouse] = [await apiAs("sales"), await apiAs("warehouse")];
+  await stockUp(warehouse, [product], 5);
+  const number = `E2E-${Date.now().toString(36).toUpperCase()}-D`;
+  const cancelled = await sales.cancel(await sales.confirm(await sales.createDraft([{ productId: product.id, quantity: 1 }], undefined, number)));
+  const made: string[] = [];
+  const page = await pageAs("sales");
+  try {
+    // 취소가 번호를 풀었으므로 다시 작성은 같은 번호로 새 초안을 만든다.
+    await page.goto(`${orgBase}/orders/${cancelled.id}`);
+    await page.getByRole("button", { name: "다시 작성" }).click();
+    // 취소된 주문의 주소에서 벗어나 새 초안의 주소가 될 때까지 기다린다.
+    await page.waitForURL((url) => /\/orders\/[0-9a-f-]{36}$/.test(url.pathname) && !url.pathname.endsWith(cancelled.id));
+    const first = page.url().split("/").pop()!;
+    made.push(first);
+    expect(first).not.toBe(cancelled.id);
+    await expect(field(page)).toHaveValue(number);
+    const firstOrder = await sales.order(first);
+    expect(firstOrder.external_order_no).toBe(number);
+
+    // 새 초안이 번호를 쥔 지금 같은 취소 주문을 또 다시 작성하면 서버가 409로 거절하고, 알림이 번호와 기존 주문 링크를 보인다.
+    await page.goto(`${orgBase}/orders/${cancelled.id}`);
+    await page.getByRole("button", { name: "다시 작성" }).click();
+    const alert = page.locator("[data-slot=rewrite-external-no-taken-alert]");
+    await expect(alert).toContainText("이미 등록된 원본 주문번호입니다");
+    await expect(alert).toContainText(number);
+    await expect(alert.getByRole("link", { name: new RegExp(`기존 주문 ${firstOrder.order_no} 열기`) })).toHaveAttribute(
+      "href",
+      `${orgBase}/orders/${first}`,
+    );
+    await expect(page).toHaveURL(new RegExp(`/orders/${cancelled.id}$`));
+
+    // 번호 없이 다시 작성하면 번호 없는 새 초안이 열린다.
+    await alert.getByRole("button", { name: "원본 주문번호 없이 다시 작성" }).click();
+    await page.waitForURL((url) => /\/orders\/[0-9a-f-]{36}$/.test(url.pathname) && !url.pathname.endsWith(cancelled.id));
+    const second = page.url().split("/").pop()!;
+    made.push(second);
+    expect(second).not.toBe(first);
+    await expect(field(page)).toHaveValue("");
+    expect((await sales.order(second)).external_order_no).toBeNull();
+  } finally {
+    for (const id of made) await sales.deleteDraft(await sales.order(id));
+  }
+});
+
 test("390px: 원본 주문번호 칸은 거래처 칸 아래에 전폭이고 목록 행 둘째 줄에 원본 번호가 보인다", async ({ pageAs, apiAs }) => {
   const sales = await apiAs("sales");
   const [first] = await sales.balances();

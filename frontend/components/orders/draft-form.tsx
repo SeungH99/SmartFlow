@@ -23,6 +23,8 @@ import { parseOrderDetail, type CustomerRef } from "@/lib/erp";
 import {
   clientLineErrors,
   draftRequestBody,
+  externalOrderNoTooLong,
+  externalOrderNoTooLongMessage,
   lineProblemList,
   lineProblemSentence,
   maxOrderLines,
@@ -102,7 +104,8 @@ export function DraftForm() {
   const [existingOrder, setExistingOrder] = useState<{ id: string; orderNo: string } | null>(null);
   function typeExternalOrderNo(next: string) {
     setExternalOrderNo(next);
-    setExternalError(null);
+    // Over the limit is told while typing (the field does not cut the text); any server sentence goes away.
+    setExternalError(externalOrderNoTooLong(next) ? externalOrderNoTooLongMessage : null);
     setExistingOrder(null);
   }
   const [submitted, setSubmitted] = useState(false);
@@ -266,6 +269,12 @@ export function DraftForm() {
     setServer(null);
     setExternalError(null);
     setExistingOrder(null);
+    // The number is over the limit (the field does not cut it): the field says so, the focus goes to it and nothing is sent.
+    if (externalOrderNoTooLong(externalOrderNo)) {
+      setExternalError(externalOrderNoTooLongMessage);
+      document.getElementById(externalInputId)?.focus();
+      return;
+    }
     const found = clientLineErrors(lines);
     if (found.list || Object.keys(found.rows).length > 0 || Object.keys(found.prices ?? {}).length > 0) {
       // The screen's own check stops the send: no focus moves (it stays on the pressed button), the assertive line reads the

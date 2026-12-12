@@ -12,6 +12,8 @@ import {
   shortageMessage,
   shortageRows,
   updateRequestBody,
+  externalOrderNoTooLong,
+  externalOrderNoTooLongMessage,
   lineMessages,
   lineProblemList,
   maxExternalOrderNo,
@@ -171,6 +173,24 @@ test("the original order number is trimmed, an empty text is null, and the limit
   assert.equal(normalizeExternalOrderNo(" Ord 1 "), "Ord 1");
   assert.equal(normalizeExternalOrderNo(""), null);
   assert.equal(normalizeExternalOrderNo(" \t\n "), null);
+});
+
+// The field does not cut the text; the trimmed text is counted in characters (code points), like the server's str.strip() and len().
+test("an original order number is too long only when the trimmed text has more than 64 characters, and the sentence is the server's", () => {
+  assert.equal(externalOrderNoTooLongMessage, "원본 주문번호는 64자 이하로 입력하세요.");
+  assert.equal(externalOrderNoTooLong("A".repeat(64)), false);
+  assert.equal(externalOrderNoTooLong("A".repeat(65)), true);
+  // Spaces at the ends do not count (the server trims them), so a pasted " " + 64 characters is fine.
+  assert.equal(externalOrderNoTooLong(` ${"A".repeat(64)} `), false);
+  assert.equal(externalOrderNoTooLong(`\t${"A".repeat(65)}\n`), true);
+  assert.equal(externalOrderNoTooLong(""), false);
+  // Characters, not UTF-16 units: 64 emoji are 128 units and fine; Hangul counts one each.
+  assert.equal(externalOrderNoTooLong("\u{1F600}".repeat(64)), false);
+  assert.equal(externalOrderNoTooLong("\u{1F600}".repeat(65)), true);
+  assert.equal(externalOrderNoTooLong("가".repeat(64)), false);
+  assert.equal(externalOrderNoTooLong("가".repeat(65)), true);
+  // Inner spaces count.
+  assert.equal(externalOrderNoTooLong(`${"A".repeat(32)} ${"A".repeat(32)}`), true);
 });
 
 test("the update request leaves the number out unless it was given: a text goes trimmed, an empty one as null", () => {

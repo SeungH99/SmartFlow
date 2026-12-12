@@ -1256,7 +1256,7 @@ describe("the original order number of the order", () => {
     expect(field().value).toBe("ORD-20261201-0457");
     expect(field().getAttribute("placeholder")).toBe("예: ORD-20261203-0112");
     expect(field().className).toContain("font-mono");
-    expect(field().getAttribute("maxlength")).toBe("64");
+    expect(field().getAttribute("maxlength")).toBeNull();
     expect(slot("order-external-no-field")!.textContent).toContain("선택");
     expect(unsaved()).toBeNull();
     // The field sits beside the customer field in one header row.
@@ -1350,6 +1350,52 @@ describe("the original order number of the order", () => {
     await user.type(field(), "1");
     expect(within(slot("order-external-no-field")!).queryByRole("alert")).toBeNull();
     expect(existingLink()).toBeNull();
+  });
+
+  test("the field does not cut the text: a pasted space and 64 characters are kept, and 65 is a field error that stops the save", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    expect(field().getAttribute("maxlength")).toBeNull();
+    await user.click(field());
+    await user.paste(` ${"A".repeat(64)} `);
+    expect(within(slot("order-external-no-field")!).queryByRole("alert")).toBeNull();
+    api.apiWrite.mockResolvedValue(ok(orderBody({ version: 4, external_order_no: "A".repeat(64) })));
+    await user.click(saveButton());
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect((sent()[0].body as { external_order_no: unknown }).external_order_no).toBe("A".repeat(64));
+
+    await user.clear(field());
+    await user.paste("B".repeat(65));
+    expect((await within(slot("order-external-no-field")!).findByRole("alert")).textContent).toBe("원본 주문번호는 64자 이하로 입력하세요.");
+    await user.click(saveButton());
+    expect(sent()).toHaveLength(1);
+    expect(document.activeElement).toBe(field());
+    expect(field().value).toHaveLength(65);
+    await user.type(field(), "{Backspace}");
+    expect(within(slot("order-external-no-field")!).queryByRole("alert")).toBeNull();
+  });
+
+  test("a lost save, then [결과 확인] replays the stored 409: the field error and the link, the form is free again", async () => {
+    const user = userEvent.setup();
+    render(tree("SALES"));
+    await loaded();
+    await user.type(field(), "ORD-20261130-0388");
+    api.apiWrite.mockResolvedValue({ kind: "problem", problem: { status: 500, code: "INTERNAL_ERROR", requestId: "req-lost-3" } });
+    await user.click(saveButton());
+    const pending = await shown("pending-order-alert");
+    api.apiWrite.mockResolvedValue(
+      problem(409, "EXTERNAL_ORDER_NO_ALREADY_EXISTS", { existingOrder: { id: "o-9", orderNo: "SO-2026-001279" } }),
+    );
+    await user.click(within(pending).getByRole("button", { name: "결과 확인" }));
+
+    expect((await within(slot("order-external-no-field")!).findByRole("alert")).textContent).toBe("이미 등록된 원본 주문번호입니다");
+    expect(existingLink()!.getAttribute("href")).toBe("/o/org-1/orders/o-9");
+    expect(document.activeElement).toBe(field());
+    expect(field().readOnly).toBe(false);
+    expect(slot("pending-order-alert")).toBeNull();
+    expect(saveButton().disabled).toBe(false);
+    expect(sent()[1].idempotencyKey).toBe(sent()[0].idempotencyKey);
   });
 
   test("a 400 on /external_order_no goes under the field and into the summary, and the focus goes to the field", async () => {

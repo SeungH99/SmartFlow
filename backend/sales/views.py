@@ -1,3 +1,5 @@
+import unicodedata
+
 from django.db.models import Exists, OuterRef, Q
 from rest_framework.exceptions import NotFound
 from rest_framework.generics import ListAPIView, RetrieveAPIView
@@ -63,7 +65,7 @@ def read_customer_id(data, errors):
 def read_external_order_no(data, errors):
     """본문의 선택 항목 external_order_no를 읽는다(2.0 기능 5). 없으면 services.UNCHANGED, null이거나 공백뿐이면 None(없음), 있으면 앞뒤 공백을 지운 문자열이다.
 
-    문자열이 아니거나, NUL이나 짝 없는 서로게이트가 있거나(PostgreSQL이 저장하지 못한다), 지운 뒤 MAX_EXTERNAL_ORDER_NO자를 넘으면
+    문자열이 아니거나, NUL이나 짝 없는 서로게이트가 있거나(PostgreSQL이 저장하지 못한다), 줄바꿈이나 탭 같은 제어 문자(Cc)가 있거나(상품 SKU, 거래처 이름과 같다), 지운 뒤 MAX_EXTERNAL_ORDER_NO자를 넘으면
     errors에 더하고 UNCHANGED를 돌려준다. 생성은 UNCHANGED를 없음으로 본다.
     """
     if "external_order_no" not in data:
@@ -75,7 +77,7 @@ def read_external_order_no(data, errors):
         errors.append({"field": "/external_order_no", "message": "원본 주문번호는 문자열로 입력하세요."})
         return services.UNCHANGED
     value = raw.strip()
-    if not is_storable_text(value):
+    if not is_storable_text(value) or any(unicodedata.category(char) == "Cc" for char in value):
         errors.append({"field": "/external_order_no", "message": "사용할 수 없는 문자가 있습니다."})
         return services.UNCHANGED
     if len(value) > MAX_EXTERNAL_ORDER_NO:

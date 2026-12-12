@@ -4,7 +4,6 @@ import { useId, type ReactNode } from "react";
 import { CircleAlert } from "lucide-react";
 import { Icon } from "@/components/icon";
 import { Input } from "@/components/ui/input";
-import { maxExternalOrderNo } from "@/lib/order-lines";
 import { orderDetailHref } from "@/lib/orders";
 
 // 주문의 원본 주문번호 칸 (ERP-S06 초안 작성, ERP-S07 초안 상세, 2.0 계획 5절, SB-ERP-S06-1440-external, SB-ERP-S06-390-external).
@@ -42,7 +41,6 @@ export function OrderExternalNoField({ value, onChange, locked, inputId, orgId, 
         type="text"
         autoComplete="off"
         spellCheck={false}
-        maxLength={maxExternalOrderNo}
         placeholder="예: ORD-20261203-0112"
         // 읽기 전용은 비활성이 아니다: 점선 테두리이고 포커스를 받으며 값을 복사할 수 있다(잠긴 동안 입력만 막는다).
         readOnly={locked}

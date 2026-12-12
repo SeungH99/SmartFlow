@@ -288,6 +288,14 @@ export function normalizeExternalOrderNo(text: string): string | null {
   return value === "" ? null : value;
 }
 
+// The field does not cut the text (a hard `maxlength` counts UTF-16 units of the raw text, spaces at the ends included, and would silently save
+// 63 characters of a pasted " " + 64): it checks the trimmed text in characters (code points, like the server) and says so in the server's words.
+export const externalOrderNoTooLongMessage = `원본 주문번호는 ${maxExternalOrderNo}자 이하로 입력하세요.`;
+
+export function externalOrderNoTooLong(text: string): boolean {
+  return [...text.trim()].length > maxExternalOrderNo;
+}
+
 // The server's 400 about the number (/external_order_no: not a text, a character it cannot store, over the limit) goes to the field.
 export function splitExternalOrderNoError<T extends { field?: string; message: string }>(
   errors: readonly T[],

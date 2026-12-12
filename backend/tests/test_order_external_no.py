@@ -327,6 +327,12 @@ def test_the_longest_allowed_number_is_accepted(sales):
         (["ORD-1"], "/external_order_no"),
         ("ORD-\u0000-1", "/external_order_no"),
         ("ORD-\ud800-1", "/external_order_no"),
+        # 제어 문자(Cc)는 안쪽에 있으면 거절한다(상품 SKU, 거래처 이름과 같다). 양끝의 것은 공백처럼 지워진다(아래 테스트).
+        ("ORD-\n-1", "/external_order_no"),
+        ("ORD-\t-1", "/external_order_no"),
+        ("ORD-\r\n-1", "/external_order_no"),
+        ("ORD-\x7f-1", "/external_order_no"),
+        ("ORD-\x1b-1", "/external_order_no"),
     ],
 )
 def test_bad_values_are_a_400_on_the_field_for_create_and_update(sales, value, field):
@@ -342,6 +348,23 @@ def test_bad_values_are_a_400_on_the_field_for_create_and_update(sales, value, f
         assert problem["errors"][0]["field"] == field
     assert SalesOrder.objects.count() == before
     assert stored(order["id"]) is None
+
+
+def test_a_control_character_inside_is_a_400_with_the_same_sentence_as_other_unusable_characters(sales):
+    browser, token = sales
+
+    problem = assert_problem(create(browser, token, "ORD-\n-1"), 400, "INVALID_INPUT")
+
+    assert problem["errors"] == [{"field": "/external_order_no", "message": "사용할 수 없는 문자가 있습니다."}]
+
+
+def test_a_control_character_at_either_end_is_trimmed_like_a_space(sales):
+    browser, token = sales
+
+    created = create(browser, token, "\tORD-TRIM-1\r\n")
+
+    assert created.status_code == 201 and created.json()["external_order_no"] == "ORD-TRIM-1"
+    assert_problem(create(browser, token, "ord-trim-1\n"), 409, CODE)
 
 
 def test_the_length_limit_counts_characters_not_bytes(sales):

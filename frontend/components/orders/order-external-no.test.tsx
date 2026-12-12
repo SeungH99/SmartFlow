@@ -96,7 +96,8 @@ describe("the original order number field of the draft form", () => {
     expect(slot().textContent).toContain("선택");
     expect(field().value).toBe("");
     expect(field().getAttribute("placeholder")).toBe("예: ORD-20261203-0112");
-    expect(field().getAttribute("maxlength")).toBe("64");
+    // The field does not cut the text (a `maxlength` counts UTF-16 units of the raw text): the length is checked, see below.
+    expect(field().getAttribute("maxlength")).toBeNull();
     expect(field().className).toContain("font-mono");
     expect(field().getAttribute("aria-invalid")).toBeNull();
     // 1440 text and 390 text: the screen draws both and CSS shows one, so the hint reads once either way.
@@ -187,6 +188,78 @@ describe("the original order number field of the draft form", () => {
     expect((await within(slot()).findByRole("alert")).textContent).toBe("원본 주문번호는 64자 이하로 입력하세요.");
     expect(document.activeElement).toBe(field());
     expect(existingLink()).toBeNull();
+  });
+
+  test("the field does not cut the text: a pasted space and 64 characters are all kept and saved trimmed", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await addLine(user);
+    const value = "A".repeat(64);
+    await user.click(field());
+    await user.paste(` ${value} `);
+    expect(field().getAttribute("maxlength")).toBeNull();
+    expect(field().value).toBe(` ${value} `);
+    expect(within(slot()).queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "초안 저장" }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body.external_order_no).toBe(value);
+  });
+
+  test("65 characters (trimmed) is a field error in the server's words, nothing is cut or sent, and fixing it frees the save", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await addLine(user);
+    await user.click(field());
+    await user.paste("B".repeat(65));
+    expect(field().value).toHaveLength(65);
+    expect((await within(slot()).findByRole("alert")).textContent).toBe("원본 주문번호는 64자 이하로 입력하세요.");
+    expect(field().getAttribute("aria-invalid")).toBe("true");
+    await user.click(screen.getByRole("button", { name: "초안 저장" }));
+    expect(sent()).toHaveLength(0);
+    expect(document.activeElement).toBe(field());
+    expect(field().value).toHaveLength(65);
+    await user.type(field(), "{Backspace}");
+    expect(within(slot()).queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "초안 저장" }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body.external_order_no).toBe("B".repeat(64));
+  });
+
+  test("the limit counts characters, not UTF-16 units: 64 emoji pass and 65 do not", async () => {
+    const user = userEvent.setup();
+    render(formTree());
+    await addLine(user);
+    await user.click(field());
+    await user.paste("\u{1F600}".repeat(64));
+    expect(field().value).toHaveLength(128);
+    expect(within(slot()).queryByRole("alert")).toBeNull();
+    await user.paste("\u{1F600}");
+    expect((await within(slot()).findByRole("alert")).textContent).toBe("원본 주문번호는 64자 이하로 입력하세요.");
+  });
+
+  test("a lost answer, then [결과 확인] replays the stored 409: the field error and the link, the form is free again", async () => {
+    api.apiWrite.mockResolvedValue(problem(500, "INTERNAL_ERROR"));
+    const user = userEvent.setup();
+    render(formTree());
+    await addLine(user);
+    await user.type(field(), "ord-20261130-0388");
+    await user.click(screen.getByRole("button", { name: "초안 저장" }));
+    const check = await screen.findByRole("button", { name: "결과 확인" });
+    expect(sent()).toHaveLength(1);
+    api.apiWrite.mockResolvedValue(
+      problem(409, "EXTERNAL_ORDER_NO_ALREADY_EXISTS", { existingOrder: { id: "o-9", orderNo: "SO-2026-001279" } }),
+    );
+    await user.click(check);
+
+    expect((await within(slot()).findByRole("alert")).textContent).toBe("이미 등록된 원본 주문번호입니다");
+    expect(existingLink()!.getAttribute("href")).toBe("/o/org-1/orders/o-9");
+    expect(document.activeElement).toBe(field());
+    expect(field().readOnly).toBe(false);
+    expect(field().value).toBe("ord-20261130-0388");
+    expect(document.querySelector("[data-slot=pending-draft-alert]")).toBeNull();
+    expect((screen.getByRole("button", { name: "초안 저장" }) as HTMLButtonElement).disabled).toBe(false);
+    // The check sent the same key and body (the server replays the stored answer).
+    expect(sent()[1].idempotencyKey).toBe(sent()[0].idempotencyKey);
   });
 
   test("an unsaved number is unsaved work: the leave question names it", async () => {

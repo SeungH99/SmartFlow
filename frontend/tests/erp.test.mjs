@@ -374,6 +374,13 @@ const table = [
     recheck: cell("key-conflict", true, false, true, "navigate", { leaveMarker: true }), // D16
   },
   {
+    // 2.0 I-1: the stored deterministic 409 is replayed by the check as it was told the first time: a refusal, nothing was saved, the form is free.
+    row: "409 EXTERNAL_ORDER_NO_ALREADY_EXISTS",
+    results: [problem(409, "EXTERNAL_ORDER_NO_ALREADY_EXISTS", { existingOrder: { id: "o-1", orderNo: "SO-2026-000001" } })],
+    first: cell("rejected", true, false, true, "resubmit"),
+    recheck: cell("rejected", true, false, true, "resubmit"),
+  },
+  {
     row: "403 AUTH_REQUIRED",
     results: [problem(403, "AUTH_REQUIRED")],
     first: cell("session-expired", true, false, false, "login"),

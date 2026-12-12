@@ -44,6 +44,8 @@ import {
   inactiveMessage,
   inactiveRows,
   missingPriceRows,
+  externalOrderNoTooLong,
+  externalOrderNoTooLongMessage,
   normalizeExternalOrderNo,
   serverLineProblems,
   splitCustomerError,
@@ -276,7 +278,8 @@ function OrderView({
   const [existingOrder, setExistingOrder] = useState<{ id: string; orderNo: string } | null>(null);
   function typeExternalOrderNo(next: string) {
     setExternalOrderNo(next);
-    setExternalError(null);
+    // Over the limit is told while typing (the field does not cut the text); any server sentence goes away.
+    setExternalError(externalOrderNoTooLong(next) ? externalOrderNoTooLongMessage : null);
     setExistingOrder(null);
   }
   // The number of the order as it was last seeded (trimmed, null for none): a text that differs from it is an unsaved edit.
@@ -777,6 +780,12 @@ function OrderView({
     setServer(null);
     setExternalError(null);
     setExistingOrder(null);
+    // The number is over the limit (the field does not cut it): the field says so, the focus goes to it and nothing is sent.
+    if (externalOrderNoTooLong(externalOrderNo)) {
+      setExternalError(externalOrderNoTooLongMessage);
+      document.getElementById(externalInputId)?.focus();
+      return;
+    }
     const found = clientLineErrors(lines);
     if (found.list || Object.keys(found.rows).length > 0 || Object.keys(found.prices ?? {}).length > 0) {
       validation.fail(lineProblemSentence(activeLines(lines), found), [], lineProblemList(activeLines(lines), found).length);

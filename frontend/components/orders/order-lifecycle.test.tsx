@@ -9,7 +9,14 @@ vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeo
 import { ShellContext } from "@/components/app-shell/shell-context";
 import { ToastProvider } from "@/components/ui/toast";
 import type { ApiResult } from "@/lib/api";
-import { arrivalToastKey, deleteToastMessage, rewriteToastMessage, rewriteWithoutCustomerToastMessage, saveArrivalToast } from "@/lib/orders";
+import {
+  arrivalToastKey,
+  deleteToastMessage,
+  rewriteToastMessage,
+  rewriteWithoutCustomerToastMessage,
+  rewriteWithoutExternalNoToastMessage,
+  saveArrivalToast,
+} from "@/lib/orders";
 import { AuthRequiredContext, QueryProvider } from "@/lib/query";
 import { OrderDetail } from "./order-detail";
 
@@ -770,6 +777,109 @@ describe("다시 작성", () => {
     expect(alert.textContent).toContain("다시 작성 요청이 처리되지 않았습니다");
     expect(assign).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "다시 작성" })).toBeTruthy();
+  });
+
+  test("2.0 I-1: the original order number of the cancelled order goes to the new draft (the cancel released it), with the customer", async () => {
+    current = cancelledBody({ external_order_no: "ORD-20261201-0457", customer: { id: "c-1", name: "해든유통(가상)", is_active: true } });
+    const user = userEvent.setup();
+    api.apiWrite.mockImplementation(async () => ok(draftBody({ id: "o-2", order_no: "SO-2026-001290", version: 1 }), 201));
+    render(tree("SALES"));
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "다시 작성" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(sent()[0].body).toMatchObject({ external_order_no: "ORD-20261201-0457", customer_id: "c-1" });
+    expect(JSON.parse(sessionStorage.getItem(arrivalToastKey)!).message).toBe(rewriteToastMessage);
+  });
+
+  test("the number stays on the retry that drops a customer the server refused", async () => {
+    current = cancelledBody({ external_order_no: "ORD-1", customer: { id: "c-1", name: "해든유통(가상)", is_active: true } });
+    const user = userEvent.setup();
+    api.apiWrite
+      .mockResolvedValueOnce({
+        kind: "problem",
+        problem: { status: 400, code: "INVALID_INPUT", requestId: "req-1", errors: [{ field: "/customer_id", message: "사용 안 함 거래처는 고를 수 없습니다." }] },
+      } as ApiResult)
+      .mockResolvedValueOnce(ok(draftBody({ id: "o-2", order_no: "SO-2026-001290", version: 1 }), 201));
+    render(tree("SALES"));
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "다시 작성" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(sent()[1].body).toMatchObject({ external_order_no: "ORD-1" });
+    expect(sent()[1].body).not.toHaveProperty("customer_id");
+  });
+
+  test("409 EXTERNAL_ORDER_NO_ALREADY_EXISTS (someone took the released number): a warning alert names the number and links to the order that has it, nothing is made", async () => {
+    current = cancelledBody({ external_order_no: "ORD-20261201-0457" });
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(
+      problem(409, "EXTERNAL_ORDER_NO_ALREADY_EXISTS", { existingOrder: { id: "o-9", orderNo: "SO-2026-001279" } }),
+    );
+    render(tree("SALES"));
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "다시 작성" }));
+
+    const alert = await waitFor(() => {
+      const node = slot("rewrite-external-no-taken-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(alert.getAttribute("data-tone")).toBe("warning");
+    expect(alert.textContent).toContain("이미 등록된 원본 주문번호입니다");
+    expect(alert.textContent).toContain("ORD-20261201-0457");
+    const link = within(alert).getByRole("link", { name: /기존 주문/ });
+    expect(link.getAttribute("href")).toBe(`/o/${orgId}/orders/o-9`);
+    expect(link.textContent).toContain("SO-2026-001279");
+    expect(document.activeElement).toBe(alert);
+    // No second alert for the same answer, no move, and the button is there for another try.
+    expect(slot("rejected-alert")).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+    expect(sent()).toHaveLength(1);
+    expect((screen.getByRole("button", { name: "다시 작성" }) as HTMLButtonElement).disabled).toBe(false);
+
+    // [원본 주문번호 없이 다시 작성] is a new request without the number; the toast says it was left out.
+    api.apiWrite.mockResolvedValue(ok(draftBody({ id: "o-2", order_no: "SO-2026-001290", version: 1 }), 201));
+    await user.click(within(alert).getByRole("button", { name: "원본 주문번호 없이 다시 작성" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(`/o/${orgId}/orders/o-2`));
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1].body).not.toHaveProperty("external_order_no");
+    expect(sent()[1].idempotencyKey).not.toBe(sent()[0].idempotencyKey);
+    expect(JSON.parse(sessionStorage.getItem(arrivalToastKey)!).message).toBe(rewriteWithoutExternalNoToastMessage);
+  });
+
+  test("a 409 without the existing order's id still says the number is taken, with no link", async () => {
+    current = cancelledBody({ external_order_no: "ORD-1" });
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValue(problem(409, "EXTERNAL_ORDER_NO_ALREADY_EXISTS"));
+    render(tree("SALES"));
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "다시 작성" }));
+    const alert = await waitFor(() => {
+      const node = slot("rewrite-external-no-taken-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(within(alert).queryByRole("link")).toBeNull();
+  });
+
+  test("a lost answer, then [결과 확인] replays the stored 409: the same alert, no pending alert left", async () => {
+    current = cancelledBody({ external_order_no: "ORD-1" });
+    const user = userEvent.setup();
+    api.apiWrite.mockResolvedValueOnce(lost);
+    render(tree("SALES"));
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "다시 작성" }));
+    const pending = await waitFor(() => {
+      const node = slot("pending-order-alert");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    api.apiWrite.mockResolvedValueOnce(
+      problem(409, "EXTERNAL_ORDER_NO_ALREADY_EXISTS", { existingOrder: { id: "o-9", orderNo: "SO-2026-001279" } }),
+    );
+    await user.click(within(pending).getByRole("button", { name: "결과 확인" }));
+    await waitFor(() => expect(slot("rewrite-external-no-taken-alert")).not.toBeNull());
+    expect(slot("pending-order-alert")).toBeNull();
+    expect(sent()[1].idempotencyKey).toBe(sent()[0].idempotencyKey);
   });
 });
 
