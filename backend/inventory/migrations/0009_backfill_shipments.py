@@ -8,8 +8,10 @@ from django.db import migrations, transaction
 # - 집합 기반 SQL이다(Python 행 루프 없음). 조직별, UTC 연도별 순번을 (shipped_at, id) 순으로 SH-{연도}-{6자리}로 붙인다.
 #   출고 건의 시각과 출고자는 주문의 shipped_at, shipped_by_user_id, 출고 품목 수량은 주문 품목 수량이고 SHIP 원장 행의 shipment_id와
 #   OrderLine.shipped_quantity를 채운다. SHIPPED가 아닌 주문의 shipped_quantity는 열 기본값 0 그대로다.
+#   SHIPPED가 아닌 주문의 SHIP 행은 출고 건이 없는 것만 오염으로 본다(부분 출고 주문은 출고 건이 있는 SHIP 행을 갖는다).
+# - 배포 스크립트(deploy/deploy.sh after_release)가 새 backend를 올린 뒤 관리 명령 backfill_shipments로 이 backfill()을 다시 부른다.
 # - 멱등: 이미 출고 건이 있는 주문은 건너뛰고, 번호는 그 조직과 연도의 기존 최대 순번 다음부터 이어진다. 배포 창에 옛 코드가 만든
-#   SHIPPED 주문(출고 건 없음)이 있으면 다시 실행해 이어서 채운다.
+#   SHIPPED 주문(출고 건 없음)은 그 다시 실행이 이어서 채운다.
 # - 되돌리기: 출고 건과 출고 품목을 지우고 shipment_id와 shipped_quantity를 비운다. 같은 품목에 SHIP 원장이 둘 이상이면(부분 출고가 이미 있으면)
 #   옛 유일 제약을 다시 만들 수 없으므로 아무것도 바꾸지 않고 RuntimeError로 멈춘다.
 #   (inventory 0010의 되돌리기가 먼저 같은 검사를 하므로 이 가드는 두 번째 방어선이다.)
@@ -48,7 +50,7 @@ SHIP_ROWS_OF_UNSHIPPED_ORDERS = f"""
     FROM inventory_stockmovement m
     JOIN sales_orderline l ON l.org_id = m.org_id AND l.id = m.order_line_id
     JOIN sales_salesorder o ON o.org_id = l.org_id AND o.id = l.order_id
-    WHERE m.type = 'SHIP' AND o.status <> 'SHIPPED'
+    WHERE m.type = 'SHIP' AND m.shipment_id IS NULL AND o.status <> 'SHIPPED'
     ORDER BY o.order_no
     LIMIT {REPORT_LIMIT}
 """
@@ -148,7 +150,7 @@ def preflight(cursor):
     stray = [row[0] for row in fetch(cursor, SHIP_ROWS_OF_UNSHIPPED_ORDERS)]
     if stray:
         raise RuntimeError(
-            "출고 건 백필을 멈췄습니다. SHIPPED가 아닌 주문에 SHIP 원장이 있습니다. "
+            "출고 건 백필을 멈췄습니다. SHIPPED가 아닌 주문에 출고 건 없는 SHIP 원장이 있습니다. "
             f"주문 번호: {', '.join(stray)}. 아무것도 바꾸지 않았습니다."
         )
     exhausted = fetch(cursor, EXHAUSTED_SEQUENCES)

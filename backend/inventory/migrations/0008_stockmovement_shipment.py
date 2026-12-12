@@ -26,4 +26,9 @@ class Migration(migrations.Migration):
             field=models.ForeignKey(db_constraint=False, db_index=False, null=True, on_delete=django.db.models.deletion.PROTECT, to='sales.shipment'),
         ),
         migrations.RunSQL(sql=ADD_SHIPMENT_FK, reverse_sql=DROP_SHIPMENT_FK),
+        # 복합 FK를 받치는 인덱스. 출고 건 삭제(NO ACTION 검사, Django PROTECT)가 원장 전체를 읽지 않게 한다.
+        migrations.AddIndex(
+            model_name='stockmovement',
+            index=models.Index(condition=models.Q(('shipment__isnull', False)), fields=['org', 'shipment'], name='stock_mv_org_shipment_idx'),
+        ),
     ]

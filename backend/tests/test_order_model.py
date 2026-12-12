@@ -518,7 +518,11 @@ def test_ledger_has_no_single_column_foreign_key_on_order_line_id():
 
 def indexes_before_shipments(indexes):
     """출고 건 마이그레이션(inventory 0008~0010)이 바꾸거나 더한 인덱스를 뺀 목록. 그 앞 마이그레이션의 되돌리기 시험이 비교한다."""
-    return [item for item in indexes if item[0] not in ("stock_movement_order_line_type_uniq", "stock_movement_ship_uniq")]
+    return [
+        item
+        for item in indexes
+        if item[0] not in ("stock_movement_order_line_type_uniq", "stock_movement_ship_uniq", "stock_mv_org_shipment_idx")
+    ]
 
 
 def ledger_constraint_and_index_definitions():

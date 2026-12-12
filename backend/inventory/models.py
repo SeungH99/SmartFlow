@@ -185,11 +185,19 @@ class StockMovement(models.Model):
                 fields=["org", "order_line", "shipment"],
                 condition=models.Q(type="SHIP"),
                 name="stock_movement_ship_uniq",
+                # 출고 건이 없는 SHIP 행(옛 코드가 쓴 행)도 품목당 하나만 허용한다. 옛 유일 제약이 막던 이중 출고를 계속 막는다.
+                nulls_distinct=False,
             ),
         ]
         indexes = [
             models.Index(fields=["org", "-occurred_at", "-id"], name="stock_mv_org_time_idx"),
             models.Index(
                 fields=["org", "product", "-occurred_at", "-id"], name="stock_mv_org_product_time_idx"
+            ),
+            # 복합 FK stock_movement_org_shipment_fk를 받치는 인덱스(출고 건 삭제와 PROTECT 검사가 원장 전체를 읽지 않게).
+            models.Index(
+                fields=["org", "shipment"],
+                condition=models.Q(shipment__isnull=False),
+                name="stock_mv_org_shipment_idx",
             ),
         ]

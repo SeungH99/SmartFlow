@@ -33,7 +33,7 @@ main() {
 
   snapshot "$sha" "$state_dir"
 
-  if release "$sha" && deploy/smoke.sh "$host"; then
+  if release "$sha" && after_release && deploy/smoke.sh "$host"; then
     echo "$sha" > "$last_good_file"
     echo "배포 완료: $sha"
     # 실행 중인 컨테이너가 쓰지 않는 이전 이미지를 지운다. 디스크가 DB와 같은 볼륨이다.
@@ -91,6 +91,13 @@ release() {
     git checkout --quiet --detach "$sha" &&
     SMARTFLOW_TAG=$sha docker compose pull --quiet backend frontend &&
     SMARTFLOW_TAG=$sha docker compose up --detach --no-build --wait --wait-timeout 180
+}
+
+# 새 커밋을 올린 뒤에만 실행한다(LAST_GOOD으로 되돌릴 때는 부르지 않는다. 옛 이미지에는 이 명령이 없을 수 있다).
+# migrate가 끝나고 옛 backend가 내려가기 전에 옛 코드가 출고한 주문은 출고 건이 없다. up이 끝나면 옛 backend가 없으므로
+# 여기서 출고 건 백필(inventory 0009와 같은 코드, 멱등)을 한 번 더 돌린다(2.0 계획 E2-11).
+after_release() {
+  docker compose exec -T backend python manage.py backfill_shipments
 }
 
 main "$@"

@@ -7,10 +7,11 @@ test_receipt_no_migration.py와 같은 방식이다: call_command("migrate", ...
 
 import datetime
 import importlib
+import io
 
 import pytest
-from django.core.management import call_command
-from django.db import connection
+from django.core.management import CommandError, call_command
+from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 
 from inventory.models import MovementType, StockMovement
@@ -408,3 +409,84 @@ def old_schema():
         )
         tables = {row[0] for row in cursor.fetchall()}
     return {"movement_columns": movement_columns, "line_columns": line_columns, "tables": tables}
+
+
+# ---------- 배포 뒤 다시 돌리기(관리 명령 backfill_shipments, deploy.sh after_release) ----------
+
+
+def run_backfill_command():
+    out = io.StringIO()
+    call_command("backfill_shipments", stdout=out)
+    return out.getvalue()
+
+
+def test_the_command_fills_orders_the_old_backend_shipped_after_migrate_and_is_idempotent(seeded):
+    old_shipped_orders()
+    migrate(BEFORE_BACKFILL)
+    migrate()  # 0009와 0010이 모두 적용된 상태(새 스키마, 옛 backend가 아직 도는 배포 창)
+    assert Shipment.objects.count() == 4
+
+    late = make_order(ORG_A_ID, [(MUG, 1)], status="SHIPPED", version=3, shipments=False, created_at=utc(2026, 12, 20, 9))
+    assert "새 출고 건 1건" in run_backfill_command()
+    shipment = Shipment.objects.get(order=late)
+    assert shipment.shipment_no == "SH-2026-000003"
+    line = OrderLine.objects.get(order=late)
+    assert line.shipped_quantity == 1
+    assert StockMovement.objects.get(order_line=line, type=MovementType.SHIP).shipment_id == shipment.id
+    assert_books_balance()
+
+    assert "새 출고 건 0건" in run_backfill_command()
+    assert Shipment.objects.count() == 5
+
+
+def test_the_command_stops_on_dirty_data_with_a_command_error_and_changes_nothing(seeded):
+    made = old_shipped_orders()
+    migrate(BEFORE_BACKFILL)
+    migrate()
+    late = make_order(ORG_A_ID, [(MUG, 1)], status="SHIPPED", version=3, shipments=False, created_at=utc(2026, 12, 20, 9))
+    break_ship_row_on_unshipped_order(made)
+    before = Shipment.objects.count()
+    try:
+        with pytest.raises(CommandError, match=made["confirmed"].order_no):
+            run_backfill_command()
+        assert Shipment.objects.count() == before
+        assert not Shipment.objects.filter(order=late).exists()
+    finally:
+        purge()
+
+
+def test_ship_rows_that_already_belong_to_a_shipment_are_not_dirty_on_an_unshipped_order(seeded):
+    # 부분 출고(I-4) 뒤의 모양: SHIPPED가 아닌 주문에 출고 건이 있는 SHIP 행이 있다. 배포마다 도는 백필이 이것을 오염으로 보면 안 된다.
+    made = old_shipped_orders()
+    migrate(BEFORE_BACKFILL)
+    migrate()
+    order = made["confirmed"]
+    line = OrderLine.objects.get(order=order)
+    user = made["a-dec"].shipped_by_user
+    shipment = Shipment.objects.create(
+        org_id=order.org_id, shipment_no="SH-2026-000900", order=order, shipped_at=utc(2026, 12, 3), shipped_by_user=user
+    )
+    from order_helpers import add_movement
+
+    add_movement(order, line, MovementType.SHIP, -1, -1, user, utc(2026, 12, 3), shipment=shipment)
+    try:
+        assert "새 출고 건 0건" in run_backfill_command()
+    finally:
+        purge()
+
+
+def test_a_second_ship_row_without_a_shipment_on_the_same_line_is_still_refused_by_the_database(seeded):
+    made = old_shipped_orders()
+    migrate(BEFORE_BACKFILL)
+    migrate()
+    # 배포 창의 옛 코드가 쓴 모양(출고 건 없는 SHIP)을 하나 더 넣으려 하면 옛 유일 제약처럼 막는다(NULLS NOT DISTINCT).
+    order = make_order(ORG_A_ID, [(MUG, 1)], status="SHIPPED", version=3, shipments=False, created_at=utc(2026, 12, 21, 9))
+    line = OrderLine.objects.get(order=order)
+    from order_helpers import add_movement
+
+    try:
+        with pytest.raises(IntegrityError, match="stock_movement_ship_uniq"):
+            with transaction.atomic():
+                add_movement(order, line, MovementType.SHIP, -1, -1, made["a-dec"].shipped_by_user, utc(2026, 12, 21, 10))
+    finally:
+        purge()
