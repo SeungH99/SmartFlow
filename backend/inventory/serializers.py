@@ -100,6 +100,25 @@ class ReceiptSerializer(serializers.Serializer):
     def get_amount(self, result):
         return line_amount(result.receipt.quantity, result.receipt.unit_cost)
 
+    def to_representation(self, result):
+        data = super().to_representation(result)
+        if result.purchase_order_line is not None:
+            # 2.0 I-7: 발주 연결 입고의 응답에만 발주 쪽 결과(서버 값)를 더한다. 발주 없는 입고의 본문은 바뀌지 않는다.
+            purchase_order, line = result.purchase_order, result.purchase_order_line
+            data["purchase_order"] = {
+                "id": str(purchase_order.id),
+                "po_no": purchase_order.po_no,
+                "status": purchase_order.status,
+                "version": purchase_order.version,
+                "line": {
+                    "id": str(line.id),
+                    "quantity": line.quantity,
+                    "received_quantity": line.received_quantity,
+                    "remaining_quantity": line.quantity - line.received_quantity,
+                },
+            }
+        return data
+
     def get_balance(self, result):
         balance = result.balance
         return {

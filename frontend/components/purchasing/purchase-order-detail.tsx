@@ -33,6 +33,7 @@ import { apiFetch } from "@/lib/api";
 import { canWritePurchasing } from "@/lib/auth";
 import { parsePurchaseOrderDetail, parseSupplierPage, type PurchaseOrderDetail as Detail, type SupplierRef } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
+import { receiptDoneHref } from "@/lib/inventory";
 import { objectParticle, subjectParticle } from "@/lib/korean";
 import { formatWon, vatCaption } from "@/lib/money";
 import {
@@ -40,6 +41,7 @@ import {
   hasPoErrors,
   historyContent,
   historyKindLabel,
+  historyReceiptText,
   isPoChanged,
   noPoErrors,
   poClientErrors,
@@ -55,6 +57,8 @@ import {
   purchaseOrderNewHref,
   purchaseOrderPath,
   purchaseOrdersListHref,
+  receiptFromPoHref,
+  takePoReceiptFlash,
   type PoErrors,
   type PoLine,
 } from "@/lib/purchasing";
@@ -64,8 +68,8 @@ import { PoLinesEditor } from "./po-lines-editor";
 
 // ERP-S16 발주 작성·상세 (화면정의서 ERP-S16, SB-ERP-S16-1440-draft / -ordered / -cancelled / -closed / -409, SB-ERP-S16-390, DR-1 사용자 결정).
 // 위에서 아래로 다섯 층이다: (1) 머리(발주 번호, 상태 배지, 주요 동작), (2) 상태 안내 줄, (3) 품목·대사 표(초안에서는 품목 편집기), (4) 연결된 입고, (5) 이력.
-// I-6의 범위: 작성, 수정, 삭제, 발주 확정(승인 없이 바로 발주됨), 발주 취소(입고 0건), 잔량 종료. 입고 등록과 연결된 입고 목록(I-7), 승인 요청과 승인, 반려, 철회(I-8)는
-// 이 이슈에 없다: 머리에 [입고 등록]이 없고(품목 입고가 발주에 이어지는 것은 I-7이다) 「연결된 입고」는 항상 비어 있다.
+// I-6의 범위: 작성, 수정, 삭제, 발주 확정(승인 없이 바로 발주됨), 발주 취소(입고 0건), 잔량 종료. I-7은 머리의 [입고 등록](발주됨, 일부 입고에서 주 동작, S04를 연다, DR-3),
+// 품목·대사 표의 입고 누계와 잔량, 연결된 입고 목록, 이력의 입고 행, 저장 뒤 한 번 보이는 입고 성공 알림을 더한다. 승인 요청과 승인, 반려, 철회(I-8)는 이 이슈에 없다.
 // 읽기는 세 역할이고 쓰기는 관리자와 창고 담당이다(영업 담당에게는 쓰기 버튼이 없고 초안도 읽기 전용으로 보인다).
 // 쓰기마다 useWrite 하나다(키, 보관한 요청, 분류, 한 번의 [결과 확인]은 훅이 쥔다). 409 PO_STATE_CONFLICT는 발주를 다시 읽고 알림으로 현재 상태를 말한다.
 
@@ -213,7 +217,6 @@ function PurchaseOrderView({
   const toast = useToast();
   const narrow = useNarrow();
   const formId = useId();
-  void userId;
 
   // 서버가 마지막으로 확인한 발주. 쓰기 성공과 다시 읽기가 이 값을 바꾸고, 입력은 그 값에서 다시 시작한다(version이 키).
   const [po, setPo] = useState<Detail | null>(initial);
@@ -280,6 +283,18 @@ function PurchaseOrderView({
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const alertRef = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<"delete" | "cancel" | "close" | null>(null);
+  // S04에서 입고를 저장하고 돌아오면 한 번 보이는 성공 알림(서버 값). 읽으면 브라우저에서 지운다.
+  const [receiptFlash, setReceiptFlash] = useState<ReturnType<typeof takePoReceiptFlash>>(null);
+  const flashRef = useRef<HTMLDivElement>(null);
+  const initialId = initial?.id;
+  useEffect(() => {
+    if (!initialId) return;
+    const note = takePoReceiptFlash(window.sessionStorage, { userId, orgId, purchaseOrderId: initialId, now: Date.now() });
+    if (note) setReceiptFlash(note);
+  }, [initialId, userId, orgId]);
+  useEffect(() => {
+    if (receiptFlash) flashRef.current?.focus();
+  }, [receiptFlash]);
 
   useEffect(() => {
     if (href) leaveTo(href);
@@ -471,14 +486,22 @@ function PurchaseOrderView({
         </Button>
       </>
     )
-  ) : canWrite && po?.status === "ORDERED" ? (
-    <Button type="button" variant="danger" onClick={() => setDialog("cancel")} disabled={locked}>
-      발주 취소
-    </Button>
-  ) : canWrite && po?.status === "PARTIALLY_RECEIVED" ? (
-    <Button type="button" onClick={() => setDialog("close")} disabled={locked}>
-      잔량 종료
-    </Button>
+  ) : canWrite && po && (po.status === "ORDERED" || po.status === "PARTIALLY_RECEIVED") ? (
+    <>
+      {po.status === "ORDERED" ? (
+        <Button type="button" variant="danger" onClick={() => setDialog("cancel")} disabled={locked}>
+          발주 취소
+        </Button>
+      ) : (
+        <Button type="button" onClick={() => setDialog("close")} disabled={locked}>
+          잔량 종료
+        </Button>
+      )}
+      {/* 품목 행마다 버튼을 두지 않고 이 버튼 하나가 S04의 발주 품목 선택을 연다(DR-3). */}
+      <Button type="button" variant="primary" onClick={() => setHref(receiptFromPoHref(orgId, po.id))} disabled={locked || href !== null}>
+        입고 등록
+      </Button>
+    </>
   ) : canWrite && po?.status === "CANCELLED" ? (
     <Button asChild variant="primary">
       <a href={purchaseOrderNewHref(orgId, po.id)}>다시 작성</a>
@@ -511,6 +534,13 @@ function PurchaseOrderView({
         )}
         {po && !editable && <StatusLine po={po} />}
 
+        {receiptFlash && (
+          <InlineAlert ref={flashRef} tabIndex={-1} tone="success" data-slot="po-receipt-saved" title={`${receiptFlash.sku} ${formatCount(receiptFlash.quantity)}개를 입고했습니다`}>
+            {receiptFlash.receiptNo ? `${receiptFlash.receiptNo} · ` : ""}
+            {`이 품목의 잔량은 ${formatCount(receiptFlash.remaining)}개입니다. `}
+            {receiptFlash.status === "RECEIVED" ? "모든 품목을 입고해 발주가 입고 완료됐습니다." : "발주는 일부 입고 상태입니다."}
+          </InlineAlert>
+        )}
         {conflict && <ConflictAlert conflict={conflict} alertRef={alertRef} onShow={() => document.getElementById("page-title")?.focus()} />}
         {state?.status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={() => void save()} loading={false} />}
         {showSummary && kind !== "invalid-input" && <InvalidInputAlert problems={problems} local onGo={(id) => document.getElementById(id)?.focus()} />}
@@ -614,8 +644,8 @@ function PurchaseOrderView({
 
       {po && !editable && (
         <>
-          <ReceiptsSection />
-          <HistorySection po={po} />
+          <ReceiptsSection po={po} orgId={orgId} />
+          <HistorySection po={po} orgId={orgId} narrow={narrow} />
         </>
       )}
 
@@ -633,7 +663,7 @@ function PurchaseOrderView({
 }
 
 // 「공급처 필수」 칸의 화살표는 장식이다(필터 막대의 선택 상자와 같다).
-function SelectChevron() {
+export function SelectChevron() {
   return (
     <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
       <path d="M4 6l4 4 4-4" />
@@ -661,8 +691,11 @@ function problemList(errors: PoErrors, lines: readonly PoLine[], ids: { supplier
 
 // 상태 줄(머리 아래 둘째 줄, 읽기 전용): 「버전 5 · 발주 12-11 14:05」와 공급처 줄.
 function StatusLine({ po }: { po: Detail }) {
-  const at = po.closedAt ?? po.cancelledAt ?? po.orderedAt ?? po.createdAt;
-  const word = po.closedAt ? "종결" : po.cancelledAt ? "취소" : po.orderedAt ? "발주" : "작성";
+  // 입고가 있으면 마지막 입고 시각이다(SB-ERP-S16-1440-partial: 「마지막 입고 12-10 16:22」, -received: 「입고 완료 12-09 11:08」). 종결과 취소가 우선한다.
+  const lastReceipt = po.receipts[0]?.receivedAt;
+  const receiving = lastReceipt !== undefined && (po.status === "PARTIALLY_RECEIVED" || po.status === "RECEIVED");
+  const at = po.closedAt ?? po.cancelledAt ?? (receiving ? lastReceipt : null) ?? po.orderedAt ?? po.createdAt;
+  const word = po.closedAt ? "종결" : po.cancelledAt ? "취소" : receiving ? (po.status === "RECEIVED" ? "입고 완료" : "마지막 입고") : po.orderedAt ? "발주" : "작성";
   return (
     <div className="flex flex-col gap-1">
       <p className="text-caption text-muted">
@@ -785,22 +818,104 @@ function ReadOnlyBody({ po, narrow }: { po: Detail; narrow: boolean }) {
   );
 }
 
-// 연결된 입고(DR-1 4층): 입고 연결은 I-7이라 I-6에서는 항상 비어 있다. 영역은 남겨 입고 뒤 어디에 생기는지 알 수 있게 한다.
-function ReceiptsSection() {
+// 연결된 입고(DR-1 4층, SB-ERP-S16-1440-partial 6번): 이 발주의 품목에 연결된 입고를 최근 순으로 보인다. 입고 번호는 재고 이력(S03)의 그 상품 이력으로 가는 링크이고,
+// 입고 단가가 발주 단가와 다르면 숫자 옆에 차이를 text-muted로 알린다(정보용, 1-E). 숫자는 모두 서버 값이다. 390px에는 이 표가 없고 이력의 입고 행이 같은 정보를 준다(SB-ERP-S16-390-receiving).
+function ReceiptsSection({ po, orgId }: { po: Detail; orgId: string }) {
+  const rows = po.receipts;
   return (
-    <section data-slot="po-receipts" aria-labelledby="po-receipts-title" className="flex min-w-0 flex-col gap-2">
-      <h2 id="po-receipts-title" className="text-section-title text-strong">연결된 입고</h2>
-      <p className="text-muted">아직 연결된 입고가 없습니다.</p>
+    <section data-slot="po-receipts" aria-labelledby="po-receipts-title" className="flex min-w-0 flex-col gap-3 max-md:hidden">
+      <h2 id="po-receipts-title" className="flex items-baseline gap-3 text-section-title text-strong">
+        연결된 입고
+        {rows.length > 0 && <span className="text-label font-normal text-muted">{`${formatCount(rows.length)}건`}</span>}
+      </h2>
+      {rows.length === 0 ? (
+        <p className="text-muted">아직 연결된 입고가 없습니다.</p>
+      ) : (
+        <Table label="연결된 입고">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="w-44" scope="col">입고 번호</TableHead>
+              <TableHead className="w-36" scope="col">일시</TableHead>
+              <TableHead className="w-28" scope="col">입고자</TableHead>
+              <TableHead className="w-2/5" scope="col">상품</TableHead>
+              <TableHead className="num" scope="col">수량</TableHead>
+              <TableHead className="num" scope="col">입고 단가</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.id} className="hover:bg-transparent">
+                <TableCell className="font-mono text-mono-sm">
+                  <a href={receiptDoneHref(orgId, row.product.sku, row.product.id)}>{row.receiptNo}</a>
+                </TableCell>
+                <TableCell className="text-muted">
+                  <KoreaTime value={row.receivedAt} style="list" />
+                </TableCell>
+                <TableCell>{row.receivedBy?.displayName ?? "-"}</TableCell>
+                <TableCell className="max-w-0 truncate" title={`${row.product.sku} ${row.product.name}`}>
+                  <span className="font-mono text-mono-sm text-strong">{row.product.sku}</span> <span className="text-muted">{row.product.name}</span>
+                </TableCell>
+                <TableCell className="num">{formatCount(row.quantity)}</TableCell>
+                <TableCell className="num">
+                  {formatWon(row.unitCost)}
+                  {row.unitCostDifference !== 0 && (
+                    <span className="ml-2 text-caption text-muted" aria-label={`발주 단가와의 차이 ${row.unitCostDifference > 0 ? "+" : ""}${formatCount(row.unitCostDifference)}원`}>
+                      {`(${row.unitCostDifference > 0 ? "+" : "-"}${formatCount(Math.abs(row.unitCostDifference))})`}
+                    </span>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
     </section>
   );
 }
 
 // 이력(DR-1 5층): 서버가 시각 오름차순으로 준 사건을 최근 순으로 쓴다. 열: 일시 · 구분 · 행위자 · 내용.
-function HistorySection({ po }: { po: Detail }) {
+function HistorySection({ po, orgId, narrow }: { po: Detail; orgId: string; narrow: boolean }) {
   const rows = [...po.history].reverse();
+  const productIdOf = (sku: string) => po.lines.find((line) => line.product.sku === sku)?.product.id ?? "";
+  // 입고 완료가 된 발주에서는 가장 늦은 입고 행 끝에 「잔량 0, 입고 완료」를 붙인다(SB-ERP-S16-1440-received 6번).
+  const lastReceivedIndex = rows.findIndex((event) => event.kind === "RECEIVED");
   return (
     <section data-slot="po-history" aria-labelledby="po-history-title" className="flex min-w-0 flex-col gap-3">
       <h2 id="po-history-title" className="text-section-title text-strong">이력</h2>
+      {narrow ? (
+        // 390px: 두 줄 목록이다(SB-ERP-S16-390-receiving). 첫 줄은 「구분 · 행위자 · 내용」, 둘째 줄은 일시이고 입고 번호는 앞을 줄여 쓴다.
+        <ul className="m-0 flex list-none flex-col p-0">
+          {rows.map((event, index) => (
+            <li key={`${event.kind}-${index}`} className="flex flex-col gap-1 border-b border-hairline py-3 last:border-b-0">
+              <p className="[overflow-wrap:anywhere]">
+                <span className="text-body-strong text-strong">{historyKindLabel(event.kind)}</span>
+                <span className="text-muted">
+                  {event.by ? ` · ${event.by.displayName}` : ""}
+                  {" · "}
+                  {event.kind === "RECEIVED" && event.receipt ? (
+                    <>
+                      <a
+                        className="font-mono text-mono-sm"
+                        href={receiptDoneHref(orgId, event.receipt.sku, productIdOf(event.receipt.sku))}
+                        aria-label={event.receipt.receiptNo}
+                      >
+                        {`RC-…${event.receipt.receiptNo.slice(-6)}`}
+                      </a>
+                      {` · ${historyReceiptText(event.receipt)}`}
+                      {po.status === "RECEIVED" && index === lastReceivedIndex && " → 잔량 0, 입고 완료"}
+                    </>
+                  ) : (
+                    historyContent(event, po)
+                  )}
+                </span>
+              </p>
+              <p className="text-caption text-muted">
+                <KoreaTime value={event.at} style="list" />
+              </p>
+            </li>
+          ))}
+        </ul>
+      ) : (
       <Table label="발주 이력">
         <TableHeader>
           <TableRow className="hover:bg-transparent">
@@ -820,12 +935,23 @@ function HistorySection({ po }: { po: Detail }) {
               <TableCell className="max-md:hidden">{event.by?.displayName ?? "-"}</TableCell>
               <TableCell>
                 <span className="md:hidden text-muted">{event.by ? `${event.by.displayName} · ` : ""}</span>
-                {historyContent(event, po)}
+                {event.kind === "RECEIVED" && event.receipt ? (
+                  <>
+                    <a className="font-mono text-mono-sm" href={receiptDoneHref(orgId, event.receipt.sku, productIdOf(event.receipt.sku))}>
+                      {event.receipt.receiptNo}
+                    </a>
+                    {` · ${historyReceiptText(event.receipt)}`}
+                    {po.status === "RECEIVED" && index === lastReceivedIndex && " → 잔량 0, 입고 완료"}
+                  </>
+                ) : (
+                  historyContent(event, po)
+                )}
               </TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
+      )}
     </section>
   );
 }

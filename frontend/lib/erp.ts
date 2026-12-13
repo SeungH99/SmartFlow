@@ -78,8 +78,7 @@ export type SupplierRow = {
   createdAt: string;
 };
 
-// 2.0 I-6 purchase orders (ERP-S15, S16). PARTIALLY_RECEIVED and RECEIVED come from receipts linked to an order (I-7): they can be read now, though nothing
-// writes them yet. PENDING_APPROVAL and REJECTED (I-8) are not read: a body with them is unreadable.
+// 2.0 I-6 purchase orders (ERP-S15, S16). PARTIALLY_RECEIVED and RECEIVED come from receipts linked to an order (I-7). PENDING_APPROVAL and REJECTED (I-8) are not read: a body with them is unreadable.
 export type PurchaseOrderStatus = "DRAFT" | "ORDERED" | "PARTIALLY_RECEIVED" | "RECEIVED" | "CLOSED" | "CANCELLED";
 
 export type PurchaseOrderSummary = {
@@ -105,12 +104,27 @@ export type PurchaseOrderLine = {
   remainingQuantity: number;
 };
 
-export type PurchaseOrderEventKind = "CREATED" | "ORDERED" | "CANCELLED" | "CLOSED";
+// 2.0 I-7: RECEIVED is a receipt linked to the order (the event carries it in `receipt`).
+export type PurchaseOrderEventKind = "CREATED" | "ORDERED" | "RECEIVED" | "CANCELLED" | "CLOSED";
 export type PurchaseOrderEvent = {
   kind: PurchaseOrderEventKind;
   at: string;
   by: { userId: string; displayName: string } | null;
   note: string | null;
+  receipt?: { id: string; receiptNo: string; sku: string; quantity: number };
+};
+
+// A receipt linked to a line of the order (the 연결된 입고 list, latest first). `unitCostDifference` is the receipt's unit cost minus the order's (the server's number,
+// information only, 1-E).
+export type PurchaseOrderReceipt = {
+  id: string;
+  receiptNo: string;
+  receivedAt: string;
+  receivedBy: { userId: string; displayName: string } | null;
+  product: Product;
+  quantity: number;
+  unitCost: number;
+  unitCostDifference: number;
 };
 
 export type PurchaseOrderDetail = {
@@ -132,6 +146,8 @@ export type PurchaseOrderDetail = {
   closedAt: string | null;
   closedBy: { userId: string; displayName: string } | null;
   closeNote: string | null;
+  // The linked receipts, the latest first (the server's order).
+  receipts: PurchaseOrderReceipt[];
   // The history, the earliest first (the screen shows the latest first).
   history: PurchaseOrderEvent[];
 };
@@ -215,6 +231,14 @@ export type Receipt = {
   balance: { onHand: number; reserved: number; available: number };
   movementId: string;
   createdAt: string;
+  // 2.0 I-7: present only on a receipt linked to a purchase order line: the order after this receipt and the line's numbers (all the server's).
+  purchaseOrder?: {
+    id: string;
+    poNo: string;
+    status: PurchaseOrderStatus;
+    version: number;
+    line: { id: string; quantity: number; receivedQuantity: number; remainingQuantity: number };
+  };
 };
 
 // 2.0 I-4: PARTIALLY_SHIPPED (일부 출고, some of it shipped and the rest still reserved) and CLOSED (종결, the rest of the reservation was released).
@@ -312,7 +336,7 @@ export type Page<T> = {
 
 const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"];
 const purchaseOrderStatuses: readonly string[] = ["DRAFT", "ORDERED", "PARTIALLY_RECEIVED", "RECEIVED", "CLOSED", "CANCELLED"];
-const purchaseOrderEventKinds: readonly string[] = ["CREATED", "ORDERED", "CANCELLED", "CLOSED"];
+const purchaseOrderEventKinds: readonly string[] = ["CREATED", "ORDERED", "RECEIVED", "CANCELLED", "CLOSED"];
 const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE", "ADJUST", "RETURN"];
 export const returnReasons: readonly ReturnReason[] = ["CHANGE_OF_MIND", "DEFECT_DAMAGE", "WRONG_DELIVERY", "OTHER"];
 
@@ -488,7 +512,33 @@ export function parsePurchaseOrderDetail(data: unknown): PurchaseOrderDetail | n
     }
     const by = parseActor(row.by);
     if (by === undefined) return null;
-    history.push({ kind: row.kind as PurchaseOrderEventKind, at: row.at, by, note: row.note });
+    let receipt: PurchaseOrderEvent["receipt"];
+    if (row.kind === "RECEIVED") {
+      const raw = row.receipt;
+      if (!isRecord(raw) || !isText(raw.id) || !isText(raw.receipt_no) || !isText(raw.sku) || !isCount(raw.quantity)) return null;
+      receipt = { id: raw.id, receiptNo: raw.receipt_no, sku: raw.sku, quantity: raw.quantity };
+    }
+    history.push({ kind: row.kind as PurchaseOrderEventKind, at: row.at, by, note: row.note, ...(receipt ? { receipt } : {}) });
+  }
+  // The linked receipts. Absent (a body from before I-7) is none; a row that cannot be read makes the body unreadable.
+  const receipts: PurchaseOrderReceipt[] = [];
+  for (const row of Array.isArray(data.receipts) ? data.receipts : []) {
+    const product = isRecord(row) ? parseProduct(row.product) : null;
+    const receivedBy = isRecord(row) ? parseActor(row.received_by) : undefined;
+    if (!isRecord(row) || !product || receivedBy === undefined || !isText(row.id) || !isText(row.receipt_no) || !isTimestamp(row.received_at) ||
+        !isCount(row.quantity) || !isCount(row.unit_cost) || !isInteger(row.unit_cost_difference)) {
+      return null;
+    }
+    receipts.push({
+      id: row.id,
+      receiptNo: row.receipt_no,
+      receivedAt: row.received_at,
+      receivedBy,
+      product,
+      quantity: row.quantity,
+      unitCost: row.unit_cost,
+      unitCostDifference: row.unit_cost_difference,
+    });
   }
   return {
     id: data.id,
@@ -509,6 +559,7 @@ export function parsePurchaseOrderDetail(data: unknown): PurchaseOrderDetail | n
     closedAt,
     closedBy,
     closeNote: data.close_note,
+    receipts,
     history,
   };
 }
@@ -681,6 +732,24 @@ export function parseReceipt(data: unknown): Receipt | null {
       unitCost === undefined || amount === undefined) {
     return null;
   }
+  // 2.0 I-7: the purchase order part exists only for a linked receipt. One that cannot be read is dropped (the receipt itself was saved).
+  let purchaseOrder: Receipt["purchaseOrder"];
+  const po = data.purchase_order;
+  if (isRecord(po) && isRecord(po.line) && isText(po.id) && isText(po.po_no) && isPurchaseOrderStatus(po.status) && isCount(po.version) &&
+      isText(po.line.id) && isCount(po.line.quantity) && isCount(po.line.received_quantity) && isCount(po.line.remaining_quantity)) {
+    purchaseOrder = {
+      id: po.id,
+      poNo: po.po_no,
+      status: po.status,
+      version: po.version,
+      line: {
+        id: po.line.id,
+        quantity: po.line.quantity,
+        receivedQuantity: po.line.received_quantity,
+        remainingQuantity: po.line.remaining_quantity,
+      },
+    };
+  }
   return {
     id: data.id,
     receiptNo,
@@ -691,6 +760,7 @@ export function parseReceipt(data: unknown): Receipt | null {
     balance: { onHand: balance.on_hand, reserved: balance.reserved, available: balance.available },
     movementId: data.movement_id,
     createdAt: data.created_at,
+    ...(purchaseOrder ? { purchaseOrder } : {}),
   };
 }
 
@@ -1128,7 +1198,7 @@ function classifyFirst(result: ApiResult): Cell {
     case "problem": {
       const { problem } = result;
       if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit");
-      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "PO_STATE_CONFLICT", "STOCK_CHANGED", "SHIP_QUANTITY_EXCEEDS_REMAINING", "RETURN_EXCEEDS_RETURNABLE")) {
+      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "PO_STATE_CONFLICT", "STOCK_CHANGED", "SHIP_QUANTITY_EXCEEDS_REMAINING", "RETURN_EXCEEDS_RETURNABLE", "PO_RECEIPT_EXCEEDS_REMAINING")) {
         return settled("business-conflict", "reread");
       }
       // User decision 2026-12-08 (SB-09-2 number 4): the first send found the key taken by another body. The stored
@@ -1174,6 +1244,9 @@ function classifyRecheck(result: ApiResult): Cell {
       // 2.0 I-6: the stored 409 of a purchase order write that found another status or version is replayed (the check of these writes is a resend). Nothing changed, so it
       // is settled like the first answer: the page reads the purchase order again.
       if (matches(problem, 409, "PO_STATE_CONFLICT")) return settled("business-conflict", "reread");
+      // 2.0 I-7: the stored 409 of a linked receipt that asked for more than the line had left is replayed too. Nothing was received, so it is settled like the first answer:
+      // the screen reads the purchase order again for the quantity that is left.
+      if (matches(problem, 409, "PO_RECEIPT_EXCEEDS_REMAINING")) return settled("business-conflict", "reread");
       // 2.0 I-6: the stored 409 of a supplier name that was taken is replayed. Nothing was saved, so the form is free as after the first send (the field's sentence shows).
       if (matches(problem, 409, "SUPPLIER_NAME_ALREADY_EXISTS")) return settled("rejected", "resubmit");
       // D16: the original request is on the server with another body. Show where it can be seen.

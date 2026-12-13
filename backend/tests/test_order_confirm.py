@@ -78,13 +78,13 @@ def receive_direct(sku, quantity, org_id=ORG_A_ID):
     """입고를 원장과 함께 ORM으로 만든다(입고 API를 거치지 않는다). 잔고와 원장이 맞게 유지된다."""
     product = Product.objects.get(org_id=org_id, sku=sku)
     user = Membership.objects.filter(org_id=org_id, is_active=True).first().user
-    receipt = Receipt.objects.create(
-        org_id=org_id,
-        receipt_no=direct_receipt_no(org_id),
-        product=product,
-        quantity=quantity,
-        received_by_user=user,
-    )
+    # 열을 이름 짓는 INSERT다(ORM이 아니라). 마이그레이션 시험이 발주 연결 열(inventory 0013) 전의 스키마로 내려가 있어도 쓸 수 있고, 이전 main 코드의 INSERT와 같은 모양이다.
+    receipt_id = uuid.uuid4()
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO inventory_receipt (id, org_id, receipt_no, product_id, quantity, received_by_user_id) VALUES (%s, %s, %s, %s, %s, %s)",
+            [receipt_id, org_id, direct_receipt_no(org_id), product.id, quantity, user.id],
+        )
     StockMovement.objects.create(
         org_id=org_id,
         product=product,
@@ -92,7 +92,7 @@ def receive_direct(sku, quantity, org_id=ORG_A_ID):
         on_hand_delta=quantity,
         reserved_delta=0,
         actor_user=user,
-        receipt=receipt,
+        receipt_id=receipt_id,
     )
     StockBalance.objects.filter(org_id=org_id, product=product).update(on_hand=F("on_hand") + quantity)
 

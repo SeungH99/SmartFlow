@@ -50,7 +50,7 @@ class Supplier(models.Model):
 class PurchaseOrderStatus(models.TextChoices):
     """발주 상태(2.0 계획 E2-13). I-6은 승인 전 여섯 값만 쓴다. PENDING_APPROVAL(승인 대기)과 REJECTED(반려)는 I-8이 더한다.
 
-    PARTIALLY_RECEIVED(일부 입고)와 RECEIVED(입고 완료)는 연결 입고(I-7)가 만든다. I-6의 API로는 도달하지 못하지만 값과 제약은 처음부터 있다.
+    PARTIALLY_RECEIVED(일부 입고)와 RECEIVED(입고 완료)는 연결 입고(I-7, POST receipts/의 purchase_order_line_id)가 만든다. 값과 제약은 I-6부터 있다.
     """
 
     DRAFT = "DRAFT"
@@ -168,7 +168,7 @@ class PurchaseOrder(models.Model):
 class PurchaseOrderLine(models.Model):
     """발주 품목. 같은 발주에 같은 상품은 한 번이고 position이 표시 순서다.
 
-    received_quantity는 연결 입고(I-7)가 올리는 중복 저장된 값이다(0 <= 입고 누계 <= 발주 수량). I-6에서는 항상 0이다.
+    received_quantity는 연결 입고(I-7)가 올리는 중복 저장된 값이다(0 <= 입고 누계 <= 발주 수량). 불변식: 그 품목에 연결된 입고 수량의 합과 같다.
     (org_id, purchase_order_id) -> purchasing_purchaseorder (org_id, id), (org_id, product_id) -> catalog_product (org_id, id) 복합 FK는 마이그레이션의 RunSQL이 건다.
     """
 

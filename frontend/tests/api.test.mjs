@@ -406,6 +406,16 @@ test("a RETURN_EXCEEDS_RETURNABLE problem carries the lines with their returnabl
   }
 });
 
+// 2.0 I-7: the 409 of a receipt linked to a purchase order line that asked for more than the line had left carries the quantity it has left now.
+test("a PO_RECEIPT_EXCEEDS_REMAINING problem carries the remaining quantity, and a wrong value drops it", () => {
+  const body = { code: "PO_RECEIPT_EXCEEDS_REMAINING", remaining: 90 };
+  assert.deepEqual(parseProblem(409, body), { code: "PO_RECEIPT_EXCEEDS_REMAINING", status: 409, remaining: 90 });
+  assert.deepEqual(parseProblem(409, { ...body, remaining: 0 }), { code: "PO_RECEIPT_EXCEEDS_REMAINING", status: 409, remaining: 0 });
+  for (const remaining of [undefined, null, "90", -1, 1.5]) {
+    assert.deepEqual(parseProblem(409, { ...body, remaining }), { code: "PO_RECEIPT_EXCEEDS_REMAINING", status: 409 }, JSON.stringify(remaining));
+  }
+});
+
 // 2.0 I-4 (E2-7): the ship's ORDER_STATE_CONFLICT lists every status it could have started from; the single-status conflicts do not carry the list.
 test("an ORDER_STATE_CONFLICT carries expected_statuses only when the server sent them as a list of text", () => {
   const body = { code: "ORDER_STATE_CONFLICT", expected_status: "CONFIRMED", current_status: "CLOSED", provided_version: 3, current_version: 4 };

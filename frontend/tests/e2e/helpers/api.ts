@@ -25,6 +25,16 @@ export const defaultUnitCost = 600;
 export type CustomerRow = { id: string; name: string; contact_name: string; contact_memo: string; is_active: boolean; created_at: string };
 // safety_stock과 is_low_stock은 2.0 I-2의 값이다(서버가 계산한다).
 export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number; safety_stock: number; is_low_stock: boolean };
+export type PurchaseOrderBody = {
+  id: string;
+  po_no: string;
+  status: string;
+  version: number;
+  supplier: { id: string; name: string };
+  lines: { id: string; product: Product; quantity: number; unit_cost: number; received_quantity: number; remaining_quantity: number }[];
+  total_amount: number;
+  receipts: { receipt_no: string; quantity: number }[];
+};
 export type OrderStatus = "DRAFT" | "CONFIRMED" | "PARTIALLY_SHIPPED" | "SHIPPED" | "CLOSED" | "CANCELLED";
 export type Order = {
   id: string;
@@ -329,8 +339,17 @@ export class ApiClient {
     return this.write(`suppliers/${supplierId}/`, { is_active: false }, "patch");
   }
 
-  async purchaseOrder(poId: string): Promise<{ id: string; po_no: string; status: string; version: number; supplier: { name: string }; lines: { quantity: number; unit_cost: number }[]; total_amount: number }> {
+  async purchaseOrder(poId: string): Promise<PurchaseOrderBody> {
     return this.read(`purchase-orders/${poId}/`);
+  }
+
+  // 2.0 I-7: 공급처를 고르고 품목을 담은 초안을 만들고 확정한다(승인 없이 바로 발주됨). 입고는 화면으로 한다.
+  async createOrderedPurchaseOrder(supplierId: string, lines: { productId: string; quantity: number; unitCost: number }[]): Promise<PurchaseOrderBody> {
+    const draft = await this.write<PurchaseOrderBody>("purchase-orders/", {
+      supplier_id: supplierId,
+      lines: lines.map((line) => ({ product_id: line.productId, quantity: line.quantity, unit_cost: line.unitCost })),
+    });
+    return this.write<PurchaseOrderBody>(`purchase-orders/${draft.id}/submit/`, { version: draft.version });
   }
 
   async deletePurchaseOrderDraft(po: { id: string; version: number }): Promise<unknown> {

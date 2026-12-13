@@ -127,11 +127,12 @@ RECEIPT_QUANTITY_MAX = 1_000_000
 
 
 def read_receipt_body(data):
-    """입고 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). (product_id: UUID, quantity: int, unit_cost: int 또는 None)를 돌려준다.
+    """입고 본문의 형식을 검증하고 정규화한다(저장 상태와 무관). (product_id: UUID, quantity: int, unit_cost: int 또는 None, purchase_order_line_id: UUID 또는 None)를 돌려준다.
 
     수량과 매입 단가(unit_cost, 1.0 기능 7, 정수 원)는 JSON 정수만 받는다. 불리언, 소수(5.0 포함), 문자열은 모두 거절한다.
     unit_cost가 없거나 null이면 여기서는 None으로 돌려주고 거절하지 않는다: 새 입고는 상품의 기본 매입가로 채우고 그것도 없으면 400이지만
     (ReceiptCreate의 work가 정한다), 단가 기능 전에 저장된 키의 재시도(옛 화면이 보낸 {product_id, quantity})는 work 앞에서 저장된 결과를 재생해야 한다.
+    purchase_order_line_id(2.0 I-7, 발주 품목 ID)도 선택이다. 없거나 null이면 발주 없는 입고이고(1-B) None으로 돌려준다.
     """
     if not isinstance(data, dict):
         raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
@@ -158,9 +159,16 @@ def read_receipt_body(data):
     if unit_cost is not None:
         unit_cost = check_unit_amount(unit_cost, "매입 단가", "/unit_cost", errors)
 
+    purchase_order_line_id = None
+    raw_line = data.get("purchase_order_line_id")
+    if raw_line is not None:
+        purchase_order_line_id = parse_uuid(raw_line) if isinstance(raw_line, str) else None
+        if purchase_order_line_id is None:
+            errors.append({"field": "/purchase_order_line_id", "message": "UUID 형식으로 입력하세요."})
+
     if errors:
         raise InvalidInput(errors)
-    return product_id, quantity, unit_cost
+    return product_id, quantity, unit_cost, purchase_order_line_id
 
 
 class ReceiptCreate(OrganizationScopedMixin, APIView):
@@ -168,14 +176,16 @@ class ReceiptCreate(OrganizationScopedMixin, APIView):
 
     def post(self, request, org_id):
         key = read_idempotency_key(request)
-        product_id, quantity, unit_cost = read_receipt_body(request.data)
+        product_id, quantity, unit_cost, purchase_order_line_id = read_receipt_body(request.data)
 
         def work():
             # 매입 단가를 생략하면(없음과 null이 같다) 상품의 기본 매입가를 쓰고(services.receive가 상품 행을 잠근 뒤 읽는다), 그것도 없으면 400이다.
             # 해석한 값은 입고 행과 저장되는 응답(unit_cost, amount)에 담긴다: 같은 키의 재시도는 work 앞에서 저장된 응답을 재생하므로
             # 그 사이에 기본 매입가가 바뀌어도 같은 결과다. 요청 본문의 해시는 보낸 그대로(단가 없음)라 단가 기능 전의 키 재시도도 재생된다.
             # 새 요청의 400은 저장되지 않는다.
-            result = services.receive(self.organization_id, self.membership, product_id, quantity, unit_cost)
+            result = services.receive(
+                self.organization_id, self.membership, product_id, quantity, unit_cost, purchase_order_line_id
+            )
             return 201, ReceiptSerializer(result).data
 
         return run_idempotent(
@@ -184,8 +194,13 @@ class ReceiptCreate(OrganizationScopedMixin, APIView):
             membership=self.membership,
             operation="receipts.create",
             target_key="collection",
-            # 단가가 있을 때만 해시에 담는다(주문 canonical_lines와 같다): 단가 기능 전에 저장된 키의 본문과 같은 해시다.
-            canonical={"product_id": str(product_id), "quantity": quantity, **({"unit_cost": unit_cost} if unit_cost is not None else {})},
+            # 단가와 발주 품목은 있을 때만 해시에 담는다(주문 canonical_lines와 같다): 단가 기능 전, 발주 연결 전에 저장된 키의 본문과 같은 해시다.
+            canonical={
+                "product_id": str(product_id),
+                "quantity": quantity,
+                **({"unit_cost": unit_cost} if unit_cost is not None else {}),
+                **({"purchase_order_line_id": str(purchase_order_line_id)} if purchase_order_line_id is not None else {}),
+            },
             work=work,
         )
 

@@ -5,6 +5,7 @@ from rest_framework import serializers
 from catalog.serializers import ProductSerializer
 from config.money import line_amount
 from config.serializer_fields import UtcDateTimeField
+from inventory.models import Receipt
 from inventory.serializers import ActorSerializer
 from purchasing.models import PurchaseOrder, PurchaseOrderLine
 
@@ -54,7 +55,12 @@ def po_detail_queryset(queryset=None):
     return queryset.select_related(
         "supplier", "created_by_user", "ordered_by_user", "cancelled_by_user", "closed_by_user"
     ).prefetch_related(
-        Prefetch("lines", queryset=PurchaseOrderLine.objects.select_related("product").order_by("position", "id"))
+        Prefetch("lines", queryset=PurchaseOrderLine.objects.select_related("product").order_by("position", "id")),
+        # 연결된 입고(2.0 I-7): 품목마다 그 품목을 채운 입고를 한 쿼리로 읽는다(품목 수와 무관).
+        Prefetch(
+            "lines__receipts",
+            queryset=Receipt.objects.select_related("received_by_user").order_by("received_at", "id"),
+        ),
     )
 
 
@@ -85,7 +91,7 @@ class PurchaseOrderLineSerializer(serializers.Serializer):
     # 발주 단가(정수 원)와 서버가 계산한 품목 금액(수량 x 단가).
     unit_cost = serializers.IntegerField(read_only=True)
     line_amount = serializers.SerializerMethodField()
-    # 입고 누계(연결 입고 I-7이 올린다, 지금은 항상 0)와 서버가 계산한 잔량(수량 - 입고 누계).
+    # 입고 누계(연결 입고 I-7이 올린다)와 서버가 계산한 잔량(수량 - 입고 누계).
     received_quantity = serializers.IntegerField(read_only=True)
     remaining_quantity = serializers.SerializerMethodField()
 
@@ -123,11 +129,35 @@ class PurchaseOrderDetailSerializer(serializers.Serializer):
     closed_at = UtcDateTimeField(read_only=True)
     closed_by = ActorSerializer(source="closed_by_user", read_only=True, allow_null=True)
     close_note = serializers.CharField(read_only=True, allow_null=True)
-    # 이력(DR-1 5층): 작성, 확정, 취소, 잔량 종료를 시각 오름차순으로 담는다. 입고(I-7)와 승인(I-8)은 그때 더한다.
+    # 연결된 입고(DR-1 4층, 2.0 I-7): 이 발주의 품목에 연결된 입고를 최근 순으로 담는다. 입고 단가가 발주 단가와 다르면 unit_cost_difference가 그 차이(정보용, 1-E)다.
+    receipts = serializers.SerializerMethodField()
+    # 이력(DR-1 5층): 작성, 확정, 입고, 취소, 잔량 종료를 시각 오름차순으로 담는다. 입고 행은 receipt(id, receipt_no, sku, quantity)를 더 담는다. 승인(I-8)은 그때 더한다.
     history = serializers.SerializerMethodField()
 
     def get_total_amount(self, purchase_order):
         return sum(line_amount(line.quantity, line.unit_cost) for line in purchase_order.lines.all())
+
+    def linked_receipts(self, purchase_order):
+        """(입고, 그 입고가 채운 품목)을 최근 순으로 돌려준다. po_detail_queryset이 미리 읽은 값을 쓴다."""
+        pairs = [(receipt, line) for line in purchase_order.lines.all() for receipt in line.receipts.all()]
+        pairs.sort(key=lambda pair: (pair[0].received_at, pair[0].id), reverse=True)
+        return pairs
+
+    def get_receipts(self, purchase_order):
+        field = UtcDateTimeField()
+        return [
+            {
+                "id": str(receipt.id),
+                "receipt_no": receipt.receipt_no,
+                "received_at": field.to_representation(receipt.received_at),
+                "received_by": ActorSerializer(receipt.received_by_user).data,
+                "product": ProductSerializer(line.product).data,
+                "quantity": receipt.quantity,
+                "unit_cost": receipt.unit_cost,
+                "unit_cost_difference": receipt.unit_cost - line.unit_cost,
+            }
+            for receipt, line in self.linked_receipts(purchase_order)
+        ]
 
     def get_history(self, purchase_order):
         actor = ActorSerializer
@@ -156,6 +186,22 @@ class PurchaseOrderDetailSerializer(serializers.Serializer):
                     "note": purchase_order.close_note,
                 }
             )
+        for receipt, line in self.linked_receipts(purchase_order):
+            events.append(
+                {
+                    "kind": "RECEIVED",
+                    "at": receipt.received_at,
+                    "by": receipt.received_by_user,
+                    "note": None,
+                    "receipt": {
+                        "id": str(receipt.id),
+                        "receipt_no": receipt.receipt_no,
+                        "sku": line.product.sku,
+                        "quantity": receipt.quantity,
+                    },
+                }
+            )
+        # 시각 오름차순이고 같은 시각이면 위에서 더한 순서를 지킨다(sort는 안정적이다).
         events.sort(key=lambda event: event["at"])
         field = UtcDateTimeField()
         return [
@@ -164,6 +210,7 @@ class PurchaseOrderDetailSerializer(serializers.Serializer):
                 "at": field.to_representation(event["at"]),
                 "by": actor(event["by"]).data,
                 "note": event["note"],
+                **({"receipt": event["receipt"]} if "receipt" in event else {}),
             }
             for event in events
         ]

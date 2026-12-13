@@ -39,6 +39,11 @@ function rawLine(n: number, quantity: number, unitCost: number, received = 0) {
   };
 }
 
+function rawReceipt(n: number, receiptNo: string, at: string, quantity: number, unitCost: number, difference: number) {
+  const line = rawLine(n, 0, 0);
+  return { id: `r-${n}`, receipt_no: receiptNo, received_at: at, received_by: actor, product: line.product, quantity, unit_cost: unitCost, unit_cost_difference: difference };
+}
+
 function detail(over: Record<string, unknown> = {}) {
   return {
     id: "po-1",
@@ -236,7 +241,7 @@ describe("초안 상세(편집)", () => {
 });
 
 describe("확정 뒤의 상세", () => {
-  test("발주됨(입고 0건): 대사 표(발주, 입고 누계, 잔량, 단가, 금액), 합계, 연결된 입고 빈 줄, 이력 최근 순, 보조 [발주 취소]뿐이다", async () => {
+  test("발주됨(입고 0건): 대사 표(발주, 입고 누계, 잔량, 단가, 금액), 합계, 연결된 입고 빈 줄, 이력 최근 순, 주 동작 [입고 등록]과 보조 [발주 취소]다", async () => {
     current = orderedBody();
     render(tree(<PurchaseOrderDetailPage poId="po-1" />));
     await screen.findByRole("heading", { level: 1, name: /발주 PO-2026-000038/ });
@@ -250,7 +255,86 @@ describe("확정 뒤의 상세", () => {
     expect(kinds).toEqual(["발주 확정", "작성"]);
     expect(history.textContent).toContain("합계 6,360,000원 (승인 불필요)");
     expect(screen.getByRole("button", { name: "발주 취소" })).toBeTruthy();
-    expect(document.querySelectorAll("[data-slot=button][data-variant=primary]").length).toBe(0);
+    expect(screen.getByRole("button", { name: "입고 등록" })).toBeTruthy();
+  });
+
+  test("[입고 등록]은 발주 id를 쿼리로 담아 S04(발주에서 입고)를 연다(DR-3)", async () => {
+    const user = userEvent.setup();
+    current = orderedBody();
+    render(tree(<PurchaseOrderDetailPage poId="po-1" />));
+    await user.click(await screen.findByRole("button", { name: "입고 등록" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(`/o/${orgId}/receipts/new?purchase_order=po-1`));
+  });
+
+  test("일부 입고: 마지막 입고 시각이 상태 줄에 있고 연결된 입고 표(최근 순, 단가 차이)와 이력의 입고 행(번호 링크)이 보인다", async () => {
+    current = orderedBody({
+      status: "PARTIALLY_RECEIVED",
+      version: 6,
+      lines: [rawLine(1, 1200, 3300, 1200), rawLine(2, 800, 3000, 150)],
+      receipts: [rawReceipt(2, "RC-2026-000418", "2026-12-12T07:22:00Z", 150, 3100, 100), rawReceipt(1, "RC-2026-000412", "2026-12-12T05:30:00Z", 1200, 3300, 0)],
+      history: [
+        { kind: "CREATED", at: "2026-12-12T00:10:00Z", by: actor, note: null },
+        { kind: "ORDERED", at: "2026-12-12T01:00:00Z", by: actor, note: null },
+        { kind: "RECEIVED", at: "2026-12-12T05:30:00Z", by: actor, note: null, receipt: { id: "r-1", receipt_no: "RC-2026-000412", sku: "MUG-350-CR", quantity: 1200 } },
+        { kind: "RECEIVED", at: "2026-12-12T07:22:00Z", by: actor, note: null, receipt: { id: "r-2", receipt_no: "RC-2026-000418", sku: "CNT-GLS-1L", quantity: 150 } },
+      ],
+    });
+    render(tree(<PurchaseOrderDetailPage poId="po-1" />));
+    await screen.findByRole("heading", { level: 1, name: /발주 PO-2026-000038/ });
+    expect(screen.getByText(/버전 6 · 마지막 입고/)).toBeTruthy();
+    const receipts = document.querySelector<HTMLElement>('[data-slot="po-receipts"]')!;
+    expect(within(receipts).getByText("2건")).toBeTruthy();
+    const rows = within(receipts).getAllByRole("row").slice(1);
+    expect(rows.map((row) => within(row).getAllByRole("cell")[0].textContent)).toEqual(["RC-2026-000418", "RC-2026-000412"]);
+    expect(within(rows[0]).getByText("(+100)")).toBeTruthy();
+    expect(within(rows[1]).queryByText(/\(/)).toBeNull();
+    expect(within(rows[0]).getByRole("link", { name: "RC-2026-000418" }).getAttribute("href")).toBe(`/o/${orgId}/inventory?sku=CNT-GLS-1L&product=p-2`);
+    const history = document.querySelector<HTMLElement>('[data-slot="po-history"]')!;
+    const kinds = within(history).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell")[1].textContent);
+    expect(kinds).toEqual(["입고", "입고", "발주 확정", "작성"]);
+    expect(within(history).getByRole("link", { name: "RC-2026-000418" })).toBeTruthy();
+    expect(history.textContent).toContain("CNT-GLS-1L 150개");
+    // 일부 입고의 주 동작은 [입고 등록]이고 보조는 [잔량 종료]다.
+    expect(screen.getByRole("button", { name: "입고 등록" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "잔량 종료" })).toBeTruthy();
+  });
+
+  test("입고 완료는 동작 버튼이 없고 마지막 입고 행 끝에 「잔량 0, 입고 완료」가 붙는다", async () => {
+    current = orderedBody({
+      status: "RECEIVED",
+      version: 6,
+      lines: [rawLine(1, 1200, 3300, 1200), rawLine(2, 800, 3000, 800)],
+      receipts: [rawReceipt(2, "RC-2026-000418", "2026-12-12T07:22:00Z", 800, 3000, 0), rawReceipt(1, "RC-2026-000412", "2026-12-12T05:30:00Z", 1200, 3300, 0)],
+      history: [
+        { kind: "CREATED", at: "2026-12-12T00:10:00Z", by: actor, note: null },
+        { kind: "ORDERED", at: "2026-12-12T01:00:00Z", by: actor, note: null },
+        { kind: "RECEIVED", at: "2026-12-12T05:30:00Z", by: actor, note: null, receipt: { id: "r-1", receipt_no: "RC-2026-000412", sku: "MUG-350-CR", quantity: 1200 } },
+        { kind: "RECEIVED", at: "2026-12-12T07:22:00Z", by: actor, note: null, receipt: { id: "r-2", receipt_no: "RC-2026-000418", sku: "CNT-GLS-1L", quantity: 800 } },
+      ],
+    });
+    render(tree(<PurchaseOrderDetailPage poId="po-1" />));
+    await screen.findByRole("heading", { level: 1, name: /발주 PO-2026-000038/ });
+    expect(screen.getByText(/버전 6 · 입고 완료/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "입고 등록" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "잔량 종료" })).toBeNull();
+    const history = document.querySelector<HTMLElement>('[data-slot="po-history"]')!;
+    expect(history.textContent?.match(/잔량 0, 입고 완료/g)).toHaveLength(1);
+    expect(within(history).getAllByRole("row")[1].textContent).toContain("CNT-GLS-1L 800개 → 잔량 0, 입고 완료");
+  });
+
+  test("S04에서 입고를 저장하고 돌아오면 서버 값으로 쓴 성공 알림이 한 번 보이고 쪽지는 지워진다", async () => {
+    current = orderedBody({ status: "PARTIALLY_RECEIVED", lines: [rawLine(1, 1200, 3300, 400), rawLine(2, 800, 3000)] });
+    sessionStorage.setItem(
+      "smartflow:po-receipt-flash",
+      JSON.stringify({ userId, orgId, purchaseOrderId: "po-1", receiptNo: "RC-2026-000418", sku: "MUG-350-CR", quantity: 400, remaining: 800, status: "PARTIALLY_RECEIVED", savedAt: Date.now() }),
+    );
+    render(tree(<PurchaseOrderDetailPage poId="po-1" />));
+    const alert = await screen.findByText("MUG-350-CR 400개를 입고했습니다");
+    const box = alert.closest("[data-slot=po-receipt-saved]") as HTMLElement;
+    expect(box.getAttribute("role")).toBe("status");
+    expect(box.textContent).toContain("RC-2026-000418 · 이 품목의 잔량은 800개입니다. 발주는 일부 입고 상태입니다.");
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(sessionStorage.getItem("smartflow:po-receipt-flash")).toBeNull();
   });
 
   test("[발주 취소]는 확인을 거쳐 POST cancel로 version을 보내고 취소됨 상세(다시 작성)로 바뀐다", async () => {

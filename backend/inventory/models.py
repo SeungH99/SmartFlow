@@ -52,8 +52,26 @@ class Receipt(models.Model):
     received_at = models.DateTimeField(db_default=Now())
     # 1.0 기능 7: 매입 단가(정수 원). 새 입고는 서비스와 API가 필수로 받는다. 기존 행은 NULL로 남는다.
     unit_cost = models.BigIntegerField(null=True)
+    # 2.0 기능 1(I-7): 이 입고가 채운 발주 품목(발주 없는 입고는 NULL, 1-B). 열 이름은 purchase_order_line_id이고 db_constraint=False라 Django는 단일 열 FK를 만들지 않는다.
+    # 무결성은 복합 FK receipt_org_product_po_line_fk(inventory 0013의 RunSQL)가 조직과 상품이 같은 품목만 가리키게 한다(MATCH SIMPLE이라 NULL이면 검사하지 않는다).
+    purchase_order_line = models.ForeignKey(
+        "purchasing.PurchaseOrderLine",
+        null=True,
+        on_delete=models.PROTECT,
+        db_constraint=False,
+        db_index=False,
+        related_name="receipts",
+    )
 
     class Meta:
+        indexes = [
+            # 발주 상세의 연결된 입고 목록과 복합 FK의 삭제 검사(발주 품목 삭제가 입고 전체를 읽지 않게 한다). 연결 입고만 담는다.
+            models.Index(
+                fields=["org", "purchase_order_line"],
+                condition=models.Q(purchase_order_line__isnull=False),
+                name="receipt_org_po_line_idx",
+            ),
+        ]
         constraints = [
             models.CheckConstraint(condition=models.Q(quantity__gte=1), name="receipt_quantity_positive"),
             models.CheckConstraint(

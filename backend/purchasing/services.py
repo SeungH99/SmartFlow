@@ -1,17 +1,18 @@
 """공급처와 발주 쓰기 서비스(2.0 기능 1, I-6). 모든 함수는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
 
-I-6은 작성, 수정, 삭제, 확정(submit), 취소, 잔량 종료만 다룬다. 입고 연결(I-7)과 승인(I-8)은 없고 확정(submit)은 바로 ORDERED로 간다.
-재고와 잔고, 원장은 건드리지 않는다.
+이 모듈은 작성, 수정, 삭제, 확정(submit), 취소, 잔량 종료를 다룬다. 승인(I-8)은 없고 확정(submit)은 바로 ORDERED로 간다.
+재고와 잔고, 원장은 건드리지 않는다. 연결 입고(I-7)가 만드는 PARTIALLY_RECEIVED, RECEIVED 전이는 purchasing.receiving이 inventory.services.receive 안에서 한다.
 
 상태 전이(2.0 계획 E2-13, 허용되지 않은 전이는 저장되는 409 PO_STATE_CONFLICT):
     DRAFT -> ORDERED(submit) | (삭제)
     ORDERED -> CANCELLED(cancel, 입고가 하나도 없을 때)
     PARTIALLY_RECEIVED -> CLOSED(close, 잔량 종료)
-    ORDERED -> PARTIALLY_RECEIVED | RECEIVED, PARTIALLY_RECEIVED -> RECEIVED 는 연결 입고(I-7)가 한다.
+    ORDERED -> PARTIALLY_RECEIVED | RECEIVED, PARTIALLY_RECEIVED -> RECEIVED 는 연결 입고(I-7, purchasing.receiving)가 한다.
 ORDERED에서 잔량 종료는 입고가 없으므로 취소만 된다.
 
 잠금 순서(2.0 계획 1절, E2-6): 키 행 -> 조직 행(번호를 만들거나 공급처 이름을 바꿀 때만) -> 발주 행(FOR UPDATE) -> 공급처 행 -> 상품 행(id 오름차순).
 발주를 만드는 쓰기는 조직 행 -> 공급처 행 -> 상품 행이고, 발주 행을 잡는 쓰기는 발주 행 -> 공급처 행 -> 상품 행이다. 거꾸로 잡는 경로는 없다.
+연결 입고는 조직 행 -> 발주 행 -> 발주 품목 행 -> 상품 행 -> 잔고 행이다. 취소와 잔량 종료도 발주 행을 잠그므로 입고와 겹치면 발주 행 잠금이 직렬화한다.
 """
 
 from django.db import IntegrityError, transaction

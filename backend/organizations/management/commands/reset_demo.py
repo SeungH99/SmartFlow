@@ -125,19 +125,28 @@ DEMO_SUPPLIERS = {
         ("신우상사(가상)", "남도윤", "", True),
     ),
 }
-# 발주: (상태, 공급처 이름, 품목 [(SKU, 수량)], 작성, 확정, 취소). 시각은 몇 시간 전이고 확정, 취소가 없으면 None이다. 단가는 DEMO_PRICES의 기본 매입가다.
-# 발주 번호가 시각 순서를 따르도록 작성이 이른 것(몇 시간 전이 큰 것)부터 적는다. 실제 서비스(create_purchase_order, submit_purchase_order, cancel_purchase_order)로 만든다. I-6에는 입고 연결(I-7)과 승인(I-8)이 없어
-# 초안, 발주됨(ORDERED), 취소됨만 둔다. 부분 입고, 승인 대기 발주는 그 이슈들이 더한다. 조직 a의 재고 부족 영역(BSK, MUG)을 채우는 발주를 보인다.
+# 발주: (상태, 공급처 이름, 품목 [(SKU, 수량)], 작성, 확정, 취소, 입고 [(SKU, 수량, 몇 시간 전)]). 시각은 몇 시간 전이고 확정, 취소가 없으면 None, 입고가 없으면 빈 튜플이다. 단가는 DEMO_PRICES의 기본 매입가다.
+# 발주 번호가 시각 순서를 따르도록 작성이 이른 것(몇 시간 전이 큰 것)부터 적는다. 실제 서비스(create_purchase_order, submit_purchase_order, cancel_purchase_order, 연결 입고 receive)로 만든다.
+# 입고가 있는 발주는 연결 입고(I-7)로 받고 상태는 서비스가 PARTIALLY_RECEIVED로 바꾼다. 승인 대기 발주는 I-8이 더한다. 조직 a의 재고 부족 영역(BSK, MUG)을 채우는 발주를 보인다.
+# 조직 a의 다온패브릭 발주가 부분 입고 시나리오다: PLW는 발주 수량 전부, TWL은 100개 중 40개를 받아 "1/2 품목 입고", 잔량 60개가 남는다(두 상품 모두 안전재고보다 충분해 재고 부족 영역은 그대로다).
 PURCHASE_ORDERS = {
     "a": (
-        (PurchaseOrderStatus.CANCELLED, "청명주방(가상)", (("PLT-26-WH", 40),), 100, 99, 90),
-        (PurchaseOrderStatus.ORDERED, "다온패브릭(가상)", (("PLW-5070-BG", 50), ("TWL-4080-GY", 100)), 70, 69, None),
-        (PurchaseOrderStatus.ORDERED, "한결도매(가상)", (("MUG-350-CR", 60), ("BSK-RTN-M", 20)), 40, 39, None),
-        (PurchaseOrderStatus.DRAFT, "청명주방(가상)", (("MUG-350-CR", 80), ("BSK-RTN-M", 20)), 8, None, None),
+        (PurchaseOrderStatus.CANCELLED, "청명주방(가상)", (("PLT-26-WH", 40),), 100, 99, 90, ()),
+        (
+            PurchaseOrderStatus.PARTIALLY_RECEIVED,
+            "다온패브릭(가상)",
+            (("PLW-5070-BG", 50), ("TWL-4080-GY", 100)),
+            70,
+            69,
+            None,
+            (("PLW-5070-BG", 50, 30), ("TWL-4080-GY", 40, 20)),
+        ),
+        (PurchaseOrderStatus.ORDERED, "한결도매(가상)", (("MUG-350-CR", 60), ("BSK-RTN-M", 20)), 40, 39, None, ()),
+        (PurchaseOrderStatus.DRAFT, "청명주방(가상)", (("MUG-350-CR", 80), ("BSK-RTN-M", 20)), 8, None, None, ()),
     ),
     "b": (
-        (PurchaseOrderStatus.ORDERED, "동원리빙(가상)", (("TWL-4080-GY", 60),), 50, 49, None),
-        (PurchaseOrderStatus.DRAFT, "신우상사(가상)", (("CUP-200-WH", 30),), 5, None, None),
+        (PurchaseOrderStatus.ORDERED, "동원리빙(가상)", (("TWL-4080-GY", 60),), 50, 49, None, ()),
+        (PurchaseOrderStatus.DRAFT, "신우상사(가상)", (("CUP-200-WH", 30),), 5, None, None, ()),
     ),
 }
 
@@ -265,7 +274,7 @@ class Command(BaseCommand):
         """데모 조직의 주문, 출고 건, 입고, 원장, 멱등 키를 지운다. FK가 모두 PROTECT라 참조하는 쪽부터 지운다.
 
         순서: 멱등 키, 원장(출고 건과 반품 건을 가리킨다), 반품 품목, 반품 건, 출고 품목, 출고 건, 입고, 발주 품목, 발주, 공급처, 주문 품목, 주문.
-        입고가 발주 품목을 가리키게 되면(I-7) 입고를 먼저 지워야 하므로 입고 다음에 둔다. 공급처는 이 명령이 만들므로 방문자가 만든 것까지 함께 지운다.
+        입고가 발주 품목을 가리키므로(I-7) 입고를 먼저 지워야 해서 입고 다음에 둔다. 공급처는 이 명령이 만들므로 방문자가 만든 것까지 함께 지운다.
         """
         IdempotencyRecord.objects.filter(org_id__in=org_ids).delete()
         StockMovement.objects.filter(org_id__in=org_ids).delete()
@@ -435,7 +444,7 @@ class Command(BaseCommand):
             suppliers[name] = Supplier.objects.create(
                 org_id=org_id, name=name, contact_name=contact_name, contact_memo=contact_memo, is_active=is_active
             )
-        for status, supplier_name, lines, created, ordered, cancelled in PURCHASE_ORDERS[key]:
+        for status, supplier_name, lines, created, ordered, cancelled, receipts in PURCHASE_ORDERS[key]:
             requested = [(products[normalize_sku(sku)].id, quantity, DEMO_PRICES[sku][1]) for sku, quantity in lines]
             with clock(ago(created)):
                 purchase_order = purchasing_services.create_purchase_order(
@@ -448,6 +457,12 @@ class Command(BaseCommand):
             if status == PurchaseOrderStatus.CANCELLED:
                 with clock(ago(cancelled)):
                     purchasing_services.cancel_purchase_order(org_id, stock, purchase_order.id, purchase_order.version, None)
+            for sku, quantity, hours in receipts:
+                product = products[normalize_sku(sku)]
+                line = PurchaseOrderLine.objects.get(org_id=org_id, purchase_order=purchase_order, product=product)
+                # 단가를 비워 발주 품목 단가(DEMO_PRICES의 기본 매입가)를 쓴다. 발주 상태는 서비스가 바꾼다.
+                with clock(ago(hours)):
+                    inventory_services.receive(org_id, stock, product.id, quantity, None, purchase_order_line_id=line.id)
 
     def build_history(self, key, org_id, now, stock, sales, products, customers):
         """지난 90일의 입고와 출고를 시각 순서로 만든다(history_plan). 입고는 stock 계정, 작성과 확정은 sales, 출고는 stock이 한다."""

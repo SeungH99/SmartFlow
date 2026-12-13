@@ -16,6 +16,7 @@ from config.serializer_fields import UtcDateTimeField
 from idempotency.service import DeterministicConflict
 from inventory.models import STOCK_LIMIT, MovementType, Receipt, StockBalance, StockMovement
 from organizations.models import Organization
+from purchasing import receiving
 
 RECEIPT_NO_PREFIX = "RC"
 
@@ -26,6 +27,9 @@ class ReceiveResult:
     product: Product
     balance: StockBalance
     movement: StockMovement
+    # 발주 연결 입고(2.0 I-7)일 때만 값이 있다: 입고 뒤의 발주와 입고한 발주 품목(받은 누계와 발주 상태가 이미 반영돼 있다).
+    purchase_order: object = None
+    purchase_order_line: object = None
 
 
 def next_receipt_no(organization_id, now):
@@ -36,7 +40,7 @@ def next_receipt_no(organization_id, now):
     return next_sequence_no(Receipt, "receipt_no", RECEIPT_NO_PREFIX, organization_id, now)
 
 
-def receive(organization_id, membership, product_id, quantity, unit_cost):
+def receive(organization_id, membership, product_id, quantity, unit_cost, purchase_order_line_id=None):
     """입고 한 건: Receipt 1행(매입 단가 unit_cost는 정수 원, 1.0 기능 7), RECEIPT 원장 1행, 잔고 on_hand 증가를 한 트랜잭션에 쓴다.
 
     - unit_cost가 None이면 상품의 기본 매입가(default_cost)로 채워 저장한다. 둘 다 없으면 400 INVALID_INPUT(/unit_cost, 아무것도 바꾸지 않음)이다.
@@ -44,16 +48,25 @@ def receive(organization_id, membership, product_id, quantity, unit_cost):
     - Organization 행을 FOR NO KEY UPDATE로 잠그고 입고 번호(RC-{YYYY}-{6자리})를 만든다. 잠금 순서는 조직 행, 상품 행, 잔고 행이다.
     - 잔고 행을 FOR UPDATE로 잠근다. 행이 없으면 거래 계약 위반이므로 500 STORAGE_INTEGRITY_ERROR다.
     - 결과 on_hand가 저장 상한을 넘으면 400 INVALID_INPUT(/quantity)이고 아무것도 바꾸지 않는다.
+    - purchase_order_line_id가 있으면(2.0 I-7 연결 입고) 조직 행 다음에 발주 행과 품목 행을 잠그고(purchasing.receiving), 발주가 입고를 받을 수 있는 상태이고
+      수량이 잔량 이하인지 확인한 뒤(아니면 저장되는 409 PO_STATE_CONFLICT, PO_RECEIPT_EXCEEDS_REMAINING) 입고 뒤에 품목의 입고 누계와 발주 상태를 바꾼다.
+      매입 단가의 기본값은 발주 품목 단가, 그다음 상품 기본 매입가다. 이 인수가 없으면 위의 경로와 완전히 같다(쿼리, 잠금 순서, 결과).
     """
     if membership.org_id != organization_id:
         raise ValueError("멤버십이 요청한 조직과 다릅니다.")
 
     # 잠금 순서: 조직 행 -> 상품 행 -> 잔고 행. 상품 행을 잠가 두면 같은 상품의 삭제와 겹쳐도 삭제가 먼저 끝난 뒤에는 404로 읽힌다.
     Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+    purchase_order = line = None
+    if purchase_order_line_id is not None:
+        # 잠금 순서: 조직 행 -> 발주 행 -> 발주 품목 행 -> 상품 행 -> 잔고 행.
+        purchase_order, line = receiving.lock_line_for_receipt(organization_id, purchase_order_line_id, product_id, quantity)
     product = Product.objects.select_for_update(no_key=True).filter(org_id=organization_id, id=product_id).first()
     if product is None:
         raise NotFound()
     # 상품 행을 잠근 뒤에 읽으므로, 기본 매입가를 고치는 요청과 겹쳐도 이 입고가 쓴 값이 저장된 값과 같다.
+    if unit_cost is None and line is not None:
+        unit_cost = line.unit_cost
     if unit_cost is None:
         unit_cost = product.default_cost
     if unit_cost is None:
@@ -79,6 +92,7 @@ def receive(organization_id, membership, product_id, quantity, unit_cost):
         unit_cost=unit_cost,
         received_by_user_id=membership.user_id,
         received_at=now,
+        purchase_order_line_id=None if line is None else line.id,
     )
     movement = StockMovement.objects.create(
         org_id=organization_id,
@@ -93,7 +107,16 @@ def receive(organization_id, membership, product_id, quantity, unit_cost):
     balance_rows.update(on_hand=new_on_hand, updated_at=now)
     balance.on_hand = new_on_hand
     balance.updated_at = now
-    return ReceiveResult(receipt=receipt, product=product, balance=balance, movement=movement)
+    if line is not None:
+        receiving.apply_receipt(organization_id, purchase_order, line, quantity, now)
+    return ReceiveResult(
+        receipt=receipt,
+        product=product,
+        balance=balance,
+        movement=movement,
+        purchase_order=purchase_order,
+        purchase_order_line=line,
+    )
 
 
 @dataclass
