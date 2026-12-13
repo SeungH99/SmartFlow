@@ -171,6 +171,7 @@ def without_request_id(problem):
         ("PO_STATE_CONFLICT", 409),
         ("PO_RECEIPT_EXCEEDS_REMAINING", 409),
         ("SUPPLIER_NAME_ALREADY_EXISTS", 409),
+        ("IMPORT_CONFLICT", 409),
         ("SHIP_QUANTITY_EXCEEDS_REMAINING", 409),
         ("RETURN_EXCEEDS_RETURNABLE", 409),
         ("PRODUCT_HAS_RESERVATION", 409),

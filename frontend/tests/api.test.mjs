@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
-import { apiFetch, apiWrite, parseProblem, problemCodes, setProblemListener } from "../lib/api.ts";
+import { apiFetch, apiUpload, apiWrite, parseProblem, problemCodes, setProblemListener } from "../lib/api.ts";
 
 let respond;
 let received;
@@ -484,4 +484,43 @@ test("a 409 UNIT_PRICE_REQUIRED carries the lines without a price; a malformed l
   });
   assert.deepEqual(parseProblem(409, { code: "UNIT_PRICE_REQUIRED", missing_prices: [{ line_id: 5 }] }), { code: "UNIT_PRICE_REQUIRED", status: 409 });
   assert.deepEqual(parseProblem(409, { code: "UNIT_PRICE_REQUIRED" }), { code: "UNIT_PRICE_REQUIRED", status: 409 });
+});
+
+// Value: protects=an excel upload goes out as multipart with the browser's own boundary, a fresh CSRF token and the idempotency key, and the check
+// (no key) sends none; fails_when=a JSON Content-Type is forced on the form, the key is dropped, or the file field is renamed.
+test("apiUpload posts the file as multipart with the CSRF token and the key when one is given", async () => {
+  serve(json(201, { kind: "products", created_count: 1 }));
+  const file = new File(["SKU,상품명\r\nA-1,가상"], "상품.csv", { type: "text/csv" });
+  assert.deepEqual(await apiUpload("/api/v1/organizations/o/products/import/", { origin: serverUrl, file, idempotencyKey: "virtual-key-9" }), {
+    kind: "success", status: 201, data: { kind: "products", created_count: 1 },
+  });
+  assert.deepEqual(received.map(({ method, url }) => [method, url]), [
+    ["GET", "/api/v1/auth/csrf/"],
+    ["POST", "/api/v1/organizations/o/products/import/"],
+  ]);
+  const post = received[1];
+  assert.equal(post.headers["x-csrftoken"], "virtual-token");
+  assert.equal(post.headers["idempotency-key"], "virtual-key-9");
+  assert.match(post.headers["content-type"], /^multipart\/form-data; boundary=/);
+  assert.match(post.body, /name="file"; filename="[^"]*"/);
+  assert.ok(post.body.includes("A-1,가상"));
+
+  serve(json(200, { kind: "products", dry_run: true }));
+  await apiUpload("/api/v1/organizations/o/products/import/?dry_run=1", { origin: serverUrl, file, fileName: "다른 이름.csv" });
+  assert.equal(received[1].headers["idempotency-key"], undefined);
+  assert.equal(received[1].url, "/api/v1/organizations/o/products/import/?dry_run=1");
+});
+
+test("apiUpload never posts when the CSRF token cannot be obtained and reads a problem body", async () => {
+  const file = new File(["x"], "a.csv");
+  serve(json(200, {}), json(500, { detail: "down" }));
+  assert.deepEqual(await apiUpload("/api/v1/x/import/", { origin: serverUrl, file }), { kind: "not-sent" });
+  assert.equal(received.length, 1);
+
+  serve(json(400, { code: "INVALID_INPUT", errors: [{ field: "/file", message: "머리글이 양식과 다릅니다.", code: "FILE_HEADER" }], error_count: 3, row_count: 9 }));
+  const result = await apiUpload("/api/v1/x/import/", { origin: serverUrl, file, idempotencyKey: "virtual-key-10" });
+  assert.equal(result.kind, "problem");
+  assert.deepEqual(result.problem, {
+    code: "INVALID_INPUT", status: 400, errors: [{ field: "/file", message: "머리글이 양식과 다릅니다.", code: "FILE_HEADER" }], errorCount: 3, rowCount: 9,
+  });
 });

@@ -645,6 +645,39 @@ export function parseMemberSecret(data: unknown): MemberSecret | null {
   return { member, temporaryPassword: password };
 }
 
+// 2.0 I-9 엑셀 일괄 등록. 검증(?dry_run=1)의 200 본문과 적용의 201 본문.
+export type ImportKind = "products" | "customers";
+// One row error: the file row (the header is row 1), the column header ("" when the error is about the row), and the sentence.
+export type ImportRowError = { row: number; column: string; message: string };
+export type ImportPreview = { kind: ImportKind; rowCount: number; createCount: number; errorCount: number; errors: ImportRowError[] };
+export type ImportResult = { kind: ImportKind; createdCount: number };
+
+function isImportKind(value: unknown): value is ImportKind {
+  return value === "products" || value === "customers";
+}
+
+function parseImportRowError(data: unknown): ImportRowError | null {
+  if (!isRecord(data) || !isCount(data.row) || typeof data.column !== "string" || !isText(data.message)) return null;
+  return { row: data.row, column: data.column, message: data.message };
+}
+
+export function parseImportPreview(data: unknown): ImportPreview | null {
+  if (!isRecord(data) || !isImportKind(data.kind) || data.dry_run !== true) return null;
+  if (!isCount(data.row_count) || !isCount(data.create_count) || !isCount(data.error_count) || !Array.isArray(data.errors)) return null;
+  const errors: ImportRowError[] = [];
+  for (const row of data.errors) {
+    const parsed = parseImportRowError(row);
+    if (!parsed) return null;
+    errors.push(parsed);
+  }
+  return { kind: data.kind, rowCount: data.row_count, createCount: data.create_count, errorCount: data.error_count, errors };
+}
+
+export function parseImportResult(data: unknown): ImportResult | null {
+  if (!isRecord(data) || !isImportKind(data.kind) || !isCount(data.created_count)) return null;
+  return { kind: data.kind, createdCount: data.created_count };
+}
+
 // The list envelope shared by every list endpoint. parseRow decides what a row is.
 export function parsePage<T>(data: unknown, parseRow: (row: unknown) => T | null): Page<T> | null {
   if (!isRecord(data) || !isCount(data.count) || !Array.isArray(data.results)) return null;
@@ -1002,7 +1035,8 @@ export type WriteActionName =
   | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "close-remaining" | "return" | "rewrite"
   | "product-create" | "product-update" | "product-delete" | "stock-adjust" | "customer-create" | "customer-update"
   | "supplier-create" | "supplier-update" | "po-create" | "po-update" | "po-delete" | "po-submit" | "po-approve" | "po-reject" | "po-withdraw" | "po-threshold" | "po-cancel" | "po-close"
-  | "member-create" | "member-update" | "member-reset-password";
+  | "member-create" | "member-update" | "member-reset-password"
+  | "product-import" | "customer-import";
 
 // Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
 // (D16): the stock screen, the order list, or the order's own detail.
@@ -1082,6 +1116,16 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
   },
   "customer-update": {
     label: "거래처 수정", method: "PATCH", path: (target) => `customers/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "customers",
+  },
+  // 2.0 I-9: 엑셀·CSV 일괄 등록(ERP-S18). 본문이 JSON이 아니라 multipart 파일이라 use-write의 저장 요청을 쓰지 않고 대화상자가 같은 키와 같은 파일을 메모리에 쥐고
+  // classifyWrite의 같은 표로 결과를 가른다(저장되는 409 IMPORT_CONFLICT의 재생도 이 표가 settled로 본다). 결과 확인은 같은 키로 같은 파일을 다시 보낸다.
+  "product-import": {
+    label: "일괄 등록", method: "POST", path: () => "products/import/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "products",
+  },
+  "customer-import": {
+    label: "일괄 등록", method: "POST", path: () => "customers/import/", recheck: "resend",
     leaveMarker: false, conflictDestination: "customers",
   },
   // 2.0 I-6: 공급처 등록과 수정(이름, 담당자, 연락처 메모, 사용 여부). 삭제는 없다. 결과 확인은 같은 키로 다시 보낸다.
@@ -1269,7 +1313,7 @@ function classifyFirst(result: ApiResult): Cell {
     case "problem": {
       const { problem } = result;
       if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit");
-      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "PO_STATE_CONFLICT", "STOCK_CHANGED", "SHIP_QUANTITY_EXCEEDS_REMAINING", "RETURN_EXCEEDS_RETURNABLE", "PO_RECEIPT_EXCEEDS_REMAINING")) {
+      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "PO_STATE_CONFLICT", "STOCK_CHANGED", "SHIP_QUANTITY_EXCEEDS_REMAINING", "RETURN_EXCEEDS_RETURNABLE", "PO_RECEIPT_EXCEEDS_REMAINING", "IMPORT_CONFLICT")) {
         return settled("business-conflict", "reread");
       }
       // User decision 2026-12-08 (SB-09-2 number 4): the first send found the key taken by another body. The stored
@@ -1318,6 +1362,9 @@ function classifyRecheck(result: ApiResult): Cell {
       // 2.0 I-7: the stored 409 of a linked receipt that asked for more than the line had left is replayed too. Nothing was received, so it is settled like the first answer:
       // the screen reads the purchase order again for the quantity that is left.
       if (matches(problem, 409, "PO_RECEIPT_EXCEEDS_REMAINING")) return settled("business-conflict", "reread");
+      // 2.0 I-9: the stored 409 of an excel import whose rows were taken between the check and the apply is replayed (the key and the file are the same). Nothing was
+      // written, so it is settled like the first answer: the dialog goes back to the first step and the list is read again.
+      if (matches(problem, 409, "IMPORT_CONFLICT")) return settled("business-conflict", "reread");
       // 2.0 I-6: the stored 409 of a supplier name that was taken is replayed. Nothing was saved, so the form is free as after the first send (the field's sentence shows).
       if (matches(problem, 409, "SUPPLIER_NAME_ALREADY_EXISTS")) return settled("rejected", "resubmit");
       // D16: the original request is on the server with another body. Show where it can be seen.

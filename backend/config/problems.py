@@ -140,6 +140,12 @@ PROBLEMS = {
         "이 조직에 같은 원본 주문번호의 주문이 있습니다(취소된 주문은 제외, 대소문자는 구분하지 않습니다).",
         "기존 주문을 확인하거나 원본 주문번호를 바꿔 다시 저장하세요.",
     ),
+    "IMPORT_CONFLICT": (
+        409,
+        "가져오기를 반영하지 못했습니다",
+        "파일을 확인하고 반영하는 사이에 다른 요청이 같은 SKU나 이름을 등록했습니다. 아무것도 반영하지 않았습니다.",
+        "파일을 다시 확인한 뒤 새 요청 키로 다시 반영하세요.",
+    ),
     "CUSTOMER_NAME_ALREADY_EXISTS": (
         409,
         "이미 사용 중인 거래처 이름입니다",
@@ -209,17 +215,17 @@ PROBLEMS = {
 }
 
 
-def problem_response(request, code, *, errors=None, extra=None, headers=None):
+def problem_response(request, code, *, errors=None, extra=None, headers=None, detail=None):
     """RFC 9457 문제 응답을 만든다.
 
     extra는 코드별 확장 필드(shortages, conflicts 등)다. 기본 필드와 겹치는 이름은 거부한다.
     """
-    status, title, detail, recovery = PROBLEMS[code]
+    status, title, default_detail, recovery = PROBLEMS[code]
     body = {
         "type": "urn:smartflow:problem:" + code.lower().replace("_", "-"),
         "title": title,
         "status": status,
-        "detail": detail,
+        "detail": detail or default_detail,
         "code": code,
         "request_id": request.request_id,
         "recovery": recovery,
