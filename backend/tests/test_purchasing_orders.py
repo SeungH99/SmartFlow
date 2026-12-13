@@ -1,7 +1,7 @@
 """2.0 I-6 발주 쓰기 API 검증: POST/GET purchase-orders/, GET/PATCH/DELETE purchase-orders/{id}/, POST submit/, cancel/, close/.
 
 가상 시드(seed_demo) 위에서 실제 PostgreSQL로 확인한다. 쓰기는 ADMIN과 WAREHOUSE이고 읽기는 모든 역할이다(1-H).
-I-6에는 입고 연결(I-7)과 승인(I-8)이 없다: submit은 바로 ORDERED이고, PARTIALLY_RECEIVED는 API로 도달하지 못해 테스트가 DB에 직접 만든다.
+승인(I-8)은 test_purchasing_approval.py가 다룬다: 이 파일의 조직은 승인 기준이 없어 submit이 바로 ORDERED다. PARTIALLY_RECEIVED는 이 파일에서 DB에 직접 만든다.
 동시성 테스트는 transaction=True와 별도 DB 연결(스레드)을 쓴다.
 """
 
@@ -43,6 +43,8 @@ PO_NO = re.compile(r"^PO-\d{4}-\d{6}$")
 DETAIL_KEYS = {
     "id", "po_no", "status", "version", "supplier", "note", "lines", "total_amount", "created_at", "created_by", "updated_at",
     "ordered_at", "ordered_by", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "history", "receipts",
+    "requires_approval", "approval_threshold", "submitted_at", "submitted_by", "approved_at", "approved_by", "self_approved",
+    "rejected_at", "rejected_by", "reject_note",
 }  # fmt: skip
 LIST_KEYS = {"id", "po_no", "status", "supplier", "total_amount", "line_count", "received_line_count", "updated_at"}
 
@@ -675,7 +677,7 @@ def test_list_counts_received_lines_and_paginates_with_a_keyset(warehouse):
 
 @pytest.mark.parametrize(
     "params, field",
-    [({"status": "ALL"}, "/status"), ({"status": "DRAFT,"}, "/status"), ({"status": "PENDING_APPROVAL"}, "/status"), ({"q": "a" * 201}, "/q")],
+    [({"status": "ALL"}, "/status"), ({"status": "DRAFT,"}, "/status"), ({"status": "pending_approval"}, "/status"), ({"q": "a" * 201}, "/q")],
 )
 def test_list_rejects_bad_query_params(warehouse, params, field):
     client, _ = warehouse

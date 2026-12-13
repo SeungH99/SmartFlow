@@ -61,6 +61,11 @@ export function canWritePurchasing(role: Role): boolean {
   return role === "ADMIN" || role === "WAREHOUSE";
 }
 
+// 발주 승인, 반려와 승인 기준 금액을 바꾸는 쓰기는 관리자만이다(2.0 I-8, 서버가 ROLE_REQUIRED로 막는다).
+export function canApprovePurchasing(role: Role): boolean {
+  return role === "ADMIN";
+}
+
 // 구성원 관리(구성원 추가, 역할 변경, 비활성, 비밀번호 재설정)는 관리자만 한다(1.0 계획 5절). 서버가 같은 역할로 한 번 더 막는다.
 export function canManageMembers(role: Role): boolean {
   return role === "ADMIN";

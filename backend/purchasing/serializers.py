@@ -7,7 +7,8 @@ from config.money import line_amount
 from config.serializer_fields import UtcDateTimeField
 from inventory.models import Receipt
 from inventory.serializers import ActorSerializer
-from purchasing.models import PurchaseOrder, PurchaseOrderLine
+from organizations.models import Organization
+from purchasing.models import PurchaseOrder, PurchaseOrderLine, PurchaseOrderStatus
 
 
 class SupplierRowSerializer(serializers.Serializer):
@@ -53,7 +54,19 @@ def po_detail_queryset(queryset=None):
     if queryset is None:
         queryset = PurchaseOrder.objects.all()
     return queryset.select_related(
-        "supplier", "created_by_user", "ordered_by_user", "cancelled_by_user", "closed_by_user"
+        "supplier",
+        "created_by_user",
+        "ordered_by_user",
+        "cancelled_by_user",
+        "closed_by_user",
+        "submitted_by_user",
+        "approved_by_user",
+        "rejected_by_user",
+    ).annotate(
+        # 초안의 승인 필요 여부를 미리 알리는 데 쓰는 조직의 지금 기준 금액(I-8). 쿼리를 늘리지 않으려고 서브쿼리로 같이 읽는다.
+        organization_threshold=Subquery(
+            Organization.objects.filter(id=OuterRef("org_id")).values("purchase_approval_threshold")
+        )
     ).prefetch_related(
         Prefetch("lines", queryset=PurchaseOrderLine.objects.select_related("product").order_by("position", "id")),
         # 연결된 입고(2.0 I-7): 품목마다 그 품목을 채운 입고를 한 쿼리로 읽는다(품목 수와 무관).
@@ -120,6 +133,20 @@ class PurchaseOrderDetailSerializer(serializers.Serializer):
     created_at = UtcDateTimeField(read_only=True)
     created_by = ActorSerializer(source="created_by_user", read_only=True)
     updated_at = UtcDateTimeField(read_only=True)
+    # 승인(2.0 I-8). requires_approval은 submit이 서버에서 판정해 저장한 값이다(승인 대기, 반려, 확정 이후). 초안은 저장된 값이 없으므로 조직의 지금 기준으로 미리 계산한 값이고
+    # (화면이 [승인 요청]과 [발주 확정] 중 무엇을 보일지의 라벨이다, 확정은 submit이 다시 판정한다), approval_threshold도 초안은 지금 기준이다.
+    requires_approval = serializers.SerializerMethodField()
+    approval_threshold = serializers.SerializerMethodField()
+    # 승인 요청(submit)의 시각과 행위자, 승인과 반려의 시각과 행위자, 반려 사유. 해당하지 않으면 null이다. 승인 필요 없이 바로 확정된 발주도 submitted_*가 있다.
+    submitted_at = UtcDateTimeField(read_only=True)
+    submitted_by = ActorSerializer(source="submitted_by_user", read_only=True, allow_null=True)
+    approved_at = UtcDateTimeField(read_only=True)
+    approved_by = ActorSerializer(source="approved_by_user", read_only=True, allow_null=True)
+    # 요청한 사람이 스스로 승인했는가(2-C "본인 승인"). 서버가 approved_by == submitted_by로 계산한다(화면이 판정하지 않는다). 승인 전에는 false다.
+    self_approved = serializers.SerializerMethodField()
+    rejected_at = UtcDateTimeField(read_only=True)
+    rejected_by = ActorSerializer(source="rejected_by_user", read_only=True, allow_null=True)
+    reject_note = serializers.CharField(read_only=True, allow_null=True)
     # 확정, 취소, 잔량 종료의 시각과 행위자(해당 상태가 아니면 null). 취소와 종결의 사유 메모는 선택이다.
     ordered_at = UtcDateTimeField(read_only=True)
     ordered_by = ActorSerializer(source="ordered_by_user", read_only=True, allow_null=True)
@@ -131,11 +158,29 @@ class PurchaseOrderDetailSerializer(serializers.Serializer):
     close_note = serializers.CharField(read_only=True, allow_null=True)
     # 연결된 입고(DR-1 4층, 2.0 I-7): 이 발주의 품목에 연결된 입고를 최근 순으로 담는다. 입고 단가가 발주 단가와 다르면 unit_cost_difference가 그 차이(정보용, 1-E)다.
     receipts = serializers.SerializerMethodField()
-    # 이력(DR-1 5층): 작성, 확정, 입고, 취소, 잔량 종료를 시각 오름차순으로 담는다. 입고 행은 receipt(id, receipt_no, sku, quantity)를 더 담는다. 승인(I-8)은 그때 더한다.
+    # 이력(DR-1 5층): 작성, 승인 요청, 승인, 반려, 확정, 입고, 취소, 잔량 종료를 시각 오름차순으로 담는다. 입고 행은 receipt(id, receipt_no, sku, quantity)를 더 담는다.
+    # 승인 요청(SUBMITTED)은 승인이 필요했던 발주에만 있고(승인 없이 바로 확정된 발주는 ORDERED 한 줄), 승인(APPROVED)은 self_approved를 더 담는다. 승인한 발주는 ORDERED 줄 없이 APPROVED가 확정이다.
     history = serializers.SerializerMethodField()
 
     def get_total_amount(self, purchase_order):
         return sum(line_amount(line.quantity, line.unit_cost) for line in purchase_order.lines.all())
+
+    def get_requires_approval(self, purchase_order):
+        if purchase_order.status == PurchaseOrderStatus.DRAFT:
+            threshold = purchase_order.organization_threshold
+            return threshold is not None and self.get_total_amount(purchase_order) > threshold
+        return purchase_order.requires_approval
+
+    def get_approval_threshold(self, purchase_order):
+        if purchase_order.status == PurchaseOrderStatus.DRAFT:
+            return purchase_order.organization_threshold
+        return purchase_order.approval_threshold
+
+    def get_self_approved(self, purchase_order):
+        return (
+            purchase_order.approved_by_user_id is not None
+            and purchase_order.approved_by_user_id == purchase_order.submitted_by_user_id
+        )
 
     def linked_receipts(self, purchase_order):
         """(입고, 그 입고가 채운 품목)을 최근 순으로 돌려준다. po_detail_queryset이 미리 읽은 값을 쓴다."""
@@ -164,7 +209,31 @@ class PurchaseOrderDetailSerializer(serializers.Serializer):
         events = [
             {"kind": "CREATED", "at": purchase_order.created_at, "by": purchase_order.created_by_user, "note": None}
         ]
-        if purchase_order.ordered_at is not None:
+        if purchase_order.submitted_at is not None and purchase_order.requires_approval:
+            events.append(
+                {"kind": "SUBMITTED", "at": purchase_order.submitted_at, "by": purchase_order.submitted_by_user, "note": None}
+            )
+        if purchase_order.approved_at is not None:
+            events.append(
+                {
+                    "kind": "APPROVED",
+                    "at": purchase_order.approved_at,
+                    "by": purchase_order.approved_by_user,
+                    "note": None,
+                    "self_approved": self.get_self_approved(purchase_order),
+                }
+            )
+        if purchase_order.rejected_at is not None:
+            events.append(
+                {
+                    "kind": "REJECTED",
+                    "at": purchase_order.rejected_at,
+                    "by": purchase_order.rejected_by_user,
+                    "note": purchase_order.reject_note,
+                }
+            )
+        # 승인한 발주는 승인이 확정이므로 ORDERED 줄을 따로 두지 않는다(같은 시각과 사람이다).
+        if purchase_order.ordered_at is not None and purchase_order.approved_at is None:
             events.append(
                 {"kind": "ORDERED", "at": purchase_order.ordered_at, "by": purchase_order.ordered_by_user, "note": None}
             )
@@ -211,6 +280,7 @@ class PurchaseOrderDetailSerializer(serializers.Serializer):
                 "by": actor(event["by"]).data,
                 "note": event["note"],
                 **({"receipt": event["receipt"]} if "receipt" in event else {}),
+                **({"self_approved": event["self_approved"]} if "self_approved" in event else {}),
             }
             for event in events
         ]

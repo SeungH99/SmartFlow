@@ -23,6 +23,8 @@ from config.pagination import _consistent_read
 from config.serializer_fields import UtcDateTimeField
 from inventory.models import MovementType, StockBalance, StockMovement
 from organizations.models import Role
+from purchasing.models import PurchaseOrder, PurchaseOrderStatus
+from purchasing.serializers import annotate_po_summary
 from sales.models import OrderStatus, SalesOrder
 from sales.serializers import annotate_order_summary
 
@@ -250,6 +252,27 @@ def awaiting_ship(org_id):
     return {"count": orders.count(), "rows": _order_rows(orders.order_by("confirmed_at", "id"), "awaiting_ship")}
 
 
+def pending_approval(org_id):
+    """승인 대기 발주(PENDING_APPROVAL, 2.0 I-8): 요청이 오래된 순. 금액이 있어 ADMIN에게만 보낸다(영역 자체가 ADMIN의 응답에만 있다).
+
+    행: 발주 id와 번호, 공급처 이름, 합계(서버가 Σ 수량 x 단가로 계산), 요청한 사람의 표시 이름, 요청 시각.
+    """
+    orders = PurchaseOrder.objects.filter(org_id=org_id, status=PurchaseOrderStatus.PENDING_APPROVAL)
+    page = annotate_po_summary(orders.select_related("supplier", "submitted_by_user").order_by("submitted_at", "id"))[:AREA_ROWS]
+    rows = [
+        {
+            "id": str(order.id),
+            "po_no": order.po_no,
+            "supplier_name": order.supplier.name,
+            "total_amount": order.total_amount,
+            "requested_by": order.submitted_by_user.get_full_name() or order.submitted_by_user.username,
+            "submitted_at": _utc.to_representation(order.submitted_at),
+        }
+        for order in page
+    ]
+    return {"count": orders.count(), "rows": rows}
+
+
 def drafts(org_id):
     """초안 주문, 최근 변경 순."""
     orders = SalesOrder.objects.filter(org_id=org_id, status=OrderStatus.DRAFT)
@@ -348,6 +371,9 @@ def build_dashboard(org_id, role, period, request_id):
             )
 
         areas = {}
+        if role == Role.ADMIN:
+            # 승인 대기 발주(2.0 I-8, 계획 X-2 b)는 ADMIN의 응답에만 있다. 화면이 영역 순서를 정한다(ADMIN은 승인 대기가 맨 앞).
+            areas["pending_approval"] = section("pending_approval", lambda: pending_approval(org_id))
         if role in (Role.ADMIN, Role.WAREHOUSE):
             areas["awaiting_ship"] = section("awaiting_ship", lambda: awaiting_ship(org_id))
         # 영역 순서는 화면(S09)이 역할별로 정한다. 재고 부족은 모든 역할이 본다(2.0 기능 3).

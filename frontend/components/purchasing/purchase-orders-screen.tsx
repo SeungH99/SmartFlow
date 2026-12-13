@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { useNarrow } from "@/components/use-narrow";
 import { apiFetch, type Problem } from "@/lib/api";
-import { canWritePurchasing } from "@/lib/auth";
+import { canApprovePurchasing, canWritePurchasing } from "@/lib/auth";
 import { parsePurchaseOrderPage, type Page, type PurchaseOrderSummary } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import { readFailureCause, type ReadFailureKind } from "@/lib/inventory";
@@ -29,12 +29,13 @@ import {
   purchaseOrdersTotalPath,
 } from "@/lib/purchasing";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { ApprovalThresholdDialog } from "./approval-threshold-dialog";
 import { PurchaseOrdersTable } from "./purchase-orders-table";
 
 // ERP-S15 발주 목록 (화면정의서 ERP-S15, SB-ERP-S15-1440, -1440-states, -390). 주문 목록(ERP-S05)과 같은 읽기 규칙이다: 첫 읽기는 서버가 하고
 // 주소의 status, q, cursor가 목록 상태이며, 사람이 시작한 읽기는 aria-busy를 달고 300ms가 넘으면 스켈레톤을 보인다. 검색은 입력이 멈춘 250ms 뒤에 보낸다.
 // 쓰기 역할(관리자, 창고 담당)에는 [발주 만들기]가 있고 영업 담당은 읽기만 한다. 발주가 하나도 없을 때는 머리의 버튼을 숨기고 빈 상태의 버튼 하나만 둔다
-// (accent 버튼은 한 화면에 하나). [승인 기준]과 승인 대기, 반려 필터는 승인(I-8)이 더한다.
+// (accent 버튼은 한 화면에 하나). 2.0 I-8: 관리자에게만 머리의 [승인 기준](보조 버튼, 390px에서는 [발주 만들기] 아래 전폭)이 있고 승인 대기와 반려 필터가 더해졌다.
 
 export type PurchaseOrdersInitialRead = {
   // When the server read it (epoch ms).
@@ -81,6 +82,9 @@ export function PurchaseOrdersScreen({ initialState, initial }: Props) {
   const { organization } = useShell();
   const orgId = organization.id;
   const canWrite = canWritePurchasing(organization.role);
+  const canApprove = canApprovePurchasing(organization.role);
+  const [thresholdOpen, setThresholdOpen] = useState(false);
+  const thresholdButton = useRef<HTMLButtonElement>(null);
   const schema = purchaseOrderListSchema;
   const scope = useQueryScope();
   const toast = useToast();
@@ -201,10 +205,35 @@ export function PurchaseOrdersScreen({ initialState, initial }: Props) {
     </Button>
   );
 
+  // [승인 기준]은 관리자에게만 있다(서버가 PATCH를 ADMIN만 받는다). 발주 만들기 왼쪽의 보조 버튼이고 390px에서는 아래 줄 전폭이다.
+  const thresholdTrigger = (className?: string) => (
+    <Button ref={thresholdButton} type="button" className={className} onClick={() => setThresholdOpen(true)}>
+      승인 기준
+    </Button>
+  );
+  const headActions =
+    !narrow && (canApprove || (canWrite && !showEmptyCreate)) ? (
+      <div className="flex items-center gap-2">
+        {canApprove && thresholdTrigger()}
+        {canWrite && !showEmptyCreate && createButton()}
+      </div>
+    ) : undefined;
+
   return (
     <div className="flex min-w-0 flex-col gap-6 max-md:gap-4">
-      <PageHead title="발주" actions={canWrite && !narrow && !showEmptyCreate ? createButton() : undefined} />
+      <PageHead title="발주" actions={headActions} />
       {canWrite && narrow && !showEmptyCreate && createButton("w-full")}
+      {canApprove && narrow && thresholdTrigger("w-full")}
+      {canApprove && (
+        <ApprovalThresholdDialog
+          open={thresholdOpen}
+          onOpenChange={setThresholdOpen}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            thresholdButton.current?.focus();
+          }}
+        />
+      )}
 
       <FilterBar
         search={{

@@ -71,7 +71,7 @@ export function supplierLeaveSummary(mode: "create" | "edit", input: Pick<Suppli
 // ERP-S15 발주 목록
 
 // 상태 필터는 한 번에 하나다. 「발주됨」은 ORDERED(일부 입고 포함) 전부라 입고를 기다리는 발주를 모아 보는 필터다(SB-ERP-S15-1440 3번).
-// 승인 대기와 반려(I-8)는 그때 더한다.
+// 순서는 SB-ERP-S15-1440-dialog의 필터 줄이다: 전체 · 초안 · 승인 대기 · 발주됨 · 입고 완료 · 반려 · 종결 · 취소됨(2.0 I-8이 승인 대기와 반려를 더했다).
 export const purchaseOrderOrderedFilter = "ORDERED,PARTIALLY_RECEIVED";
 
 export const purchaseOrderListSchema: ListSchema = {
@@ -79,7 +79,7 @@ export const purchaseOrderListSchema: ListSchema = {
   search: "q",
   filters: {
     status: {
-      allowed: ["DRAFT", purchaseOrderOrderedFilter, "RECEIVED", "CLOSED", "CANCELLED", "ALL"],
+      allowed: ["DRAFT", "PENDING_APPROVAL", purchaseOrderOrderedFilter, "RECEIVED", "REJECTED", "CLOSED", "CANCELLED", "ALL"],
       fallback: "ALL",
       omitFromApi: ["ALL"],
     },
@@ -89,8 +89,10 @@ export const purchaseOrderListSchema: ListSchema = {
 export const purchaseOrderStatusOptions = [
   { value: "ALL", label: "전체" },
   { value: "DRAFT", label: "초안" },
+  { value: "PENDING_APPROVAL", label: "승인 대기" },
   { value: purchaseOrderOrderedFilter, label: "발주됨" },
   { value: "RECEIVED", label: "입고 완료" },
+  { value: "REJECTED", label: "반려" },
   { value: "CLOSED", label: "종결" },
   { value: "CANCELLED", label: "취소됨" },
 ] as const;
@@ -124,20 +126,27 @@ export function purchaseOrderPath(orgId: string, purchaseOrderId: string): strin
   return `${base(orgId)}purchase-orders/${encodeURIComponent(purchaseOrderId)}/`;
 }
 
-// 입고 진행 열의 글자(SB-ERP-S15-1440 6번): 입고 대상이 아닌 상태(초안, 취소됨)는 null(「-」)이다. 숫자는 서버 값이다.
+// 입고 대상이 아닌 상태: 초안, 승인 대기, 반려, 취소됨(승인 대기와 반려와 취소된 발주는 대사 대상이 아니다, 2.0 계획 8절).
+export function isNotReceivable(status: PurchaseOrderStatus): boolean {
+  return status === "DRAFT" || status === "PENDING_APPROVAL" || status === "REJECTED" || status === "CANCELLED";
+}
+
+// 입고 진행 열의 글자(SB-ERP-S15-1440 6번): 입고 대상이 아닌 상태는 null(「-」)이다. 숫자는 서버 값이다.
 export function receivingProgress(row: Pick<PurchaseOrderSummary, "status" | "lineCount" | "receivedLineCount">): string | null {
-  if (row.status === "DRAFT" || row.status === "CANCELLED") return null;
+  if (isNotReceivable(row.status)) return null;
   return `${row.receivedLineCount}/${row.lineCount} 품목 입고`;
 }
 
 // 390px 행의 둘째 줄: 「입고 2/5」, 입고 대상이 아니면 「입고 없음」(SB-ERP-S15-390).
 export function receivingProgressShort(row: Pick<PurchaseOrderSummary, "status" | "lineCount" | "receivedLineCount">): string {
-  if (row.status === "DRAFT" || row.status === "CANCELLED") return "입고 없음";
+  if (isNotReceivable(row.status)) return "입고 없음";
   return `입고 ${row.receivedLineCount}/${row.lineCount}`;
 }
 
 // 배지가 되는 값: 일부 입고(PARTIALLY_RECEIVED)는 배지가 아니라 「발주됨」이 남는다(X-1 b).
-export function purchaseOrderBadgeStatus(status: PurchaseOrderStatus): "DRAFT" | "ORDERED" | "RECEIVED" | "CLOSED" | "CANCELLED" {
+export function purchaseOrderBadgeStatus(
+  status: PurchaseOrderStatus,
+): "DRAFT" | "PENDING_APPROVAL" | "REJECTED" | "ORDERED" | "RECEIVED" | "CLOSED" | "CANCELLED" {
   return status === "PARTIALLY_RECEIVED" ? "ORDERED" : status;
 }
 
@@ -298,7 +307,16 @@ export function poLeaveSummary(lineCount: number): string {
 
 // 이력의 한 줄(SB-ERP-S16-1440-closed 7번): 구분, 내용. 숫자는 서버 값(합계, 잔량)이다.
 export function historyKindLabel(kind: PurchaseOrderEventKind): string {
-  return { CREATED: "작성", ORDERED: "발주 확정", RECEIVED: "입고", CANCELLED: "취소", CLOSED: "잔량 종료" }[kind];
+  return {
+    CREATED: "작성",
+    SUBMITTED: "승인 요청",
+    APPROVED: "승인",
+    REJECTED: "반려",
+    ORDERED: "발주 확정",
+    RECEIVED: "입고",
+    CANCELLED: "취소",
+    CLOSED: "잔량 종료",
+  }[kind];
 }
 
 // 입고 행의 내용은 입고 번호(링크로 그린다)가 앞에 오고 뒤는 「SKU n개」다(SB-ERP-S16-1440-partial 7번).
@@ -308,9 +326,18 @@ export function historyReceiptText(receipt: { sku: string; quantity: number }): 
 
 export function historyContent(
   event: { kind: PurchaseOrderEventKind; note: string | null; receipt?: { sku: string; quantity: number } },
-  detail: Pick<PurchaseOrderDetail, "totalAmount" | "lines">,
+  detail: Pick<PurchaseOrderDetail, "totalAmount" | "lines"> & Partial<Pick<PurchaseOrderDetail, "approvalThreshold">>,
 ): string {
   if (event.kind === "CREATED") return "초안 저장";
+  // 승인 요청: 요청 때 저장된 기준을 쓴다(그 뒤 기준을 바꿔도 이 줄은 그대로다). 합계는 서버 값이다.
+  if (event.kind === "SUBMITTED") {
+    const threshold = detail.approvalThreshold;
+    return threshold == null
+      ? `합계 ${formatCount(detail.totalAmount)}원`
+      : `합계 ${formatCount(detail.totalAmount)}원 (승인 기준 ${formatCount(threshold)}원 초과)`;
+  }
+  if (event.kind === "APPROVED") return "승인 → 발주됨";
+  if (event.kind === "REJECTED") return event.note ? `사유: ${event.note}` : "반려";
   if (event.kind === "RECEIVED") return event.receipt ? historyReceiptText(event.receipt) : "";
   if (event.kind === "ORDERED") return `합계 ${formatCount(detail.totalAmount)}원 (승인 불필요)`;
   if (event.kind === "CANCELLED") return event.note ?? "입고가 없어 발주를 취소했습니다";
@@ -430,4 +457,39 @@ export function takePoReceiptFlash(
   if (flash.userId !== who.userId || flash.orgId !== who.orgId) return null;
   if (who.now - flash.savedAt > poReceiptFlashTtlMs || flash.savedAt > who.now + 60_000) return null;
   return flash;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 발주 승인 (2.0 I-8, SB-ERP-S15-1440-dialog, S16-1440-pending, -reject, -rejected)
+
+// 승인 기준 금액(조직 설정) 읽기와 저장 경로. 값은 정수 원이고 null은 승인 없음이다.
+export function purchaseApprovalPath(orgId: string): string {
+  return `${base(orgId)}settings/purchase-approval/`;
+}
+
+// 서버가 받는 상한(backend organizations/models.py MAX_PURCHASE_APPROVAL_THRESHOLD, 발주 합계의 최대).
+export const purchaseApprovalMax = 2_000_000_000_000_000;
+export const thresholdInvalidMessage = "숫자만 입력하세요(예: 5,000,000)";
+
+// 금액 칸의 글자를 값으로 바꾼다: 비면 null(승인 없음), 쉼표는 뺀다. 숫자가 아니거나 음수이거나 상한을 넘으면 ok:false(문장은 칸 아래에 쓴다).
+export function parseThresholdInput(text: string): { ok: true; value: number | null } | { ok: false; message: string } {
+  const trimmed = text.trim();
+  if (trimmed === "") return { ok: true, value: null };
+  if (!/^\d{1,3}(,\d{3})*$|^\d+$/.test(trimmed)) return { ok: false, message: thresholdInvalidMessage };
+  const value = Number(trimmed.replaceAll(",", ""));
+  if (!Number.isSafeInteger(value) || value > purchaseApprovalMax) return { ok: false, message: thresholdInvalidMessage };
+  return { ok: true, value };
+}
+
+// 금액 칸에 채울 글자(천 단위 쉼표, 승인 없음은 빈 칸).
+export function thresholdInputText(value: number | null): string {
+  return value === null ? "" : formatCount(value);
+}
+
+// 반려 사유(필수, 서버 상한 200자).
+export const rejectNoteMaxLength = 200;
+export const rejectNoteRequiredMessage = "반려 사유를 입력하세요";
+
+export function rejectBody(version: number, note: string): { version: number; note: string } {
+  return { version, note: note.trim() };
 }

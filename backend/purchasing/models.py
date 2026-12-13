@@ -16,6 +16,8 @@ MAX_CONTACT_MEMO_LENGTH = 500
 MAX_PO_NOTE = 200
 MAX_CANCEL_NOTE = 200
 MAX_CLOSE_NOTE = 200
+# 반려 사유(필수)의 상한(글자 수, 2.0 I-8).
+MAX_REJECT_NOTE = 200
 
 
 class Supplier(models.Model):
@@ -48,12 +50,16 @@ class Supplier(models.Model):
 
 
 class PurchaseOrderStatus(models.TextChoices):
-    """발주 상태(2.0 계획 E2-13). I-6은 승인 전 여섯 값만 쓴다. PENDING_APPROVAL(승인 대기)과 REJECTED(반려)는 I-8이 더한다.
+    """발주 상태(2.0 계획 E2-13). PENDING_APPROVAL(승인 대기)과 REJECTED(반려)는 I-8이 더했다.
 
     PARTIALLY_RECEIVED(일부 입고)와 RECEIVED(입고 완료)는 연결 입고(I-7, POST receipts/의 purchase_order_line_id)가 만든다. 값과 제약은 I-6부터 있다.
     """
 
     DRAFT = "DRAFT"
+    # 합계가 조직의 승인 기준을 넘어 승인을 기다리는 발주(I-8). 품목과 단가를 고칠 수 없고 입고도 받지 않는다.
+    PENDING_APPROVAL = "PENDING_APPROVAL"
+    # 승인자가 반려한 발주(I-8). 종결이다(고치지 않고 [다시 작성]으로 새 초안을 만든다).
+    REJECTED = "REJECTED"
     ORDERED = "ORDERED"
     PARTIALLY_RECEIVED = "PARTIALLY_RECEIVED"
     RECEIVED = "RECEIVED"
@@ -63,11 +69,57 @@ class PurchaseOrderStatus(models.TextChoices):
     CANCELLED = "CANCELLED"
 
 
+def _none(*names):
+    """주어진 nullable 열이 모두 NULL이라는 조건."""
+    return models.Q(**{f"{name}__isnull": True for name in names})
+
+
+def _set(*names):
+    """주어진 nullable 열이 모두 NULL이 아니라는 조건."""
+    return models.Q(**{f"{name}__isnull": False for name in names})
+
+
+_CANCEL = ("cancelled_at", "cancelled_by_user", "cancel_note")
+_CLOSE = ("closed_at", "closed_by_user", "close_note")
+_ORDERED = ("ordered_at", "ordered_by_user")
+_APPROVED = ("approved_at", "approved_by_user")
+_REJECTED = ("rejected_at", "rejected_by_user", "reject_note")
+_SUBMITTED = ("submitted_at", "submitted_by_user")
+
+# 상태별 열 조합(2.0 I-8이 승인 열을 더해 다시 썼다). note는 선택이라 어느 상태에서나 NULL일 수 있고, cancel_note와 close_note도 각 상태에서만 값을 가질 수 있다.
+# - DRAFT: 요청한 적이 없다(철회하면 요청 열을 비운다). 확정, 승인, 반려, 취소, 종결 열이 모두 비어 있다.
+# - PENDING_APPROVAL: 요청했고 승인이 필요하다(requires_approval = true). 확정, 승인, 반려, 취소, 종결 열이 비어 있다.
+# - REJECTED: 요청했고 승인이 필요했고 반려 시각, 사람, 사유가 있다. 확정, 승인, 취소, 종결 열이 비어 있다.
+# - ORDERED, PARTIALLY_RECEIVED, RECEIVED, CLOSED, CANCELLED: 요청하고 확정됐다. 승인이 필요했으면 승인 열이 있고(승인 = 확정, 두 시각과 사람이 같다) 필요하지 않았으면 비어 있다. 반려 열은 비어 있다.
+#   CLOSED는 종결 시각과 사람이 있고 취소 열이 비어 있다. CANCELLED는 취소 시각과 사람이 있고 종결 열이 비어 있다. 나머지 셋은 둘 다 비어 있다.
+# requires_approval에도 IS NOT NULL을 적는다(불리언 비교가 NULL이면 CHECK가 통과하므로).
+_ORDERED_BRANCH = _set("requires_approval", *_SUBMITTED, *_ORDERED) & _none(*_REJECTED) & (
+    (models.Q(requires_approval=True) & _set(*_APPROVED)) | (models.Q(requires_approval=False) & _none(*_APPROVED))
+)
+PURCHASE_ORDER_STATE_COLUMNS = (
+    models.Q(
+        status="DRAFT",
+        requires_approval__isnull=True,
+        approval_threshold__isnull=True,
+    )
+    & _none(*_SUBMITTED, *_ORDERED, *_APPROVED, *_REJECTED, *_CANCEL, *_CLOSE)
+    | models.Q(status="PENDING_APPROVAL", requires_approval=True)
+    & _set("requires_approval", *_SUBMITTED)
+    & _none(*_ORDERED, *_APPROVED, *_REJECTED, *_CANCEL, *_CLOSE)
+    | models.Q(status="REJECTED", requires_approval=True)
+    & _set("requires_approval", "rejected_at", "rejected_by_user", "reject_note", *_SUBMITTED)
+    & _none(*_ORDERED, *_APPROVED, *_CANCEL, *_CLOSE)
+    | models.Q(status__in=["ORDERED", "PARTIALLY_RECEIVED", "RECEIVED"]) & _ORDERED_BRANCH & _none(*_CANCEL, *_CLOSE)
+    | models.Q(status="CLOSED") & _ORDERED_BRANCH & _set("closed_at", "closed_by_user") & _none(*_CANCEL)
+    | models.Q(status="CANCELLED") & _ORDERED_BRANCH & _set("cancelled_at", "cancelled_by_user") & _none(*_CLOSE)
+)
+
+
 class PurchaseOrder(models.Model):
     """발주(2.0 기능 1). 번호는 PO-{UTC 연도}-{6자리}이고 조직별, 해마다 1부터다(config.numbering). 번호를 만드는 쓰기는 조직 행을 먼저 잠근다.
 
     복합 FK는 마이그레이션의 RunSQL이 건다: (org_id, supplier_id) -> purchasing_supplier (org_id, id), 그리고 작성자·발주 확정자·취소한 사람·종결한 사람은
-    (org_id, <열>_user_id) -> organizations_membership (org_id, user_id)다.
+    (org_id, <열>_user_id) -> organizations_membership (org_id, user_id)다. 승인 요청자, 승인자, 반려한 사람(I-8)도 같다.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -91,6 +143,17 @@ class PurchaseOrder(models.Model):
     closed_at = models.DateTimeField(null=True)
     closed_by_user = models.ForeignKey(User, null=True, on_delete=models.PROTECT, related_name="+")
     close_note = models.CharField(max_length=MAX_CLOSE_NOTE, null=True)
+    # 승인(2.0 I-8). submit이 서버에서 판정하고 저장한다: requires_approval(합계가 기준을 초과했는가)와 그 때의 기준 금액(approval_threshold, 기준이 없었으면 NULL).
+    # 이후 기준 금액을 바꿔도 이미 낸 요청은 바뀌지 않는다(계획 2-B). 철회로 DRAFT가 되면 이 여섯 열(submitted_*, requires_approval, approval_threshold)은 비운다.
+    requires_approval = models.BooleanField(null=True)
+    approval_threshold = models.BigIntegerField(null=True)
+    submitted_at = models.DateTimeField(null=True)
+    submitted_by_user = models.ForeignKey(User, null=True, on_delete=models.PROTECT, related_name="+")
+    approved_at = models.DateTimeField(null=True)
+    approved_by_user = models.ForeignKey(User, null=True, on_delete=models.PROTECT, related_name="+")
+    rejected_at = models.DateTimeField(null=True)
+    rejected_by_user = models.ForeignKey(User, null=True, on_delete=models.PROTECT, related_name="+")
+    reject_note = models.CharField(max_length=MAX_REJECT_NOTE, null=True)
 
     class Meta:
         constraints = [
@@ -101,58 +164,8 @@ class PurchaseOrder(models.Model):
                 condition=models.Q(status__in=PurchaseOrderStatus.values), name="purchase_order_status_valid"
             ),
             models.CheckConstraint(condition=models.Q(version__gte=1), name="purchase_order_version_positive"),
-            # 상태별 시각과 사람 열의 조합(ERD 10절). 모든 nullable 열에 IS NULL/IS NOT NULL을 적어 NULL이 검사를 통과시키지 않게 한다.
-            # DRAFT는 확정된 적이 없다. ORDERED, PARTIALLY_RECEIVED, RECEIVED는 확정됐고 종료 열이 비어 있다.
-            # CLOSED는 확정됐고 종결 시각과 사람이 있고 취소 열이 비어 있다. CANCELLED는 확정됐고(취소는 ORDERED에서만 한다) 취소 시각과 사람이 있고 종결 열이 비어 있다.
-            # note는 선택이라 어느 상태에서나 NULL일 수 있고, cancel_note와 close_note도 선택이라 각 상태에서만 값을 가질 수 있다.
-            # I-8이 PENDING_APPROVAL, REJECTED와 승인 열을 더하면서 이 제약을 다시 쓴다.
-            models.CheckConstraint(
-                condition=(
-                    models.Q(
-                        status="DRAFT",
-                        ordered_at__isnull=True,
-                        ordered_by_user__isnull=True,
-                        cancelled_at__isnull=True,
-                        cancelled_by_user__isnull=True,
-                        cancel_note__isnull=True,
-                        closed_at__isnull=True,
-                        closed_by_user__isnull=True,
-                        close_note__isnull=True,
-                    )
-                    | models.Q(
-                        status__in=["ORDERED", "PARTIALLY_RECEIVED", "RECEIVED"],
-                        ordered_at__isnull=False,
-                        ordered_by_user__isnull=False,
-                        cancelled_at__isnull=True,
-                        cancelled_by_user__isnull=True,
-                        cancel_note__isnull=True,
-                        closed_at__isnull=True,
-                        closed_by_user__isnull=True,
-                        close_note__isnull=True,
-                    )
-                    | models.Q(
-                        status="CLOSED",
-                        ordered_at__isnull=False,
-                        ordered_by_user__isnull=False,
-                        cancelled_at__isnull=True,
-                        cancelled_by_user__isnull=True,
-                        cancel_note__isnull=True,
-                        closed_at__isnull=False,
-                        closed_by_user__isnull=False,
-                    )
-                    | models.Q(
-                        status="CANCELLED",
-                        ordered_at__isnull=False,
-                        ordered_by_user__isnull=False,
-                        cancelled_at__isnull=False,
-                        cancelled_by_user__isnull=False,
-                        closed_at__isnull=True,
-                        closed_by_user__isnull=True,
-                        close_note__isnull=True,
-                    )
-                ),
-                name="purchase_order_state_columns",
-            ),
+            # 상태별 시각과 사람 열의 조합(ERD 10절). 모든 nullable 열에 IS NULL/IS NOT NULL을 적어 NULL이 검사를 통과시키지 않게 한다. 규칙은 PURCHASE_ORDER_STATE_COLUMNS 위의 설명을 따른다.
+            models.CheckConstraint(condition=PURCHASE_ORDER_STATE_COLUMNS, name="purchase_order_state_columns"),
             models.CheckConstraint(
                 condition=models.Q(note__isnull=True) | models.Q(GreaterThanOrEqual(Length("note"), 1)),
                 name="purchase_order_note_not_blank",

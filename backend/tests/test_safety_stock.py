@@ -533,7 +533,7 @@ def test_every_role_gets_the_area_and_the_other_areas_are_unchanged(dashboard):
     stock(RUG, 0, 0, safety_stock=9)
 
     for username, expected in (
-        ("admin-a", {"awaiting_ship", "low_stock", "out_of_stock", "drafts"}),
+        ("admin-a", {"pending_approval", "awaiting_ship", "low_stock", "out_of_stock", "drafts"}),
         ("sales-a", {"low_stock", "out_of_stock", "drafts"}),
         ("warehouse-a", {"awaiting_ship", "low_stock", "out_of_stock"}),
     ):

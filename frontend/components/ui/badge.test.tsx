@@ -10,6 +10,8 @@ const expected: Record<Exclude<Status, "ACTIVE" | "INACTIVE" | "DEACTIVATED">, s
   CLOSED: "종결",
   CANCELLED: "취소됨",
   ORDERED: "발주됨",
+  PENDING_APPROVAL: "승인 대기",
+  REJECTED: "반려",
   RECEIVED: "입고 완료",
   AVAILABLE: "판매 가능",
   OUT_OF_STOCK: "판매 불가",
@@ -119,4 +121,15 @@ test("취소됨은 초안과 같은 중립 색이고 원 안의 ×로 구분한�
   expect(cancelled.className).not.toMatch(/danger/);
   expect(cancelled.querySelector("svg")!.getAttribute("data-glyph")).toBe("circle-x");
   expect(draft.querySelector("svg")!.getAttribute("data-glyph")).toBe("dashed-circle");
+});
+
+// 2.0 I-8(SB 상태 배지 값): 승인 대기는 warning 색에 원 + 가로선, 반려는 danger 색에 원 + ×다(새 색, 새 글리프 없음). 반려와 취소됨은 같은 글리프이고 색으로 갈린다.
+test("승인 대기는 warning 색의 원 + 가로선이고 반려는 danger 색의 원 + ×다", () => {
+  render(<><StatusBadge status="PENDING_APPROVAL" /><StatusBadge status="REJECTED" /></>);
+  const pending = document.querySelector<HTMLElement>('[data-status="PENDING_APPROVAL"]')!;
+  const rejected = document.querySelector<HTMLElement>('[data-status="REJECTED"]')!;
+  for (const name of ["bg-warning-bg", "text-warning-text", "border-warning-border"]) expect(pending.className).toContain(name);
+  for (const name of ["bg-danger-bg", "text-danger-text", "border-danger-border"]) expect(rejected.className).toContain(name);
+  expect(pending.querySelector("svg")!.getAttribute("data-glyph")).toBe("circle-minus");
+  expect(rejected.querySelector("svg")!.getAttribute("data-glyph")).toBe("circle-x");
 });

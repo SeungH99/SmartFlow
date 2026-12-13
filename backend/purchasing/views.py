@@ -3,6 +3,7 @@ import unicodedata
 from django.db.models import Q
 from rest_framework.exceptions import NotFound
 from rest_framework.generics import ListAPIView, RetrieveAPIView
+from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from config.api_exceptions import InvalidInput
@@ -11,7 +12,7 @@ from config.pagination import DATETIME, UUID, Keyset, KeysetPagination
 from config.query_params import is_storable_text, parse_uuid, read_search_text
 from idempotency.service import read_idempotency_key, run_idempotent
 from organizations.access import ANY_ROLE, OrganizationScopedMixin
-from organizations.models import Role
+from organizations.models import MAX_PURCHASE_APPROVAL_THRESHOLD, Role
 from purchasing import services
 from purchasing.models import (
     MAX_CANCEL_NOTE,
@@ -19,6 +20,7 @@ from purchasing.models import (
     MAX_CONTACT_MEMO_LENGTH,
     MAX_CONTACT_NAME_LENGTH,
     MAX_PO_NOTE,
+    MAX_REJECT_NOTE,
     MAX_SUPPLIER_NAME_LENGTH,
     PurchaseOrder,
     PurchaseOrderStatus,
@@ -37,6 +39,9 @@ from sales.views import check_version, pointer, read_cancel_body, read_version_b
 
 # 공급처와 발주의 쓰기는 입고 담당과 같은 ADMIN, WAREHOUSE다(2.0 계획 1-H). 읽기는 모든 역할이다(SALES는 읽기만).
 PURCHASE_WRITE_ROLES = (Role.ADMIN, Role.WAREHOUSE)
+# 승인, 반려, 승인 기준 금액을 바꾸는 쓰기는 ADMIN만이다(2.0 I-8). 승인 기준은 ADMIN과 WAREHOUSE가 읽는다(작성자가 승인 요청 여부를 미리 알 수 있게).
+APPROVAL_ROLES = (Role.ADMIN,)
+APPROVAL_SETTING_READ_ROLES = (Role.ADMIN, Role.WAREHOUSE)
 
 SUPPLIER_KEYSET = Keyset("suppliers", (("created_at", DATETIME), ("id", UUID)), descending=True)
 PURCHASE_ORDER_KEYSET = Keyset("purchase_orders", (("updated_at", DATETIME), ("id", UUID)), descending=True)
@@ -338,7 +343,7 @@ def read_po_status_filter(raw):
                 [
                     {
                         "field": "/status",
-                        "message": "DRAFT, ORDERED, PARTIALLY_RECEIVED, RECEIVED, CLOSED, CANCELLED 중 하나 이상을 쉼표로 이어 입력하세요.",
+                        "message": "DRAFT, PENDING_APPROVAL, REJECTED, ORDERED, PARTIALLY_RECEIVED, RECEIVED, CLOSED, CANCELLED 중 하나 이상을 쉼표로 이어 입력하세요.",
                     }
                 ]
             )
@@ -464,7 +469,7 @@ class PurchaseOrderDetail(OrganizationScopedMixin, RetrieveAPIView):
 
 
 class PurchaseOrderSubmit(OrganizationScopedMixin, APIView):
-    """POST purchase-orders/{id}/submit/: DRAFT 발주를 확정해 ORDERED로 바꾼다(I-6은 승인이 없어 바로 ORDERED)."""
+    """POST purchase-orders/{id}/submit/: DRAFT 발주를 확정하거나 승인을 요청한다. 서버가 합계를 승인 기준과 견줘 ORDERED 또는 PENDING_APPROVAL로 보낸다(I-8)."""
 
     allowed_roles = PURCHASE_WRITE_ROLES
 
@@ -540,5 +545,162 @@ class PurchaseOrderClose(OrganizationScopedMixin, APIView):
             operation="purchase_orders.close",
             target_key=str(purchase_order_id),
             canonical={"version": version, "note": note},
+            work=work,
+        )
+
+
+def read_po_action_context(view, po_id):
+    """승인, 반려, 철회가 같이 쓰는 경로 확인: 발주 ID 형식(404)과 현재 조직에 있는지(404, 키를 저장하지 않는다)."""
+    purchase_order_id = read_po_id(po_id)
+    if not PurchaseOrder.objects.filter(org_id=view.organization_id, id=purchase_order_id).exists():
+        raise NotFound()
+    return purchase_order_id
+
+
+class PurchaseOrderApprove(OrganizationScopedMixin, APIView):
+    """POST purchase-orders/{id}/approve/: PENDING_APPROVAL 발주를 승인해 ORDERED로 바꾼다. ADMIN만이고 본문은 version뿐이다. 요청한 사람이 승인해도 된다(2-C)."""
+
+    allowed_roles = APPROVAL_ROLES
+
+    def post(self, request, org_id, po_id):
+        key = read_idempotency_key(request)
+        version = read_version_body(request.data)
+        purchase_order_id = read_po_action_context(self, po_id)
+
+        def work():
+            services.approve_purchase_order(self.organization_id, self.membership, purchase_order_id, version)
+            return 200, po_detail_body(self.organization_id, purchase_order_id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="purchase_orders.approve",
+            target_key=str(purchase_order_id),
+            canonical={"version": version},
+            work=work,
+        )
+
+
+def read_reject_body(data):
+    """반려 본문 {"version": n, "note": "..."}을 검증한다. 사유(note)는 필수이고 앞뒤 공백을 뺀 글자 수가 1 이상 MAX_REJECT_NOTE 이하다(400 /note)."""
+    version, note = read_cancel_body(data, MAX_REJECT_NOTE)
+    if note is None:
+        raise InvalidInput([{"field": "/note", "message": "반려 사유를 입력하세요."}])
+    return version, note
+
+
+class PurchaseOrderReject(OrganizationScopedMixin, APIView):
+    """POST purchase-orders/{id}/reject/: PENDING_APPROVAL 발주를 반려해 REJECTED로 바꾼다. ADMIN만이고 본문은 version과 필수 note(반려 사유)다."""
+
+    allowed_roles = APPROVAL_ROLES
+
+    def post(self, request, org_id, po_id):
+        key = read_idempotency_key(request)
+        version, note = read_reject_body(request.data)
+        purchase_order_id = read_po_action_context(self, po_id)
+
+        def work():
+            services.reject_purchase_order(self.organization_id, self.membership, purchase_order_id, version, note)
+            return 200, po_detail_body(self.organization_id, purchase_order_id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="purchase_orders.reject",
+            target_key=str(purchase_order_id),
+            canonical={"version": version, "note": note},
+            work=work,
+        )
+
+
+class PurchaseOrderWithdraw(OrganizationScopedMixin, APIView):
+    """POST purchase-orders/{id}/withdraw/: PENDING_APPROVAL 발주를 철회해 DRAFT로 되돌린다(2-E). 작성 역할(ADMIN, WAREHOUSE)이고 본문은 version뿐이다."""
+
+    allowed_roles = PURCHASE_WRITE_ROLES
+
+    def post(self, request, org_id, po_id):
+        key = read_idempotency_key(request)
+        version = read_version_body(request.data)
+        purchase_order_id = read_po_action_context(self, po_id)
+
+        def work():
+            services.withdraw_purchase_order(self.organization_id, purchase_order_id, version)
+            return 200, po_detail_body(self.organization_id, purchase_order_id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="purchase_orders.withdraw",
+            target_key=str(purchase_order_id),
+            canonical={"version": version},
+            work=work,
+        )
+
+
+# ---------- 승인 기준 금액 ----------
+
+
+def read_threshold_body(data):
+    """승인 기준 금액 본문 {"purchase_approval_threshold": 정수 원 또는 null}을 검증한다. null은 승인 없음이다. 키는 필수이고 다른 키는 400이다."""
+    if not isinstance(data, dict):
+        raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
+    errors = [
+        {"field": pointer(key), "message": "허용하지 않는 항목입니다."}
+        for key in data
+        if key != "purchase_approval_threshold"
+    ]
+    field = "/purchase_approval_threshold"
+    value = None
+    if "purchase_approval_threshold" not in data:
+        errors.append({"field": field, "message": "승인 기준 금액을 입력하세요. 승인 없이 쓰려면 null을 보내세요."})
+    else:
+        raw = data["purchase_approval_threshold"]
+        if raw is not None:
+            if type(raw) is not int:
+                errors.append({"field": field, "message": "승인 기준 금액은 원 단위 정수로 입력하세요."})
+            elif not 0 <= raw <= MAX_PURCHASE_APPROVAL_THRESHOLD:
+                errors.append(
+                    {
+                        "field": field,
+                        "message": f"승인 기준 금액은 0 이상 {MAX_PURCHASE_APPROVAL_THRESHOLD:,} 이하로 입력하세요.",
+                    }
+                )
+            else:
+                value = raw
+    if errors:
+        raise InvalidInput(errors)
+    return value
+
+
+def approval_setting_body(threshold):
+    return {"purchase_approval_threshold": threshold}
+
+
+class PurchaseApprovalSetting(OrganizationScopedMixin, APIView):
+    """GET settings/purchase-approval/(ADMIN, WAREHOUSE), PATCH(ADMIN만): 조직의 발주 승인 기준 금액. null은 승인 없음이다(2-A)."""
+
+    allowed_roles = APPROVAL_SETTING_READ_ROLES
+    method_roles = {"GET": APPROVAL_SETTING_READ_ROLES, "PATCH": APPROVAL_ROLES}
+
+    def get(self, request, org_id):
+        return Response(approval_setting_body(services.read_approval_threshold(self.organization_id)))
+
+    def patch(self, request, org_id):
+        key = read_idempotency_key(request)
+        threshold = read_threshold_body(request.data)
+
+        def work():
+            return 200, approval_setting_body(services.update_approval_threshold(self.organization_id, threshold))
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="settings.purchase_approval.update",
+            target_key="purchase-approval",
+            canonical={"purchase_approval_threshold": threshold},
             work=work,
         )

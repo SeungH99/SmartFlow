@@ -386,7 +386,8 @@ describe("20건 한도", () => {
     expect(rowBox(120).checked).toBe(false);
     expect(barStatus()).toContain("20건 선택");
     expect(await screen.findByText("한 번에 20건까지 출고할 수 있습니다")).toBeTruthy();
-  });
+    // 행 20개를 하나씩 누르는 테스트라 기본 5초가 부하가 있는 PC에서 간헐적으로 모자랐다(2.0 I-8에서 확인).
+  }, 30_000);
 
   test("머리 체크박스는 앞의 20건까지만 고르고 안내를 보이며, 다시 누르면 지운다", async () => {
     setRows(many);

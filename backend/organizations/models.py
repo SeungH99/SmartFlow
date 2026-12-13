@@ -11,9 +11,28 @@ class User(AbstractUser):
     must_change_password = models.BooleanField(default=False, db_default=False)
 
 
+# 발주 승인 기준 금액의 상한(원). 발주 합계의 최대(품목 수 20 x 수량 1,000,000 x 단가 100,000,000 = 2 x 10^15)와 같다.
+MAX_PURCHASE_APPROVAL_THRESHOLD = 2_000_000_000_000_000
+
+
 class Organization(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=200)
+    # 발주 승인 기준 금액(2.0 I-8, 계획 2-A·E2-14). 발주 합계가 이 금액을 넘으면(초과, 같으면 아님) 승인이 필요하다. NULL은 승인 없음이다.
+    # 배포 창에 돌 수 있는 이전 코드가 이 열을 이름 짓지 않고 조직을 INSERT해도 NULL이라 통과한다.
+    purchase_approval_threshold = models.BigIntegerField(null=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(purchase_approval_threshold__isnull=True)
+                | (
+                    models.Q(purchase_approval_threshold__gte=0)
+                    & models.Q(purchase_approval_threshold__lte=MAX_PURCHASE_APPROVAL_THRESHOLD)
+                ),
+                name="organization_purchase_approval_threshold_range",
+            ),
+        ]
 
 
 class Role(models.TextChoices):

@@ -412,7 +412,8 @@ def test_areas_by_role(get):
     sales = get("sales-a").json()["areas"]
     warehouse = get("warehouse-a").json()["areas"]
 
-    assert set(admin) == {"awaiting_ship", "low_stock", "out_of_stock", "drafts"}
+    # 승인 대기 발주 영역(2.0 I-8)은 ADMIN의 응답에만 있다.
+    assert set(admin) == {"pending_approval", "awaiting_ship", "low_stock", "out_of_stock", "drafts"}
     assert set(sales) == {"low_stock", "out_of_stock", "drafts"}
     assert set(warehouse) == {"awaiting_ship", "low_stock", "out_of_stock"}
 
@@ -593,7 +594,7 @@ def test_query_count_does_not_grow_with_the_data(browser, seeded):
         assert browser.get(URL_A, {"period": "90"}).status_code == 200
 
     assert len(large) == len(small)
-    assert len(large) <= 31  # 세션, 사용자, 멤버십, 집계 6곳과 영역 격리용 SAVEPOINT 쌍(27건이었다. 재고 부족 영역이 쿼리 둘과 SAVEPOINT 쌍을 더해 31건이다)
+    assert len(large) <= 35  # 세션, 사용자, 멤버십, 집계 6곳과 영역 격리용 SAVEPOINT 쌍(27건이었다. 재고 부족 영역이 쿼리 둘과 SAVEPOINT 쌍을 더해 31건, ADMIN의 승인 대기 영역(2.0 I-8)이 쿼리 둘과 SAVEPOINT 쌍을 더해 35건이다)
 
 
 # ---------- 2.0 I-5 반품: 순매출(7-E, E2-12) ----------
