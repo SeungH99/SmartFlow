@@ -33,6 +33,8 @@ from organizations.management.commands.seed_demo import (
     DEMO_SAFETY_STOCK,
 )
 from organizations.models import Membership, Organization, User
+from purchasing import services as purchasing_services
+from purchasing.models import PurchaseOrder, PurchaseOrderLine, PurchaseOrderStatus, Supplier
 from sales import services as sales_services
 from sales.models import OrderLine, OrderReturn, OrderReturnLine, OrderStatus, ReturnReason, SalesOrder, Shipment, ShipmentLine
 
@@ -103,6 +105,39 @@ RETURNS = {
     ),
     "b": (
         (("orders", 0), (("CUP-200-WH", 3),), 60, ReturnReason.CHANGE_OF_MIND, None),
+    ),
+}
+
+
+# 2.0 기능 1(I-6): 공급처와 발주. 공급처는 시드가 아니라 이 명령이 만든다(seed_demo는 거래처까지만 채운다). 이름은 조직 안에서 유일하다.
+# (이름, 담당자, 연락처 메모, 사용 여부). 화면설계서의 공급처 장과 같은 이름을 쓴다.
+DEMO_SUPPLIERS = {
+    "a": (
+        ("새벽물산(가상)", "윤태오", "주 2회 입고, 월요일 오전에 발주 마감", True),
+        ("다온패브릭(가상)", "한지안", "최소 발주 수량 100개", True),
+        ("한결도매(가상)", "서도하", "", True),
+        ("청명주방(가상)", "임채원", "대금은 월말 정산", True),
+        ("제일포장(가상)", "조하람", "거래 종료 예정, 신규 발주 자제", False),
+        ("미래텍스(가상)", "강이서", "", True),
+    ),
+    "b": (
+        ("동원리빙(가상)", "백서준", "주문은 화요일까지 접수", True),
+        ("신우상사(가상)", "남도윤", "", True),
+    ),
+}
+# 발주: (상태, 공급처 이름, 품목 [(SKU, 수량)], 작성, 확정, 취소). 시각은 몇 시간 전이고 확정, 취소가 없으면 None이다. 단가는 DEMO_PRICES의 기본 매입가다.
+# 발주 번호가 시각 순서를 따르도록 작성이 이른 것(몇 시간 전이 큰 것)부터 적는다. 실제 서비스(create_purchase_order, submit_purchase_order, cancel_purchase_order)로 만든다. I-6에는 입고 연결(I-7)과 승인(I-8)이 없어
+# 초안, 발주됨(ORDERED), 취소됨만 둔다. 부분 입고, 승인 대기 발주는 그 이슈들이 더한다. 조직 a의 재고 부족 영역(BSK, MUG)을 채우는 발주를 보인다.
+PURCHASE_ORDERS = {
+    "a": (
+        (PurchaseOrderStatus.CANCELLED, "청명주방(가상)", (("PLT-26-WH", 40),), 100, 99, 90),
+        (PurchaseOrderStatus.ORDERED, "다온패브릭(가상)", (("PLW-5070-BG", 50), ("TWL-4080-GY", 100)), 70, 69, None),
+        (PurchaseOrderStatus.ORDERED, "한결도매(가상)", (("MUG-350-CR", 60), ("BSK-RTN-M", 20)), 40, 39, None),
+        (PurchaseOrderStatus.DRAFT, "청명주방(가상)", (("MUG-350-CR", 80), ("BSK-RTN-M", 20)), 8, None, None),
+    ),
+    "b": (
+        (PurchaseOrderStatus.ORDERED, "동원리빙(가상)", (("TWL-4080-GY", 60),), 50, 49, None),
+        (PurchaseOrderStatus.DRAFT, "신우상사(가상)", (("CUP-200-WH", 30),), 5, None, None),
     ),
 }
 
@@ -229,7 +264,8 @@ class Command(BaseCommand):
     def delete_activity(self, org_ids):
         """데모 조직의 주문, 출고 건, 입고, 원장, 멱등 키를 지운다. FK가 모두 PROTECT라 참조하는 쪽부터 지운다.
 
-        순서: 멱등 키, 원장(출고 건과 반품 건을 가리킨다), 반품 품목, 반품 건, 출고 품목, 출고 건, 입고, 주문 품목, 주문.
+        순서: 멱등 키, 원장(출고 건과 반품 건을 가리킨다), 반품 품목, 반품 건, 출고 품목, 출고 건, 입고, 발주 품목, 발주, 공급처, 주문 품목, 주문.
+        입고가 발주 품목을 가리키게 되면(I-7) 입고를 먼저 지워야 하므로 입고 다음에 둔다. 공급처는 이 명령이 만들므로 방문자가 만든 것까지 함께 지운다.
         """
         IdempotencyRecord.objects.filter(org_id__in=org_ids).delete()
         StockMovement.objects.filter(org_id__in=org_ids).delete()
@@ -238,6 +274,9 @@ class Command(BaseCommand):
         ShipmentLine.objects.filter(org_id__in=org_ids).delete()
         Shipment.objects.filter(org_id__in=org_ids).delete()
         Receipt.objects.filter(org_id__in=org_ids).delete()
+        PurchaseOrderLine.objects.filter(org_id__in=org_ids).delete()
+        PurchaseOrder.objects.filter(org_id__in=org_ids).delete()
+        Supplier.objects.filter(org_id__in=org_ids).delete()
         OrderLine.objects.filter(org_id__in=org_ids).delete()
         SalesOrder.objects.filter(org_id__in=org_ids).delete()
 
@@ -380,12 +419,35 @@ class Command(BaseCommand):
                 sales_services.ship_order(org_id, stock, order.id, order.version)
             made["orders"].append(order.id)
 
+        self.build_purchasing(key, org_id, ago, stock, products)
+
         for (source, position), returned_lines, hours, reason, note in RETURNS[key]:
             order = SalesOrder.objects.get(org_id=org_id, id=made[source][position])
             ids = {line.product_id: line.id for line in OrderLine.objects.filter(org_id=org_id, order=order)}
             requested = [(ids[products[normalize_sku(sku)].id], quantity) for sku, quantity in returned_lines]
             with clock(ago(hours)):
                 sales_services.return_order(org_id, stock, order.id, order.version, reason, note, requested)
+
+    def build_purchasing(self, key, org_id, ago, stock, products):
+        """공급처를 만들고 발주를 실제 서비스로 쌓는다(DEMO_SUPPLIERS, PURCHASE_ORDERS). 작성, 확정, 취소는 입고 담당(stock) 계정이 한다."""
+        suppliers = {}
+        for name, contact_name, contact_memo, is_active in DEMO_SUPPLIERS[key]:
+            suppliers[name] = Supplier.objects.create(
+                org_id=org_id, name=name, contact_name=contact_name, contact_memo=contact_memo, is_active=is_active
+            )
+        for status, supplier_name, lines, created, ordered, cancelled in PURCHASE_ORDERS[key]:
+            requested = [(products[normalize_sku(sku)].id, quantity, DEMO_PRICES[sku][1]) for sku, quantity in lines]
+            with clock(ago(created)):
+                purchase_order = purchasing_services.create_purchase_order(
+                    org_id, stock, suppliers[supplier_name].id, requested
+                )
+            if status == PurchaseOrderStatus.DRAFT:
+                continue
+            with clock(ago(ordered)):
+                purchase_order = purchasing_services.submit_purchase_order(org_id, stock, purchase_order.id, purchase_order.version)
+            if status == PurchaseOrderStatus.CANCELLED:
+                with clock(ago(cancelled)):
+                    purchasing_services.cancel_purchase_order(org_id, stock, purchase_order.id, purchase_order.version, None)
 
     def build_history(self, key, org_id, now, stock, sales, products, customers):
         """지난 90일의 입고와 출고를 시각 순서로 만든다(history_plan). 입고는 stock 계정, 작성과 확정은 sales, 출고는 stock이 한다."""
@@ -430,4 +492,11 @@ class Command(BaseCommand):
             f"{key} {Customer.objects.filter(org_id=org_id).count()}" for key, (org_id, _) in DEMO_ORGANIZATIONS.items()
         )
         self.stdout.write(f"Customers: {customers}.")
+        suppliers = ", ".join(
+            f"{key} {Supplier.objects.filter(org_id=org_id).count()}" for key, (org_id, _) in DEMO_ORGANIZATIONS.items()
+        )
+        purchase_orders = ", ".join(
+            f"{key} {PurchaseOrder.objects.filter(org_id=org_id).count()}" for key, (org_id, _) in DEMO_ORGANIZATIONS.items()
+        )
+        self.stdout.write(f"Suppliers: {suppliers}. Purchase orders: {purchase_orders}.")
         self.stdout.write(f"Demo sessions deleted: {sessions}.")

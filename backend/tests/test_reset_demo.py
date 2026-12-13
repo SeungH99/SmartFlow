@@ -15,6 +15,7 @@ from django.contrib.sessions.models import Session
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import OperationalError
+from django.db.models import Count
 from django.test import Client
 from django.utils import timezone
 
@@ -26,6 +27,8 @@ from inventory.models import MovementType, Receipt, StockBalance, StockMovement
 from order_helpers import make_order
 from organizations.management.commands import reset_demo
 from organizations.models import Membership, Organization, Role, User
+from purchasing import services as purchasing_services
+from purchasing.models import PurchaseOrder, PurchaseOrderLine, Supplier
 from sales.models import OrderLine, OrderReturn, OrderReturnLine, SalesOrder, Shipment, ShipmentLine
 
 from test_auth import ORG_A_ID, ORG_B_ID, fast_password_hashing  # noqa: F401
@@ -62,6 +65,12 @@ STATUS_COUNTS = {
 RECEIPT_COUNTS = {ORG_A_ID: 47, ORG_B_ID: 23}
 MOVEMENT_COUNTS = {ORG_A_ID: 308, ORG_B_ID: 149}
 RETURN_COUNTS = {ORG_A_ID: 2, ORG_B_ID: 1}
+# 2.0 I-6: 공급처 수와 발주 상태별 수(부분 입고, 승인 대기 발주는 I-7, I-8이 더한다).
+SUPPLIER_COUNTS = {ORG_A_ID: 6, ORG_B_ID: 2}
+PURCHASE_ORDER_COUNTS = {
+    ORG_A_ID: {"ORDERED": 2, "CANCELLED": 1, "DRAFT": 1},
+    ORG_B_ID: {"ORDERED": 1, "DRAFT": 1},
+}
 
 
 @pytest.fixture(autouse=True)
@@ -137,6 +146,18 @@ def fingerprint():
         "shipments": shipments,
         "returns": returns,
         "receipts": receipts,
+        "suppliers": sorted(Supplier.objects.values_list("org_id", "name", "contact_name", "contact_memo", "is_active")),
+        "purchase_orders": [
+            (
+                po.org_id,
+                po.po_no,
+                po.status,
+                po.version,
+                po.supplier.name,
+                tuple((line.position, line.product.sku, line.quantity, line.unit_cost) for line in po.lines.select_related("product").order_by("position")),
+            )
+            for po in PurchaseOrder.objects.select_related("supplier").order_by("org_id", "po_no")
+        ],
         "default_prices": sorted(Product.objects.values_list("org_id", "sku", "default_price", "default_cost", "safety_stock")),
         "balances": {org_id: balances_of(org_id) for org_id in BALANCES},
         "movement_types": sorted(
@@ -380,6 +401,13 @@ def test_second_run_gives_the_same_counts_and_balances_and_removes_leftovers(evi
     StockBalance.objects.create(org_id=ORG_A_ID, product=extra, on_hand=5)
     Product.objects.filter(org_id=ORG_A_ID, sku="TWL-4080-GY").update(name="바뀐 이름")
     Organization.objects.filter(pk=ORG_B_ID).update(name="바뀐 조직")
+    # 방문자가 만든 공급처와 발주, 이름을 바꾸고 사용 안 함으로 돌려 둔 공급처도 지워진다.
+    stock_a = Membership.objects.get(org_id=ORG_A_ID, user__username="warehouse-a")
+    visitor_supplier = Supplier.objects.create(org_id=ORG_A_ID, name="방문자 공급처")
+    purchasing_services.create_purchase_order(
+        ORG_A_ID, stock_a, visitor_supplier.id, [(Product.objects.get(org_id=ORG_A_ID, sku="PLT-26-WH").id, 3, 100)]
+    )
+    Supplier.objects.filter(org_id=ORG_A_ID, name="다온패브릭(가상)").update(name="바뀐 공급처", is_active=False)
     IdempotencyRecord.objects.create(
         org_id=ORG_A_ID,
         user=User.objects.get(username="sales-a"),
@@ -795,3 +823,34 @@ def test_scenario_has_a_partially_shipped_order_and_a_closed_one_made_by_the_rea
     shipments = list(Shipment.objects.filter(order__in=[partial, closed]).order_by("shipped_at"))
     assert [shipment.order_id for shipment in shipments] == [partial.id, closed.id]
     assert_books_balance()
+
+
+def test_scenario_has_suppliers_and_purchase_orders_made_by_the_real_services(evidence):
+    """2.0 I-6: 공급처와 발주(초안, 발주됨, 취소됨)가 서비스로 만들어지고 번호, 시각, 합계가 맞으며 재고는 건드리지 않는다."""
+    reset()
+
+    for org_id in (ORG_A_ID, ORG_B_ID):
+        assert Supplier.objects.filter(org_id=org_id).count() == SUPPLIER_COUNTS[org_id]
+        statuses = PurchaseOrder.objects.filter(org_id=org_id).values_list("status").annotate(count=Count("id"))
+        assert dict(statuses) == PURCHASE_ORDER_COUNTS[org_id]
+    assert Supplier.objects.filter(org_id=ORG_A_ID, is_active=False).values_list("name", flat=True).get() == "제일포장(가상)"
+
+    orders = list(PurchaseOrder.objects.filter(org_id=ORG_A_ID).order_by("created_at"))
+    assert [po.po_no for po in orders] == expected_numbers("PO", [po.created_at for po in orders])
+    cancelled = next(po for po in orders if po.status == "CANCELLED")
+    assert cancelled.created_at < cancelled.ordered_at < cancelled.cancelled_at < timezone.now()
+    assert cancelled.version == 3 and cancelled.cancelled_by_user.username == "warehouse-a"
+    assert all(po.created_at < timezone.now() for po in PurchaseOrder.objects.all())
+    # 발주는 재고를 예약하거나 늘리지 않는다: 잔고는 그대로이고 원장에 발주 흔적이 없다.
+    assert {org_id: balances_of(org_id) for org_id in BALANCES} == BALANCES
+    assert PurchaseOrderLine.objects.filter(received_quantity__gt=0).count() == 0
+    assert_books_balance()
+    evidence(
+        "I6o",
+        "reset_demo가 공급처와 발주(초안, 발주됨, 취소됨)를 서비스로 만들고 재고 잔고는 그대로다",
+        "공급처 8곳, 발주 6건(발주됨 3, 취소됨 1, 초안 2), 잔고 불변",
+        f"공급처 {Supplier.objects.count()}곳, 발주 {PurchaseOrder.objects.count()}건"
+        f"(발주됨 {PurchaseOrder.objects.filter(status='ORDERED').count()}, 취소됨 {PurchaseOrder.objects.filter(status='CANCELLED').count()}, "
+        f"초안 {PurchaseOrder.objects.filter(status='DRAFT').count()}), "
+        f"잔고 {'불변' if {org_id: balances_of(org_id) for org_id in BALANCES} == BALANCES else '바뀜'}",
+    )

@@ -9,6 +9,8 @@ const expected: Record<Exclude<Status, "ACTIVE" | "INACTIVE" | "DEACTIVATED">, s
   SHIPPED: "출고 완료",
   CLOSED: "종결",
   CANCELLED: "취소됨",
+  ORDERED: "발주됨",
+  RECEIVED: "입고 완료",
   AVAILABLE: "판매 가능",
   OUT_OF_STOCK: "판매 불가",
 };
