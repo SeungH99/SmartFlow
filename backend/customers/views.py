@@ -5,6 +5,7 @@ from rest_framework.generics import ListAPIView
 from rest_framework.views import APIView
 
 from config.api_exceptions import InvalidInput
+from config.importexport import Column, ImportSpec, ImportView, build_template, xlsx_response
 from config.pagination import DATETIME, UUID, Keyset, KeysetPagination
 from config.query_params import is_storable_text, parse_uuid, read_search_text
 from customers import services
@@ -144,6 +145,51 @@ class CustomerList(OrganizationScopedMixin, ListAPIView):
             canonical=values,
             work=work,
         )
+
+
+# ---------- 엑셀 가져오기(2.0 기능 4) ----------
+
+CUSTOMER_IMPORT_COLUMNS = (
+    Column("이름", "name", "text"),
+    Column("담당자", "contact_name", "text"),
+    Column("연락처 메모", "contact_memo", "text", allow_phone_sign=True),
+)
+
+
+def _existing_names(organization_id, names):
+    # 유일 제약(org, name)과 같은 식이다: 대소문자를 구별한다.
+    return set(Customer.objects.filter(org_id=organization_id, name__in=names).values_list("name", flat=True))
+
+
+# 행 규칙은 거래처 등록과 같은 read_customer_body와 services.create_customers다.
+CUSTOMER_IMPORT = ImportSpec(
+    kind="customers",
+    operation="customers.import",
+    columns=CUSTOMER_IMPORT_COLUMNS,
+    key_field="name",
+    key_header="이름",
+    key_label="이름",
+    read_body=lambda data: read_customer_body(data, creating=True),
+    existing_keys=_existing_names,
+    create_all=lambda organization_id, items: services.create_customers(organization_id, items),
+    sort_key=lambda values: values["name"],
+)
+
+
+class CustomerImport(ImportView, APIView):
+    """거래처 가져오기(POST customers/import/). 상품 가져오기와 같은 모양이고 쓰기 권한은 거래처 등록과 같다(ADMIN, SALES)."""
+
+    allowed_roles = CUSTOMER_WRITE_ROLES
+    import_spec = CUSTOMER_IMPORT
+
+
+class CustomerImportTemplate(OrganizationScopedMixin, APIView):
+    """빈 양식 xlsx(GET customers/import/template/)."""
+
+    allowed_roles = CUSTOMER_WRITE_ROLES
+
+    def get(self, request, org_id):
+        return xlsx_response(build_template(CUSTOMER_IMPORT_COLUMNS, (30, 20, 40), "거래처"), "거래처_가져오기_양식.xlsx")
 
 
 class CustomerDetail(OrganizationScopedMixin, APIView):

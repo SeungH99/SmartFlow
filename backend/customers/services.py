@@ -51,6 +51,33 @@ def create_customer(organization_id, name, contact_name, contact_memo):
     return customer
 
 
+def create_customers(organization_id, items):
+    """거래처 여러 건을 한 번에 만든다(엑셀 가져오기, 2.0 기능 4). items는 {name, contact_name?, contact_memo?} dict 목록이고
+    값은 호출한 쪽이 등록과 같은 규칙(read_customer_body)으로 검증을 마친 것이다. 규칙은 create_customer와 같다:
+    조직 행을 잠그고, 같은 이름(대소문자 구별)이 하나라도 이미 있으면 저장되는 409 CUSTOMER_NAME_ALREADY_EXISTS다.
+    """
+    Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+    if Customer.objects.filter(org_id=organization_id, name__in=[item["name"] for item in items]).exists():
+        raise DeterministicConflict("CUSTOMER_NAME_ALREADY_EXISTS")
+    customers = [
+        Customer(
+            org_id=organization_id,
+            name=item["name"],
+            contact_name=item.get("contact_name", ""),
+            contact_memo=item.get("contact_memo", ""),
+        )
+        for item in items
+    ]
+    try:
+        with transaction.atomic():
+            Customer.objects.bulk_create(customers, batch_size=500)
+    except IntegrityError as error:
+        if "customer_org_name_uniq" in str(error):
+            raise DeterministicConflict("CUSTOMER_NAME_ALREADY_EXISTS") from None
+        raise
+    return customers
+
+
 def update_customer(organization_id, customer_id, changes):
     """이름, 담당자, 연락처 메모, 사용 여부를 바꾼다. changes는 검증을 마친 {name?, contact_name?, contact_memo?, is_active?}다.
 
