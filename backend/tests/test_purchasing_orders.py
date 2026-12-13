@@ -42,7 +42,7 @@ TWL, MUG, PLW, BSK = "TWL-4080-GY", "MUG-350-CR", "PLW-5070-BG", "BSK-RTN-M"
 PO_NO = re.compile(r"^PO-\d{4}-\d{6}$")
 DETAIL_KEYS = {
     "id", "po_no", "status", "version", "supplier", "note", "lines", "total_amount", "created_at", "created_by", "updated_at",
-    "ordered_at", "ordered_by", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "history",
+    "ordered_at", "ordered_by", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "history", "receipts",
 }  # fmt: skip
 LIST_KEYS = {"id", "po_no", "status", "supplier", "total_amount", "line_count", "received_line_count", "updated_at"}
 

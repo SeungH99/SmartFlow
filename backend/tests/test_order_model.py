@@ -53,6 +53,7 @@ NEW_FOREIGN_KEYS = {
     "shipment_line_org_shipment_fk",
     "shipment_line_org_order_line_fk",
     "stock_movement_org_return_record_fk",
+    "receipt_org_product_po_line_fk",
     "order_return_org_order_fk",
     "order_return_org_created_by_membership_fk",
     "order_return_line_org_return_fk",
@@ -685,6 +686,7 @@ def test_inventory_0002_reverse_removes_only_the_ledger_foreign_key():
             "stock_movement_org_product_order_line_fk",
             "stock_movement_org_shipment_fk",
             "stock_movement_org_return_record_fk",
+            "receipt_org_product_po_line_fk",
         }
         assert ledger_columns() == columns_before
         assert ledger_constraint_and_index_definitions() == definitions_without_release

@@ -43,9 +43,10 @@ BALANCES = {
     ORG_A_ID: {
         # 2.0 I-4: 일부 출고 주문(TWL 20 중 12 출고, PLW 10 예약)과 종결 주문(PLT 10 출고, PLW 3 출고, 잔량 5 해제)이 더해졌다.
         # 2.0 I-5: 반품 둘이 더해졌다(PLW 1개: 종결한 주문의 출고분, TWL 2개: 출고 완료 주문). 반품은 실재고만 올리고 예약은 그대로다.
-        "TWL-4080-GY": (120, 38),
+        # 2.0 I-7: 부분 입고된 발주(PLW 50개 전부, TWL 100개 중 40개)의 연결 입고 둘이 더해졌다. 실재고만 올린다.
+        "TWL-4080-GY": (160, 38),
         "MUG-350-CR": (70, 25),
-        "PLW-5070-BG": (33, 10),
+        "PLW-5070-BG": (83, 10),
         "BSK-RTN-M": (10, 8),
         "PLT-26-WH": (38, 0),
         "RUG-120-NV": (0, 0),
@@ -62,13 +63,13 @@ STATUS_COUNTS = {
     ORG_A_ID: {"SHIPPED": 62, "CONFIRMED": 2, "DRAFT": 2, "PARTIALLY_SHIPPED": 1, "CLOSED": 1},
     ORG_B_ID: {"SHIPPED": 31, "CONFIRMED": 1, "DRAFT": 1},
 }
-RECEIPT_COUNTS = {ORG_A_ID: 47, ORG_B_ID: 23}
-MOVEMENT_COUNTS = {ORG_A_ID: 308, ORG_B_ID: 149}
+RECEIPT_COUNTS = {ORG_A_ID: 49, ORG_B_ID: 23}
+MOVEMENT_COUNTS = {ORG_A_ID: 310, ORG_B_ID: 149}
 RETURN_COUNTS = {ORG_A_ID: 2, ORG_B_ID: 1}
-# 2.0 I-6: 공급처 수와 발주 상태별 수(부분 입고, 승인 대기 발주는 I-7, I-8이 더한다).
+# 2.0 I-6, I-7: 공급처 수와 발주 상태별 수(승인 대기 발주는 I-8이 더한다).
 SUPPLIER_COUNTS = {ORG_A_ID: 6, ORG_B_ID: 2}
 PURCHASE_ORDER_COUNTS = {
-    ORG_A_ID: {"ORDERED": 2, "CANCELLED": 1, "DRAFT": 1},
+    ORG_A_ID: {"ORDERED": 1, "PARTIALLY_RECEIVED": 1, "CANCELLED": 1, "DRAFT": 1},
     ORG_B_ID: {"ORDERED": 1, "DRAFT": 1},
 }
 
@@ -260,11 +261,11 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
     ]
 
     assert "Demo organizations reset to the fixed scenario." in output
-    assert "Org a: orders 68 (DRAFT 2, CONFIRMED 2, SHIPPED 62, CANCELLED 0, PARTIALLY_SHIPPED 1, CLOSED 1), receipts 47, movements 308, products 6 (1 out of stock)." in output
+    assert "Org a: orders 68 (DRAFT 2, CONFIRMED 2, SHIPPED 62, CANCELLED 0, PARTIALLY_SHIPPED 1, CLOSED 1), receipts 49, movements 310, products 6 (1 out of stock)." in output
     evidence(
         "A1",
         "reset_demo가 입고, 주문, 확정, 출고를 서비스로 쌓아도 상품별 원장 합계가 잔고와 같다",
-        "조직 a 68건(출고 62 확정 2 초안 2 일부 출고 1 종결 1) 잔고 6개, 조직 b 33건(31 1 1) 잔고 3개, 원장 308행과 149행, 장부 일치",
+        "조직 a 68건(출고 62 확정 2 초안 2 일부 출고 1 종결 1) 잔고 6개, 조직 b 33건(31 1 1) 잔고 3개, 원장 310행과 149행, 장부 일치",
         f"조직 a {SalesOrder.objects.filter(org_id=ORG_A_ID).count()}건"
         f"(출고 {STATUS_COUNTS[ORG_A_ID]['SHIPPED']} 확정 {STATUS_COUNTS[ORG_A_ID]['CONFIRMED']} "
         f"초안 {STATUS_COUNTS[ORG_A_ID]['DRAFT']} 일부 출고 {STATUS_COUNTS[ORG_A_ID]['PARTIALLY_SHIPPED']} "
@@ -382,7 +383,8 @@ def test_scenario_timestamps_are_in_the_past_and_spread_over_90_days():
             o.created_at for o in SalesOrder.objects.filter(org_id=org_id)
         )
         recent_start = started - datetime.timedelta(days=8)
-        recent_receipts = Receipt.objects.filter(org_id=org_id, received_at__gte=recent_start)
+        # 발주에 연결된 입고(2.0 I-7)는 주문보다 늦게 들어오는 것이 자연스러워 뺀다: 이 검사는 주문이 팔 재고가 먼저 있었다는 것이다.
+        recent_receipts = Receipt.objects.filter(org_id=org_id, received_at__gte=recent_start, purchase_order_line__isnull=True)
         recent_orders = SalesOrder.objects.filter(org_id=org_id, created_at__gte=recent_start)
         assert max(r.received_at for r in recent_receipts) < min(o.created_at for o in recent_orders)
 
@@ -428,7 +430,7 @@ def test_second_run_gives_the_same_counts_and_balances_and_removes_leftovers(evi
     evidence(
         "A1",
         "reset_demo를 두 번 실행하면 방문자가 남긴 주문, 입고, 멱등 키, 상품이 지워지고 같은 건수와 잔고가 된다",
-        "주문 101, 입고 70, 원장 457, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고",
+        "주문 101, 입고 72, 원장 459, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고",
         f"주문 {SalesOrder.objects.count()}, 입고 {Receipt.objects.count()}, 원장 {StockMovement.objects.count()}, "
         f"멱등 키 {IdempotencyRecord.objects.count()}, "
         f"{'첫 실행과 같은 번호, 상태, 잔고' if fingerprint() == first else '첫 실행과 다름'}",
@@ -841,16 +843,45 @@ def test_scenario_has_suppliers_and_purchase_orders_made_by_the_real_services(ev
     assert cancelled.created_at < cancelled.ordered_at < cancelled.cancelled_at < timezone.now()
     assert cancelled.version == 3 and cancelled.cancelled_by_user.username == "warehouse-a"
     assert all(po.created_at < timezone.now() for po in PurchaseOrder.objects.all())
-    # 발주는 재고를 예약하거나 늘리지 않는다: 잔고는 그대로이고 원장에 발주 흔적이 없다.
+    # 초안, 발주됨, 취소됨 발주는 재고를 예약하거나 늘리지 않는다: 잔고가 늘어난 곳은 아래 부분 입고 발주의 연결 입고뿐이다(BALANCES).
     assert {org_id: balances_of(org_id) for org_id in BALANCES} == BALANCES
-    assert PurchaseOrderLine.objects.filter(received_quantity__gt=0).count() == 0
     assert_books_balance()
     evidence(
         "I6o",
-        "reset_demo가 공급처와 발주(초안, 발주됨, 취소됨)를 서비스로 만들고 재고 잔고는 그대로다",
-        "공급처 8곳, 발주 6건(발주됨 3, 취소됨 1, 초안 2), 잔고 불변",
+        "reset_demo가 공급처와 발주(초안, 발주됨, 취소됨, 일부 입고)를 서비스로 만들고 번호와 시각 순서가 맞다",
+        "공급처 8곳, 발주 6건(발주됨 2, 일부 입고 1, 취소됨 1, 초안 2), 잔고는 고정 시나리오와 같음",
         f"공급처 {Supplier.objects.count()}곳, 발주 {PurchaseOrder.objects.count()}건"
-        f"(발주됨 {PurchaseOrder.objects.filter(status='ORDERED').count()}, 취소됨 {PurchaseOrder.objects.filter(status='CANCELLED').count()}, "
-        f"초안 {PurchaseOrder.objects.filter(status='DRAFT').count()}), "
-        f"잔고 {'불변' if {org_id: balances_of(org_id) for org_id in BALANCES} == BALANCES else '바뀜'}",
+        f"(발주됨 {PurchaseOrder.objects.filter(status='ORDERED').count()}, 일부 입고 {PurchaseOrder.objects.filter(status='PARTIALLY_RECEIVED').count()}, "
+        f"취소됨 {PurchaseOrder.objects.filter(status='CANCELLED').count()}, 초안 {PurchaseOrder.objects.filter(status='DRAFT').count()}), "
+        f"잔고는 고정 시나리오와 {'같음' if {org_id: balances_of(org_id) for org_id in BALANCES} == BALANCES else '다름'}",
+    )
+
+
+def test_scenario_has_a_partially_received_purchase_order_made_by_linked_receipts(evidence):
+    """2.0 I-7: 부분 입고된 발주가 연결 입고로 만들어지고 입고 누계, 상태, 연결된 입고가 원장과 맞는다."""
+    reset()
+
+    po = PurchaseOrder.objects.get(org_id=ORG_A_ID, status="PARTIALLY_RECEIVED")
+    assert po.supplier.name == "다온패브릭(가상)" and po.version == 4  # 작성 1, 확정 2, 입고 둘 3, 4
+    lines = {line.product.sku: line for line in po.lines.select_related("product")}
+    assert {sku: (line.quantity, line.received_quantity) for sku, line in lines.items()} == {
+        "PLW-5070-BG": (50, 50),
+        "TWL-4080-GY": (100, 40),
+    }
+    linked = list(Receipt.objects.filter(purchase_order_line__purchase_order=po).order_by("received_at"))
+    assert [(r.product.sku, r.quantity, r.unit_cost) for r in linked] == [
+        ("PLW-5070-BG", 50, reset_demo.DEMO_PRICES["PLW-5070-BG"][1]),
+        ("TWL-4080-GY", 40, reset_demo.DEMO_PRICES["TWL-4080-GY"][1]),
+    ]
+    assert po.ordered_at < linked[0].received_at < linked[1].received_at == po.updated_at
+    assert Receipt.objects.exclude(purchase_order_line=None).count() == 2
+    receipts = list(Receipt.objects.filter(org_id=ORG_A_ID).order_by("received_at", "receipt_no"))
+    assert [r.receipt_no for r in receipts] == expected_numbers("RC", [r.received_at for r in receipts])
+    assert_books_balance()
+    evidence(
+        "I7j",
+        "reset_demo가 부분 입고된 발주(PLW 전부, TWL 100개 중 40개)를 연결 입고로 만들고 입고 누계, 상태, 원장이 맞는다",
+        "일부 입고 v4, PLW 50/50, TWL 40/100, 연결된 입고 2건",
+        f"일부 입고 v{po.version}, PLW {lines['PLW-5070-BG'].received_quantity}/{lines['PLW-5070-BG'].quantity}, "
+        f"TWL {lines['TWL-4080-GY'].received_quantity}/{lines['TWL-4080-GY'].quantity}, 연결된 입고 {len(linked)}건",
     )

@@ -9,9 +9,10 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from config.numbering import next_sequence_no
-from inventory.models import MovementType, StockBalance, StockMovement
+from inventory.models import MovementType, Receipt, StockBalance, StockMovement
 from inventory.services import next_receipt_no
 from organizations.models import Membership, Role
+from purchasing.models import PurchaseOrder, PurchaseOrderLine
 from sales.models import OrderLine, OrderReturn, OrderReturnLine, OrderStatus, SalesOrder, Shipment, ShipmentLine
 
 T_ORDER = datetime.datetime(2026, 12, 2, 9, 0, 0, tzinfo=datetime.timezone.utc)
@@ -221,6 +222,9 @@ def assert_books_balance(org_id=None):
        반품 품목은 반품 건과 같은 주문의 품목이다. RETURN 행은 반품 건이 있고 예약을 바꾸지 않는다.
     5. SHIP 원장 행은 출고 건이 있고, (품목, 출고 건)마다 출고 품목 수량 = SHIP -on_hand_delta 합계이며 출고 품목은 출고 건과 같은 주문의 품목이다.
     6. 출고 건은 출고 품목이 하나 이상 있다.
+    7. 발주 품목마다 입고 누계(received_quantity) = 그 품목에 연결된 입고 수량 합계 = 연결된 입고의 원장 입고 합계이고 발주 수량을 넘지 않는다(2.0 I-7).
+       발주 상태가 그 합과 맞는다: DRAFT, ORDERED, CANCELLED는 모든 품목의 입고 누계가 0, PARTIALLY_RECEIVED는 일부만 입고(0보다 큰 품목이 있고 다 찬 것은 아닌 발주),
+       RECEIVED는 모든 품목이 다 찼고, CLOSED는 입고가 하나 이상 있고 다 찬 것은 아니다. 연결된 입고는 발주 품목과 같은 상품이다.
     """
     scope = {} if org_id is None else {"org_id": org_id}
     for balance in StockBalance.objects.filter(**scope):
@@ -287,3 +291,30 @@ def assert_books_balance(org_id=None):
         lines = list(order_return.lines.all())
         assert lines, order_return
         assert all(item.order_line.order_id == order_return.order_id for item in lines), order_return
+
+    for line in PurchaseOrderLine.objects.filter(**scope):
+        linked = Receipt.objects.filter(purchase_order_line=line)
+        linked_total = linked.aggregate(total=Sum("quantity"))["total"] or 0
+        ledger_total = (
+            StockMovement.objects.filter(type=MovementType.RECEIPT, receipt__purchase_order_line=line).aggregate(
+                total=Sum("on_hand_delta")
+            )["total"]
+            or 0
+        )
+        assert line.received_quantity == linked_total == ledger_total, (line, line.received_quantity, linked_total, ledger_total)
+        assert 0 <= line.received_quantity <= line.quantity, line
+        assert all(receipt.product_id == line.product_id and receipt.org_id == line.org_id for receipt in linked), line
+
+    for purchase_order in PurchaseOrder.objects.filter(**scope).prefetch_related("lines"):
+        lines = list(purchase_order.lines.all())
+        total_received = sum(line.received_quantity for line in lines)
+        filled = all(line.received_quantity == line.quantity for line in lines)
+        status = purchase_order.status
+        if status in ("DRAFT", "ORDERED", "CANCELLED"):
+            assert total_received == 0, purchase_order
+        elif status == "PARTIALLY_RECEIVED":
+            assert total_received > 0 and not filled, purchase_order
+        elif status == "RECEIVED":
+            assert lines and filled, purchase_order
+        elif status == "CLOSED":
+            assert total_received > 0 and not filled, purchase_order

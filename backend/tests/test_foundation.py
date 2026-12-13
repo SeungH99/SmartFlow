@@ -111,6 +111,7 @@ class ProblemProbe(APIView):
         "RETURN_EXCEEDS_RETURNABLE": {
             "lines": [{"line_id": "c0000000-0000-4000-8000-000000000005", "returnable": 340}]
         },
+        "PO_RECEIPT_EXCEEDS_REMAINING": {"remaining": 90},
         "ORDER_STATE_CONFLICT": {
             "conflicts": [
                 {
@@ -168,6 +169,7 @@ def without_request_id(problem):
         ("SKU_ALREADY_EXISTS", 409),
         ("EXTERNAL_ORDER_NO_ALREADY_EXISTS", 409),
         ("PO_STATE_CONFLICT", 409),
+        ("PO_RECEIPT_EXCEEDS_REMAINING", 409),
         ("SUPPLIER_NAME_ALREADY_EXISTS", 409),
         ("SHIP_QUANTITY_EXCEEDS_REMAINING", 409),
         ("RETURN_EXCEEDS_RETURNABLE", 409),
@@ -200,6 +202,11 @@ def test_ship_quantity_exceeds_remaining_carries_the_lines_that_went_over(browse
 def test_return_exceeds_returnable_carries_the_returnable_quantity_of_the_lines_that_went_over(browser):
     problem = assert_problem(browser.get("/probe/problem/RETURN_EXCEEDS_RETURNABLE/"), 409, "RETURN_EXCEEDS_RETURNABLE")
     assert problem["lines"] == [{"line_id": "c0000000-0000-4000-8000-000000000005", "returnable": 340}]
+
+
+def test_po_receipt_exceeds_remaining_carries_the_remaining_quantity(browser):
+    problem = assert_problem(browser.get("/probe/problem/PO_RECEIPT_EXCEEDS_REMAINING/"), 409, "PO_RECEIPT_EXCEEDS_REMAINING")
+    assert problem["remaining"] == 90
 
 
 def test_order_state_conflict_carries_machine_readable_conflicts(browser):
