@@ -310,8 +310,8 @@ function PurchaseOrderView({
     if (resultKind === "success") {
       const detail = parsePurchaseOrderDetail(result.data);
       if (name === "create") {
-        setHref(purchaseOrderDetailHref(orgId, detail?.id ?? ""));
-        if (!detail) setHref(purchaseOrdersListHref(orgId));
+        // 2xx를 읽을 수 없어도 서버는 답했다: 만들어 낸 번호 없이 목록으로 간다.
+        setHref(detail ? purchaseOrderDetailHref(orgId, detail.id) : purchaseOrdersListHref(orgId));
         return;
       }
       if (name === "delete") {
