@@ -315,6 +315,32 @@ export class ApiClient {
     return rows.find((row) => row.name === name) ?? null;
   }
 
+  // 2.0 I-6: 공급처 이름으로 찾기와 사용 안 함으로 바꾸기(삭제는 없다), 발주 이름(번호)으로 찾기와 초안 삭제.
+  async registerSupplier(name: string, contactName = ""): Promise<unknown> {
+    return this.write("suppliers/", { name, contact_name: contactName });
+  }
+
+  async supplierByName(name: string): Promise<{ id: string; name: string; is_active: boolean } | null> {
+    const rows = (await this.read<Page<{ id: string; name: string; is_active: boolean }>>(`suppliers/?q=${encodeURIComponent(name)}&page_size=100`)).results;
+    return rows.find((row) => row.name === name) ?? null;
+  }
+
+  async deactivateSupplier(supplierId: string): Promise<unknown> {
+    return this.write(`suppliers/${supplierId}/`, { is_active: false }, "patch");
+  }
+
+  async purchaseOrder(poId: string): Promise<{ id: string; po_no: string; status: string; version: number; supplier: { name: string }; lines: { quantity: number; unit_cost: number }[]; total_amount: number }> {
+    return this.read(`purchase-orders/${poId}/`);
+  }
+
+  async deletePurchaseOrderDraft(po: { id: string; version: number }): Promise<unknown> {
+    return this.write(`purchase-orders/${po.id}/`, { version: po.version }, "delete");
+  }
+
+  async cancelPurchaseOrder(po: { id: string; version: number }): Promise<unknown> {
+    return this.write(`purchase-orders/${po.id}/cancel/`, { version: po.version });
+  }
+
   async deleteDraft(order: Pick<Order, "id" | "version">): Promise<{ id: string; order_no: string }> {
     return this.write(`orders/${order.id}/`, { version: order.version }, "delete");
   }

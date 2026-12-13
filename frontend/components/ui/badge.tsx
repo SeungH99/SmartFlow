@@ -6,7 +6,7 @@ const info = "border-info-border bg-info-bg text-info-text";
 const success = "border-success-border bg-success-bg text-success-text";
 const warning = "border-warning-border bg-warning-bg text-warning-text";
 
-// DESIGN StatusBadge: 이 값들(주문 상태 여섯, 판매 가능과 판매 불가, 상품의 사용과 사용 안 함, 구성원의 비활성) 외에는 배지를 만들지 않는다. 그래서 범용 Badge를 내보내지 않는다.
+// DESIGN StatusBadge: 이 값들(주문 상태 여섯, 발주 상태 둘(발주됨, 입고 완료), 판매 가능과 판매 불가, 상품의 사용과 사용 안 함, 구성원의 비활성) 외에는 배지를 만들지 않는다. 그래서 범용 Badge를 내보내지 않는다.
 // "판매 불가"는 판매 가능이 0이라는 뜻이다. "재고 없음", "품절"로 바꾸지 않는다.
 const statuses = {
   DRAFT: { label: "초안", glyph: DraftGlyph, tone: neutral },
@@ -18,6 +18,11 @@ const statuses = {
   // 종결은 중립 색에 체크(판매 가능과 같은 글리프)다. 주문 상태는 한 목록에 판매 가능, 판매 불가와 나오지 않아 글리프를 나눠 써도 구분된다.
   PARTIALLY_SHIPPED: { label: "일부 출고", glyph: OutOfStockGlyph, tone: info },
   CLOSED: { label: "종결", glyph: AvailableGlyph, tone: neutral },
+  // 2.0 I-6 발주 상태(SB-ERP-S15-1440, 화면설계서 v0.31 상태 배지 값, 새 색 · 새 글리프 없음): 발주됨은 확정과 같은 info 색에 원 + 가운데 점, 입고 완료는 출고 완료와 같은
+  // success 색에 채운 원 + 체크다. 초안, 종결, 취소됨은 주문의 같은 이름 값을 그대로 쓴다. 일부 입고(PARTIALLY_RECEIVED)는 배지가 아니다: 상태 열에는 「발주됨」이 남고 입고 진행 열이 말한다.
+  // 승인 대기와 반려는 승인(I-8)이 더한다.
+  ORDERED: { label: "발주됨", glyph: ConfirmedGlyph, tone: info },
+  RECEIVED: { label: "입고 완료", glyph: ShippedGlyph, tone: success },
   AVAILABLE: { label: "판매 가능", glyph: AvailableGlyph, tone: success },
   OUT_OF_STOCK: { label: "판매 불가", glyph: OutOfStockGlyph, tone: warning },
   // 상품 화면(1.0 기능 2, SB-ERP-S10): 「사용」은 출고 완료와 같은 채운 원 + 체크의 success, 「사용 안 함」은 판매 불가와 같은

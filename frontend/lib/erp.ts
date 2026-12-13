@@ -65,6 +65,77 @@ export type CustomerRow = {
   createdAt: string;
 };
 
+// 2.0 I-6: a supplier as a purchase order carries it (id, name and whether it is still in use: an order keeps a supplier that was switched off later).
+export type SupplierRef = { id: string; name: string; isActive: boolean };
+
+// One row of the supplier screen's list (ERP-S14). The same shape as a customer row.
+export type SupplierRow = {
+  id: string;
+  name: string;
+  contactName: string;
+  contactMemo: string;
+  isActive: boolean;
+  createdAt: string;
+};
+
+// 2.0 I-6 purchase orders (ERP-S15, S16). PARTIALLY_RECEIVED and RECEIVED come from receipts linked to an order (I-7): they can be read now, though nothing
+// writes them yet. PENDING_APPROVAL and REJECTED (I-8) are not read: a body with them is unreadable.
+export type PurchaseOrderStatus = "DRAFT" | "ORDERED" | "PARTIALLY_RECEIVED" | "RECEIVED" | "CLOSED" | "CANCELLED";
+
+export type PurchaseOrderSummary = {
+  id: string;
+  poNo: string;
+  status: PurchaseOrderStatus;
+  supplier: SupplierRef;
+  // The server's sum of quantity x unit cost, in won.
+  totalAmount: number;
+  // The progress "n/m 품목": how many lines have been received in full / how many lines the order has. Both are the server's numbers.
+  lineCount: number;
+  receivedLineCount: number;
+  updatedAt: string;
+};
+
+export type PurchaseOrderLine = {
+  id: string;
+  product: Product;
+  quantity: number;
+  unitCost: number;
+  lineAmount: number;
+  receivedQuantity: number;
+  remainingQuantity: number;
+};
+
+export type PurchaseOrderEventKind = "CREATED" | "ORDERED" | "CANCELLED" | "CLOSED";
+export type PurchaseOrderEvent = {
+  kind: PurchaseOrderEventKind;
+  at: string;
+  by: { userId: string; displayName: string } | null;
+  note: string | null;
+};
+
+export type PurchaseOrderDetail = {
+  id: string;
+  poNo: string;
+  status: PurchaseOrderStatus;
+  version: number;
+  supplier: SupplierRef;
+  note: string | null;
+  lines: PurchaseOrderLine[];
+  totalAmount: number;
+  createdAt: string;
+  createdBy: { userId: string; displayName: string } | null;
+  updatedAt: string;
+  orderedAt: string | null;
+  cancelledAt: string | null;
+  cancelledBy: { userId: string; displayName: string } | null;
+  cancelNote: string | null;
+  closedAt: string | null;
+  closedBy: { userId: string; displayName: string } | null;
+  closeNote: string | null;
+  // The history, the earliest first (the screen shows the latest first).
+  history: PurchaseOrderEvent[];
+};
+
 // One row of the member screen's list (ERP-S12, 1.0 기능 5). userId is the server's user id as a string. `name` is the person's
 // name (the username when the server has no name). `role` is the person's role in THIS organization. `isSelf`: the signed-in user.
 export type MemberRole = "ADMIN" | "SALES" | "WAREHOUSE";
@@ -240,6 +311,8 @@ export type Page<T> = {
 };
 
 const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"];
+const purchaseOrderStatuses: readonly string[] = ["DRAFT", "ORDERED", "PARTIALLY_RECEIVED", "RECEIVED", "CLOSED", "CANCELLED"];
+const purchaseOrderEventKinds: readonly string[] = ["CREATED", "ORDERED", "CANCELLED", "CLOSED"];
 const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE", "ADJUST", "RETURN"];
 export const returnReasons: readonly ReturnReason[] = ["CHANGE_OF_MIND", "DEFECT_DAMAGE", "WRONG_DELIVERY", "OTHER"];
 
@@ -254,6 +327,10 @@ export function isAdjustReason(value: unknown): value is AdjustReason {
 
 export function isOrderStatus(value: unknown): value is OrderStatus {
   return typeof value === "string" && orderStatuses.includes(value);
+}
+
+export function isPurchaseOrderStatus(value: unknown): value is PurchaseOrderStatus {
+  return typeof value === "string" && purchaseOrderStatuses.includes(value);
 }
 
 export function parseProduct(data: unknown): Product | null {
@@ -319,6 +396,120 @@ export function parseCustomerRow(data: unknown): CustomerRow | null {
     contactMemo: data.contact_memo,
     isActive: data.is_active,
     createdAt: data.created_at,
+  };
+}
+
+export function parseSupplierRef(data: unknown): SupplierRef | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.name) || typeof data.is_active !== "boolean") return null;
+  return { id: data.id, name: data.name, isActive: data.is_active };
+}
+
+export function parseSupplierRow(data: unknown): SupplierRow | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.name) || typeof data.contact_name !== "string" ||
+      typeof data.contact_memo !== "string" || typeof data.is_active !== "boolean" || !isTimestamp(data.created_at)) {
+    return null;
+  }
+  return {
+    id: data.id,
+    name: data.name,
+    contactName: data.contact_name,
+    contactMemo: data.contact_memo,
+    isActive: data.is_active,
+    createdAt: data.created_at,
+  };
+}
+
+export function parsePurchaseOrderSummary(data: unknown): PurchaseOrderSummary | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.po_no) || !isPurchaseOrderStatus(data.status) || !isCount(data.total_amount) ||
+      !isCount(data.line_count) || !isCount(data.received_line_count) || data.received_line_count > data.line_count || !isTimestamp(data.updated_at)) {
+    return null;
+  }
+  const supplier = parseSupplierRef(data.supplier);
+  if (!supplier) return null;
+  return {
+    id: data.id,
+    poNo: data.po_no,
+    status: data.status,
+    supplier,
+    totalAmount: data.total_amount,
+    lineCount: data.line_count,
+    receivedLineCount: data.received_line_count,
+    updatedAt: data.updated_at,
+  };
+}
+
+function parsePurchaseOrderLine(data: unknown): PurchaseOrderLine | null {
+  if (!isRecord(data) || !isText(data.id) || !isCount(data.quantity) || !isCount(data.unit_cost) || !isCount(data.line_amount) ||
+      !isCount(data.received_quantity) || data.received_quantity > data.quantity || !isCount(data.remaining_quantity)) {
+    return null;
+  }
+  const product = parseProduct(data.product);
+  if (!product) return null;
+  return {
+    id: data.id,
+    product,
+    quantity: data.quantity,
+    unitCost: data.unit_cost,
+    lineAmount: data.line_amount,
+    receivedQuantity: data.received_quantity,
+    remainingQuantity: data.remaining_quantity,
+  };
+}
+
+export function parsePurchaseOrderDetail(data: unknown): PurchaseOrderDetail | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.po_no) || !isPurchaseOrderStatus(data.status) || !isCount(data.version) ||
+      !Array.isArray(data.lines) || !Array.isArray(data.history) || !isCount(data.total_amount) || !isTimestamp(data.created_at) ||
+      !isTimestamp(data.updated_at) || (data.note !== null && typeof data.note !== "string") ||
+      (data.cancel_note !== null && typeof data.cancel_note !== "string") || (data.close_note !== null && typeof data.close_note !== "string")) {
+    return null;
+  }
+  const supplier = parseSupplierRef(data.supplier);
+  const createdBy = parseActor(data.created_by);
+  const cancelledBy = parseActor(data.cancelled_by);
+  const closedBy = parseActor(data.closed_by);
+  const orderedAt = nullableTimestamp(data.ordered_at);
+  const cancelledAt = nullableTimestamp(data.cancelled_at);
+  const closedAt = nullableTimestamp(data.closed_at);
+  if (!supplier || createdBy === undefined || cancelledBy === undefined || closedBy === undefined ||
+      orderedAt === undefined || cancelledAt === undefined || closedAt === undefined) {
+    return null;
+  }
+  const lines: PurchaseOrderLine[] = [];
+  for (const row of data.lines) {
+    const line = parsePurchaseOrderLine(row);
+    if (!line) return null;
+    lines.push(line);
+  }
+  const history: PurchaseOrderEvent[] = [];
+  for (const row of data.history) {
+    if (!isRecord(row) || typeof row.kind !== "string" || !purchaseOrderEventKinds.includes(row.kind) || !isTimestamp(row.at) ||
+        (row.note !== null && typeof row.note !== "string")) {
+      return null;
+    }
+    const by = parseActor(row.by);
+    if (by === undefined) return null;
+    history.push({ kind: row.kind as PurchaseOrderEventKind, at: row.at, by, note: row.note });
+  }
+  return {
+    id: data.id,
+    poNo: data.po_no,
+    status: data.status,
+    version: data.version,
+    supplier,
+    note: data.note,
+    lines,
+    totalAmount: data.total_amount,
+    createdAt: data.created_at,
+    createdBy,
+    updatedAt: data.updated_at,
+    orderedAt,
+    cancelledAt,
+    cancelledBy,
+    cancelNote: data.cancel_note,
+    closedAt,
+    closedBy,
+    closeNote: data.close_note,
+    history,
   };
 }
 
@@ -674,6 +865,8 @@ export function parseSkuPickerPage(data: unknown): SkuPickerPage | null {
 
 export const parseProductPage = (data: unknown) => parsePage(data, parseProductRow);
 export const parseCustomerPage = (data: unknown) => parsePage(data, parseCustomerRow);
+export const parseSupplierPage = (data: unknown) => parsePage(data, parseSupplierRow);
+export const parsePurchaseOrderPage = (data: unknown) => parsePage(data, parsePurchaseOrderSummary);
 export const parseMemberPage = (data: unknown) => parsePage(data, parseMemberRow);
 export const parseStockBalancePage = (data: unknown) => parsePage(data, parseStockBalance);
 export const parseStockMovementPage = (data: unknown) => parsePage(data, parseStockMovement);
@@ -685,11 +878,13 @@ export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSumma
 export type WriteActionName =
   | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "close-remaining" | "return" | "rewrite"
   | "product-create" | "product-update" | "product-delete" | "stock-adjust" | "customer-create" | "customer-update"
+  | "supplier-create" | "supplier-update" | "po-create" | "po-update" | "po-delete" | "po-submit" | "po-cancel" | "po-close"
   | "member-create" | "member-update" | "member-reset-password";
 
 // Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
 // (D16): the stock screen, the order list, or the order's own detail.
-export type ConflictDestination = "stock" | "orders" | "order-detail" | "products" | "customers" | "members";
+export type ConflictDestination =
+  | "stock" | "orders" | "order-detail" | "products" | "customers" | "members" | "suppliers" | "purchase-orders" | "purchase-order-detail";
 
 export type WriteAction = {
   // The word in the alert titles: "{label} 요청을 보내지 못했습니다" and so on (DESIGN write table).
@@ -765,6 +960,41 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
   "customer-update": {
     label: "거래처 수정", method: "PATCH", path: (target) => `customers/${encodeURIComponent(target)}/`, recheck: "resend",
     leaveMarker: false, conflictDestination: "customers",
+  },
+  // 2.0 I-6: 공급처 등록과 수정(이름, 담당자, 연락처 메모, 사용 여부). 삭제는 없다. 결과 확인은 같은 키로 다시 보낸다.
+  "supplier-create": {
+    label: "공급처 등록", method: "POST", path: () => "suppliers/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "suppliers",
+  },
+  "supplier-update": {
+    label: "공급처 수정", method: "PATCH", path: (target) => `suppliers/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "suppliers",
+  },
+  // 2.0 I-6: 발주 작성(초안 저장), 수정, 삭제, 확정(submit), 취소, 잔량 종료. 결과 확인은 모두 같은 키로 다시 보낸다(서버가 키로 먼저 찾아 같은 응답을 준다).
+  // 작성(po-create)은 대상이 없어 "collection"이고 나머지는 발주 id가 대상이다. 확정 뒤에도 같은 키 재전송이 저장된 200을 되돌려주므로 상태를 읽어 판정하지 않는다.
+  "po-create": {
+    label: "발주 저장", method: "POST", path: () => "purchase-orders/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-orders",
+  },
+  "po-update": {
+    label: "발주 저장", method: "PATCH", path: (target) => `purchase-orders/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  "po-delete": {
+    label: "초안 삭제", method: "DELETE", path: (target) => `purchase-orders/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-orders",
+  },
+  "po-submit": {
+    label: "발주 확정", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/submit/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  "po-cancel": {
+    label: "발주 취소", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/cancel/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  "po-close": {
+    label: "잔량 종료", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/close/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
   },
   // 1.0 기능 5: 구성원 추가, 역할 변경과 비활성(수정), 비밀번호 재설정. 대상은 사용자 id다. 결과 확인은 같은 키로 다시 보낸다. 추가와
   // 재설정의 재생은 임시 비밀번호가 null이다(서버가 비밀번호를 저장하지 않는다). 화면이 그 경우를 따로 알린다.
@@ -898,7 +1128,7 @@ function classifyFirst(result: ApiResult): Cell {
     case "problem": {
       const { problem } = result;
       if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit");
-      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "STOCK_CHANGED", "SHIP_QUANTITY_EXCEEDS_REMAINING", "RETURN_EXCEEDS_RETURNABLE")) {
+      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "PO_STATE_CONFLICT", "STOCK_CHANGED", "SHIP_QUANTITY_EXCEEDS_REMAINING", "RETURN_EXCEEDS_RETURNABLE")) {
         return settled("business-conflict", "reread");
       }
       // User decision 2026-12-08 (SB-09-2 number 4): the first send found the key taken by another body. The stored
@@ -941,6 +1171,11 @@ function classifyRecheck(result: ApiResult): Cell {
       if (matches(problem, 409, "SHIP_QUANTITY_EXCEEDS_REMAINING")) return settled("business-conflict", "reread");
       // 2.0 I-5: the same for the stored 409 of a return that asked for more than a line could still give back (the return's check is a resend too).
       if (matches(problem, 409, "RETURN_EXCEEDS_RETURNABLE")) return settled("business-conflict", "reread");
+      // 2.0 I-6: the stored 409 of a purchase order write that found another status or version is replayed (the check of these writes is a resend). Nothing changed, so it
+      // is settled like the first answer: the page reads the purchase order again.
+      if (matches(problem, 409, "PO_STATE_CONFLICT")) return settled("business-conflict", "reread");
+      // 2.0 I-6: the stored 409 of a supplier name that was taken is replayed. Nothing was saved, so the form is free as after the first send (the field's sentence shows).
+      if (matches(problem, 409, "SUPPLIER_NAME_ALREADY_EXISTS")) return settled("rejected", "resubmit");
       // D16: the original request is on the server with another body. Show where it can be seen.
       if (matches(problem, 409, "IDEMPOTENCY_KEY_CONFLICT")) {
         return { ...settled("key-conflict", "navigate"), leaveMarker: true };

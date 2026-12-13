@@ -487,6 +487,20 @@ const table = [
     recheck: cell("business-conflict", true, false, true, "reread"),
   },
   {
+    // 2.0 I-6: a purchase order write that found another status or version. The check (a resend) gets the stored 409 back as the first send did: nothing changed, so it is settled and the page reads the purchase order again.
+    row: "409 PO_STATE_CONFLICT",
+    results: [problem(409, "PO_STATE_CONFLICT", { stateConflict: { expectedStatus: "DRAFT", currentStatus: "ORDERED", providedVersion: 1, currentVersion: 2 } })],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
+    // 2.0 I-6: the stored 409 of a supplier name that was taken is replayed by the check like the first send: a refusal, nothing was saved, the form is free.
+    row: "409 SUPPLIER_NAME_ALREADY_EXISTS",
+    results: [problem(409, "SUPPLIER_NAME_ALREADY_EXISTS")],
+    first: cell("rejected", true, false, true, "resubmit"),
+    recheck: cell("rejected", true, false, true, "resubmit"),
+  },
+  {
     row: "403 AUTH_REQUIRED",
     results: [problem(403, "AUTH_REQUIRED")],
     first: cell("session-expired", true, false, false, "login"),
@@ -599,6 +613,15 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "stock-adjust": ["재고 조정", "POST", "stock-balances/o-1/adjust/", "resend", false, "stock"],
     "customer-create": ["거래처 등록", "POST", "customers/", "resend", false, "customers"],
     "customer-update": ["거래처 수정", "PATCH", "customers/o-1/", "resend", false, "customers"],
+    "supplier-create": ["공급처 등록", "POST", "suppliers/", "resend", false, "suppliers"],
+    "supplier-update": ["공급처 수정", "PATCH", "suppliers/o-1/", "resend", false, "suppliers"],
+    // 2.0 I-6: 발주 쓰기는 모두 같은 키로 다시 보내 확인한다(서버가 키로 먼저 찾아 같은 응답을 준다).
+    "po-create": ["발주 저장", "POST", "purchase-orders/", "resend", false, "purchase-orders"],
+    "po-update": ["발주 저장", "PATCH", "purchase-orders/o-1/", "resend", false, "purchase-order-detail"],
+    "po-delete": ["초안 삭제", "DELETE", "purchase-orders/o-1/", "resend", false, "purchase-orders"],
+    "po-submit": ["발주 확정", "POST", "purchase-orders/o-1/submit/", "resend", false, "purchase-order-detail"],
+    "po-cancel": ["발주 취소", "POST", "purchase-orders/o-1/cancel/", "resend", false, "purchase-order-detail"],
+    "po-close": ["잔량 종료", "POST", "purchase-orders/o-1/close/", "resend", false, "purchase-order-detail"],
     "member-create": ["구성원 추가", "POST", "members/", "resend", false, "members"],
     "member-update": ["구성원 변경", "PATCH", "members/o-1/", "resend", false, "members"],
     "member-reset-password": ["비밀번호 재설정", "POST", "members/o-1/reset-password/", "resend", false, "members"],

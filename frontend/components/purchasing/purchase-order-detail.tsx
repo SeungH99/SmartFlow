@@ -1,0 +1,875 @@
+"use client";
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft } from "lucide-react";
+import { AccessState, CsrfAlert } from "@/components/access-state";
+import { PageHead } from "@/components/app-shell/page-head";
+import { useShell } from "@/components/app-shell/shell-context";
+import { KoreaTime } from "@/components/data/time";
+import { DirtyGuard, leaveTo } from "@/components/dirty-guard";
+import { Icon } from "@/components/icon";
+import { PendingOrderAlert } from "@/components/orders/pending-order-alert";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { InlineAlert } from "@/components/ui/alert";
+import { StatusBadge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { Skeleton, SkeletonGroup } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useToast } from "@/components/ui/toast";
+import { useNarrow } from "@/components/use-narrow";
+import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
+import {
+  InvalidInputAlert,
+  KeyConflictAlert,
+  NotSentAlert,
+  RejectedAlert,
+  RequestMeta,
+  StorageBusyAlert,
+  type InputProblem,
+} from "@/components/write-alerts";
+import { apiFetch } from "@/lib/api";
+import { canWritePurchasing } from "@/lib/auth";
+import { parsePurchaseOrderDetail, parseSupplierPage, type PurchaseOrderDetail as Detail, type SupplierRef } from "@/lib/erp";
+import { formatCount } from "@/lib/format";
+import { objectParticle, subjectParticle } from "@/lib/korean";
+import { formatWon, vatCaption } from "@/lib/money";
+import {
+  activeSuppliersPath,
+  hasPoErrors,
+  historyContent,
+  historyKindLabel,
+  isPoChanged,
+  noPoErrors,
+  poClientErrors,
+  poErrorCount,
+  poLeaveSummary,
+  poLinesAsNew,
+  poLinesFromDetail,
+  poMaxLines,
+  poRequestBody,
+  poServerErrors,
+  purchaseOrderBadgeStatus,
+  purchaseOrderDetailHref,
+  purchaseOrderNewHref,
+  purchaseOrderPath,
+  purchaseOrdersListHref,
+  type PoErrors,
+  type PoLine,
+} from "@/lib/purchasing";
+import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
+import { useWrite, type UseWrite, type WriteOutcome } from "@/lib/use-write";
+import { PoLinesEditor } from "./po-lines-editor";
+
+// ERP-S16 발주 작성·상세 (화면정의서 ERP-S16, SB-ERP-S16-1440-draft / -ordered / -cancelled / -closed / -409, SB-ERP-S16-390, DR-1 사용자 결정).
+// 위에서 아래로 다섯 층이다: (1) 머리(발주 번호, 상태 배지, 주요 동작), (2) 상태 안내 줄, (3) 품목·대사 표(초안에서는 품목 편집기), (4) 연결된 입고, (5) 이력.
+// I-6의 범위: 작성, 수정, 삭제, 발주 확정(승인 없이 바로 발주됨), 발주 취소(입고 0건), 잔량 종료. 입고 등록과 연결된 입고 목록(I-7), 승인 요청과 승인, 반려, 철회(I-8)는
+// 이 이슈에 없다: 머리에 [입고 등록]이 없고(품목 입고가 발주에 이어지는 것은 I-7이다) 「연결된 입고」는 항상 비어 있다.
+// 읽기는 세 역할이고 쓰기는 관리자와 창고 담당이다(영업 담당에게는 쓰기 버튼이 없고 초안도 읽기 전용으로 보인다).
+// 쓰기마다 useWrite 하나다(키, 보관한 요청, 분류, 한 번의 [결과 확인]은 훅이 쥔다). 409 PO_STATE_CONFLICT는 발주를 다시 읽고 알림으로 현재 상태를 말한다.
+
+type WriteName = "create" | "update" | "submit" | "delete" | "cancel" | "close";
+const writeLabels: Record<WriteName, string> = {
+  create: "발주 저장",
+  update: "발주 저장",
+  submit: "발주 확정",
+  delete: "초안 삭제",
+  cancel: "발주 취소",
+  close: "잔량 종료",
+};
+const keyVerbs: Record<WriteName, string> = { create: "저장", update: "저장", submit: "확정", delete: "삭제", cancel: "취소", close: "종료" };
+const statusSentences: Record<string, string> = {
+  DRAFT: "아직 초안입니다.",
+  ORDERED: "이미 발주됐습니다.",
+  PARTIALLY_RECEIVED: "이미 일부 입고됐습니다.",
+  RECEIVED: "이미 입고가 끝났습니다.",
+  CLOSED: "이미 잔량을 종료했습니다.",
+  CANCELLED: "이미 취소됐습니다.",
+};
+
+export const purchaseOrderKey = (scope: { userId: string; orgId: string }, id: string) => queryKey(scope, "purchase-order", id);
+
+// ---- 상세(/purchase-orders/{id}) ------------------------------------------------------------------------------------
+
+export function PurchaseOrderDetailPage({ poId }: { poId: string }) {
+  const { organization, userId } = useShell();
+  const orgId = organization.id;
+  const scope = useQueryScope();
+  const query = useQuery({
+    queryKey: purchaseOrderKey(scope, poId),
+    queryFn: async ({ signal }) => unwrapRead(await apiFetch(purchaseOrderPath(orgId, poId), { signal }), parsePurchaseOrderDetail),
+    refetchOnWindowFocus: false,
+  });
+  const failure = query.error instanceof ReadError ? query.error : query.isError ? new ReadError("unavailable") : null;
+
+  if (failure?.problem?.status === 404 || failure?.problem?.status === 403) {
+    return <AccessState kind={failure.problem.status === 404 ? "not-found" : "forbidden"} href={purchaseOrdersListHref(orgId)} linkLabel="발주 목록으로 돌아가기" />;
+  }
+  if (query.data) {
+    return <PurchaseOrderView key={query.data.id} initial={query.data} orgId={orgId} userId={userId} reread={() => query.refetch()} />;
+  }
+  if (failure) {
+    return (
+      <div className="flex min-w-0 flex-col gap-4">
+        <BackLink orgId={orgId} />
+        <InlineAlert
+          tone="danger"
+          title="발주를 불러오지 못했습니다"
+          meta={failure.problem?.requestId ? <RequestMeta requestId={failure.problem.requestId} /> : undefined}
+          actions={
+            <Button onClick={() => void query.refetch()} loading={query.isFetching} loadingLabel="불러오는 중">
+              다시 시도
+            </Button>
+          }
+        >
+          잠시 뒤 다시 시도하세요.
+        </InlineAlert>
+      </div>
+    );
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-4" aria-busy="true">
+      <BackLink orgId={orgId} />
+      <SkeletonGroup label="발주를 불러오는 중입니다" className="grid gap-3">
+        <Skeleton className="h-6 w-64" />
+        <Skeleton className="h-4 w-40" />
+        {Array.from({ length: 4 }, (_, index) => (
+          <Skeleton key={index} className="h-9 w-full" />
+        ))}
+      </SkeletonGroup>
+    </div>
+  );
+}
+
+// ---- 새 발주(/purchase-orders/new, ?from={id}로 취소된 발주의 품목을 채운다) ---------------------------------------------------
+
+export function PurchaseOrderNewPage({ fromId }: { fromId: string | null }) {
+  const { organization, userId } = useShell();
+  const orgId = organization.id;
+  const scope = useQueryScope();
+  const source = useQuery({
+    queryKey: purchaseOrderKey(scope, `from-${fromId ?? ""}`),
+    queryFn: async ({ signal }) => unwrapRead(await apiFetch(purchaseOrderPath(orgId, fromId ?? ""), { signal }), parsePurchaseOrderDetail),
+    enabled: fromId !== null,
+    refetchOnWindowFocus: false,
+  });
+  if (!canWritePurchasing(organization.role)) {
+    return (
+      <AccessState
+        kind="forbidden"
+        href={purchaseOrdersListHref(orgId)}
+        linkLabel="발주 목록으로 돌아가기"
+        message="발주 작성은 관리자와 창고 담당만 할 수 있습니다."
+      />
+    );
+  }
+  if (fromId !== null && source.isPending) {
+    return (
+      <div className="flex min-w-0 flex-col gap-4" aria-busy="true">
+        <BackLink orgId={orgId} />
+        <SkeletonGroup label="이전 발주를 불러오는 중입니다" className="grid gap-3">
+          <Skeleton className="h-6 w-64" />
+          <Skeleton className="h-9 w-full" />
+        </SkeletonGroup>
+      </div>
+    );
+  }
+  // 이전 발주를 읽지 못하면 빈 초안으로 연다(작성은 막히지 않는다).
+  return <PurchaseOrderView key="new" initial={null} copyOf={source.data ?? null} orgId={orgId} userId={userId} reread={() => undefined} />;
+}
+
+function BackLink({ orgId }: { orgId: string }) {
+  return (
+    <a href={purchaseOrdersListHref(orgId)} className="inline-flex min-h-5.5 items-center gap-1 self-start text-caption pointer-coarse:min-h-11 max-md:min-h-11">
+      <Icon icon={ArrowLeft} />
+      발주 목록
+    </a>
+  );
+}
+
+// ---- 한 발주 ------------------------------------------------------------------------------------------------------
+
+type ConflictState = { label: string; current: { status: string; version: number }; requestId?: string; code?: string; status?: number };
+
+function PurchaseOrderView({
+  initial,
+  copyOf,
+  orgId,
+  userId,
+  reread,
+}: {
+  // null: 새 발주(아직 저장하지 않았다).
+  initial: Detail | null;
+  copyOf?: Detail | null;
+  orgId: string;
+  userId: string;
+  reread: () => unknown;
+}) {
+  const { organization } = useShell();
+  const canWrite = canWritePurchasing(organization.role);
+  const scope = useQueryScope();
+  const client = useQueryClient();
+  const toast = useToast();
+  const narrow = useNarrow();
+  const formId = useId();
+  void userId;
+
+  // 서버가 마지막으로 확인한 발주. 쓰기 성공과 다시 읽기가 이 값을 바꾸고, 입력은 그 값에서 다시 시작한다(version이 키).
+  const [po, setPo] = useState<Detail | null>(initial);
+  const editable = canWrite && (po === null || po.status === "DRAFT");
+
+  // ---- 입력 ----
+  const seedLines = useMemo(() => (po ? poLinesFromDetail(po.lines) : copyOf ? poLinesAsNew(copyOf.lines) : []), [po?.version, copyOf?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [lines, setLines] = useState<PoLine[]>(seedLines);
+  const [supplierId, setSupplierId] = useState<string | null>(po?.supplier.id ?? null);
+  const [errors, setErrors] = useState<PoErrors>(noPoErrors);
+  const [submitted, setSubmitted] = useState(false);
+  const validation = useValidationFeedback();
+  const supplierSelectId = useId();
+  const supplierErrorId = useId();
+
+  // 사용 중인 공급처(선택 칸). 이미 붙은 공급처가 꺼졌어도 선택지에 남는다.
+  const suppliers = useQuery({
+    queryKey: queryKey(scope, "supplier-picker"),
+    queryFn: async ({ signal }) => unwrapRead(await apiFetch(activeSuppliersPath(orgId), { signal }), parseSupplierPage),
+    enabled: editable,
+    refetchOnWindowFocus: false,
+  });
+  const supplierOptions: SupplierRef[] = useMemo(() => {
+    const rows: SupplierRef[] = (suppliers.data?.results ?? []).map((row) => ({ id: row.id, name: row.name, isActive: row.isActive }));
+    for (const extra of [po?.supplier, copyOf?.supplier]) {
+      if (extra && extra.id === supplierId && !rows.some((row) => row.id === extra.id)) rows.push(extra);
+    }
+    return rows;
+  }, [suppliers.data, po?.supplier, copyOf?.supplier, supplierId]);
+  // 이전 발주의 공급처로 채운다(사용 중일 때만: 꺼진 공급처는 새 발주에 고를 수 없다).
+  const copiedSupplier = useRef(false);
+  useEffect(() => {
+    if (copiedSupplier.current || po !== null || !copyOf || !suppliers.data) return;
+    copiedSupplier.current = true;
+    if (suppliers.data.results.some((row) => row.id === copyOf.supplier.id)) setSupplierId(copyOf.supplier.id);
+  }, [po, copyOf, suppliers.data]);
+
+  // ---- 쓰기 ----
+  const target = po?.id ?? "none";
+  const writes: Record<WriteName, UseWrite> = {
+    create: useWrite({ action: "po-create" }),
+    update: useWrite({ action: "po-update", target }),
+    submit: useWrite({ action: "po-submit", target }),
+    delete: useWrite({ action: "po-delete", target }),
+    cancel: useWrite({ action: "po-cancel", target }),
+    close: useWrite({ action: "po-close", target }),
+  };
+  const names = Object.keys(writes) as WriteName[];
+  // 결과를 보여 줄 쓰기: 가장 최근에 결과를 낸 것(여럿이 동시에 있지는 않다: 하나가 잠그면 화면이 다른 쓰기를 막는다).
+  const [lastName, setLastName] = useState<WriteName | null>(null);
+  const shownName = names.find((name) => writes[name].state.status === "unconfirmed" || writes[name].state.status === "sending") ?? lastName;
+  const shown = shownName ? writes[shownName] : null;
+  const state = shown?.state;
+  const outcome = state?.outcome;
+  const kind = outcome?.classification.kind;
+  const locked = names.some((name) => writes[name].locked);
+  const sending = names.find((name) => writes[name].state.status === "sending" && writes[name].state.phase !== "recheck") ?? null;
+  const checking = shownName !== null && state?.status === "sending" && state.phase === "recheck";
+  const unconfirmed = shown !== null && (state?.status === "unconfirmed" || checking);
+  const lastPending = useRef(state?.pending);
+  if (state?.pending) lastPending.current = state.pending;
+  const pendingInfo = state?.pending ?? lastPending.current;
+  const [href, setHref] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const alertRef = useRef<HTMLDivElement>(null);
+  const [dialog, setDialog] = useState<"delete" | "cancel" | "close" | null>(null);
+
+  useEffect(() => {
+    if (href) leaveTo(href);
+  }, [href]);
+
+  const outcomeKey = outcome;
+  useEffect(() => {
+    if (!outcomeKey) return;
+    if (["storage-busy", "not-sent", "rejected", "business-conflict", "key-conflict", "unconfirmed"].includes(outcomeKey.classification.kind)) {
+      alertRef.current?.focus();
+    }
+  }, [outcomeKey]);
+
+  function applyDetail(next: Detail) {
+    client.setQueryData(purchaseOrderKey(scope, next.id), next);
+    setPo(next);
+    setLines(poLinesFromDetail(next.lines));
+    setSupplierId(next.supplier.id);
+    setErrors(noPoErrors);
+    setSubmitted(false);
+    validation.clear();
+  }
+
+  async function handle(name: WriteName, result: WriteOutcome | null) {
+    if (!result) return;
+    setLastName(name);
+    const resultKind = result.classification.kind;
+    if (resultKind === "success") {
+      const detail = parsePurchaseOrderDetail(result.data);
+      if (name === "create") {
+        setHref(purchaseOrderDetailHref(orgId, detail?.id ?? ""));
+        if (!detail) setHref(purchaseOrdersListHref(orgId));
+        return;
+      }
+      if (name === "delete") {
+        setHref(purchaseOrdersListHref(orgId));
+        return;
+      }
+      if (detail) {
+        applyDetail(detail);
+        toast(name === "update" ? "초안을 저장했습니다" : name === "submit" ? "발주를 확정했습니다" : name === "cancel" ? "발주를 취소했습니다" : "잔량을 종료했습니다");
+      }
+      setConflict(null);
+      setDialog(null);
+      return;
+    }
+    if (result.problem?.code === "PO_STATE_CONFLICT") {
+      // 다른 곳에서 먼저 바꿨다: 발주를 다시 읽고 현재 상태를 말한다. 저장하지 않은 수정은 버려진다(최신 내용으로 바뀐다).
+      setDialog(null);
+      const fresh = await client.fetchQuery({
+        queryKey: purchaseOrderKey(scope, po?.id ?? ""),
+        queryFn: async ({ signal }) => unwrapRead(await apiFetch(purchaseOrderPath(orgId, po?.id ?? ""), { signal }), parsePurchaseOrderDetail),
+        staleTime: 0,
+      }).catch(() => null);
+      const current = result.problem.stateConflict;
+      if (fresh) applyDetail(fresh);
+      setConflict({
+        label: writeLabels[name],
+        current: { status: fresh?.status ?? current?.currentStatus ?? "", version: fresh?.version ?? current?.currentVersion ?? 0 },
+        requestId: result.requestId,
+        code: result.problem.code,
+        status: result.problem.status,
+      });
+      return;
+    }
+    if (resultKind === "invalid-input" && result.problem?.code === "INVALID_INPUT") {
+      setDialog(null);
+      const found = poServerErrors(result.problem.errors, lines);
+      if (!hasPoErrors(found)) {
+        const fallback = result.problem.detail || result.problem.title;
+        if (fallback) found.other.push(fallback);
+      }
+      setErrors(found);
+      if (found.supplier) document.getElementById(supplierSelectId)?.focus();
+      else {
+        const first = lines.find((line) => found.quantities[line.key] !== undefined || found.costs[line.key] !== undefined);
+        if (first) document.getElementById(found.quantities[first.key] !== undefined ? `po-quantity-${first.key}` : `po-cost-${first.key}`)?.focus();
+      }
+      return;
+    }
+    setDialog(null);
+  }
+
+  // 저장과 확정에 앞선 화면 검사: 공급처, 품목, 수량, 단가. 하나라도 있으면 아무것도 보내지 않고 누른 버튼에 포커스를 둔다(#56).
+  function check(): boolean {
+    setSubmitted(true);
+    const found = poClientErrors(supplierId, lines);
+    setErrors(found);
+    if (hasPoErrors(found)) {
+      const blocked: string[] = [];
+      if (found.supplier) blocked.push(supplierSelectId);
+      for (const line of lines) {
+        if (found.quantities[line.key] !== undefined) blocked.push(`po-quantity-${line.key}`);
+        if (found.costs[line.key] !== undefined) blocked.push(`po-cost-${line.key}`);
+      }
+      validation.fail(problemSentence(found, lines), blocked, poErrorCount(found));
+      return false;
+    }
+    validation.clear();
+    return true;
+  }
+
+  async function save() {
+    if (locked || !check() || !supplierId) return;
+    setConflict(null);
+    if (po === null) await handle("create", await writes.create.submit(poRequestBody(supplierId, lines)));
+    else await handle("update", await writes.update.submit(poRequestBody(supplierId, lines, po.version)));
+  }
+
+  async function submitOrder() {
+    if (locked || po === null) return;
+    setConflict(null);
+    await handle("submit", await writes.submit.submit({ version: po.version }));
+  }
+
+  async function confirmDialog(name: "delete" | "cancel" | "close") {
+    if (locked || po === null) return;
+    setConflict(null);
+    await handle(name, await writes[name].submit({ version: po.version }));
+  }
+
+  async function recheck() {
+    if (!shownName || !shown) return;
+    await handle(shownName, await shown.recheck());
+  }
+
+  const changed = po === null ? lines.length > 0 || supplierId !== null : isPoChanged(po, supplierId, lines);
+  const dirty = editable && changed && !unconfirmed;
+  const sendingSave = sending === "create" || sending === "update";
+
+  // 입력을 고치면 그 칸의 서버 문장을 지운다. 저장을 시도한 뒤에는 화면 검사가 남은 문제를 따라간다.
+  function editedLine(key: string) {
+    setErrors((previous) => {
+      if (previous.quantities[key] === undefined && previous.costs[key] === undefined) return previous;
+      const quantities = { ...previous.quantities };
+      const costs = { ...previous.costs };
+      delete quantities[key];
+      delete costs[key];
+      return { ...previous, quantities, costs };
+    });
+  }
+
+  const problems: InputProblem[] = useMemo(() => problemList(errors, lines, { supplier: supplierSelectId }), [errors, lines, supplierSelectId]);
+  const showSummary = problems.length >= 2 && submitted;
+
+  // ---- 그리기 ----
+  const title = po ? (
+    <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <span>
+        발주 <span className="font-mono">{po.poNo}</span>
+      </span>
+      <StatusBadge status={purchaseOrderBadgeStatus(po.status)} />
+    </span>
+  ) : (
+    "발주 작성"
+  );
+
+  const primary = editable ? (
+    po === null ? (
+      <Button type="submit" form={formId} variant="primary" loading={sendingSave} loadingLabel="저장 중" disabled={unconfirmed} className="min-w-30 max-md:min-w-36">
+        초안 저장
+      </Button>
+    ) : changed ? (
+      <>
+        <Button
+          type="button"
+          onClick={() => {
+            setLines(poLinesFromDetail(po.lines));
+            setSupplierId(po.supplier.id);
+            setErrors(noPoErrors);
+            setSubmitted(false);
+            validation.clear();
+          }}
+          disabled={locked}
+        >
+          수정 취소
+        </Button>
+        <Button type="submit" form={formId} variant="primary" loading={sendingSave} loadingLabel="저장 중" disabled={unconfirmed} className="min-w-30">
+          초안 저장
+        </Button>
+      </>
+    ) : (
+      <>
+        <Button type="button" variant="danger" onClick={() => setDialog("delete")} disabled={locked}>
+          초안 삭제
+        </Button>
+        <Button type="button" variant="primary" onClick={() => void submitOrder()} loading={sending === "submit"} loadingLabel="확정 중" disabled={unconfirmed} className="min-w-30">
+          발주 확정
+        </Button>
+      </>
+    )
+  ) : canWrite && po?.status === "ORDERED" ? (
+    <Button type="button" variant="danger" onClick={() => setDialog("cancel")} disabled={locked}>
+      발주 취소
+    </Button>
+  ) : canWrite && po?.status === "PARTIALLY_RECEIVED" ? (
+    <Button type="button" onClick={() => setDialog("close")} disabled={locked}>
+      잔량 종료
+    </Button>
+  ) : canWrite && po?.status === "CANCELLED" ? (
+    <Button asChild variant="primary">
+      <a href={purchaseOrderNewHref(orgId, po.id)}>다시 작성</a>
+    </Button>
+  ) : undefined;
+
+  const actions = primary ? (
+    <div data-bottom-bar className="bottom-bar flex items-center gap-2 max-md:justify-between">
+      {editable && po !== null && changed && (
+        <span className="hidden text-caption text-muted max-md:inline">저장 후 확정할 수 있습니다</span>
+      )}
+      {primary}
+    </div>
+  ) : undefined;
+
+  return (
+    <div className="flex min-w-0 max-w-items flex-col gap-6 max-md:gap-4">
+      <DirtyGuard dirty={dirty} leaving={href !== null} summary={poLeaveSummary(lines.length)} />
+      <BackLink orgId={orgId} />
+      <PageHead title={title} sticky actions={actions} />
+
+      <div className="flex min-w-0 flex-col gap-4">
+        {po && editable && (
+          <p className="text-caption text-muted">
+            {changed ? "저장하지 않은 수정이 있습니다 · " : "저장됨 · "}
+            {`버전 ${po.version} · `}
+            <KoreaTime value={po.updatedAt} style="list" />
+            {changed && " · 확정은 마지막으로 저장한 버전에서 진행됩니다"}
+          </p>
+        )}
+        {po && !editable && <StatusLine po={po} />}
+
+        {conflict && <ConflictAlert conflict={conflict} alertRef={alertRef} onShow={() => document.getElementById("page-title")?.focus()} />}
+        {state?.status === "settled" && kind === "csrf-failed" && <CsrfAlert onResubmit={() => void save()} loading={false} />}
+        {showSummary && kind !== "invalid-input" && <InvalidInputAlert problems={problems} local onGo={(id) => document.getElementById(id)?.focus()} />}
+        {kind === "invalid-input" && problems.length > 0 && (
+          <InvalidInputAlert problems={problems} requestId={outcome?.requestId} onGo={(id) => document.getElementById(id)?.focus()} />
+        )}
+        {state?.status === "settled" && kind === "storage-busy" && <StorageBusyAlert alertRef={alertRef} label={shownName ? writeLabels[shownName] : ""} requestId={outcome?.requestId} order={shownName !== "create" && shownName !== "update"} />}
+        {state?.status === "settled" && kind === "not-sent" && <NotSentAlert alertRef={alertRef} label={shownName ? writeLabels[shownName] : ""} order={shownName !== "create" && shownName !== "update"} />}
+        {state?.status === "settled" && (kind === "rejected" || (kind === "business-conflict" && outcome?.problem?.code !== "PO_STATE_CONFLICT")) && (
+          <RejectedAlert alertRef={alertRef} detail={outcome?.problem?.detail} requestId={outcome?.requestId} code={outcome?.problem?.code} status={outcome?.problem?.status} />
+        )}
+        {(state?.status === "settled" || state?.status === "unconfirmed") && kind === "key-conflict" && shownName && (
+          <KeyConflictAlert
+            alertRef={alertRef}
+            label={writeLabels[shownName]}
+            verb={keyVerbs[shownName]}
+            href={purchaseOrdersListHref(orgId)}
+            requestId={outcome?.requestId}
+            code={outcome?.problem?.code}
+            status={outcome?.problem?.status}
+          />
+        )}
+        {unconfirmed && kind !== "key-conflict" && pendingInfo && shownName && (
+          <PendingOrderAlert
+            alertRef={alertRef}
+            label={writeLabels[shownName]}
+            sentAt={pendingInfo.sentAt}
+            requestId={pendingInfo.requestId}
+            canRecheck={pendingInfo.canRecheck}
+            checking={checking}
+            notSent={kind === "not-sent"}
+            onRecheck={() => void recheck()}
+            locked={{
+              open: "결과를 확인할 때까지 이 발주는 고칠 수 없습니다. [결과 확인]으로 한 번 확인할 수 있습니다.",
+              used: "결과 확인은 한 번 썼고, 이 발주는 계속 고칠 수 없습니다. 요청 ID를 관리자에게 알려 주세요.",
+            }}
+          />
+        )}
+
+        {po && (po.status === "CANCELLED" || po.status === "CLOSED") && <TerminalNote po={po} />}
+
+        {editable ? (
+          <form
+            id={formId}
+            noValidate
+            aria-busy={sendingSave || href !== null || undefined}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+            className="flex min-w-0 flex-col gap-6"
+          >
+            <div className="flex max-w-96 flex-col gap-2" data-shake>
+              <label htmlFor={supplierSelectId} className="text-label text-muted">
+                공급처 <span className="ml-1 font-normal text-subtle">필수</span>
+              </label>
+              <div className="relative">
+                <select
+                  id={supplierSelectId}
+                  value={supplierId ?? ""}
+                  disabled={locked || href !== null}
+                  aria-invalid={errors.supplier ? true : undefined}
+                  aria-describedby={errors.supplier ? supplierErrorId : undefined}
+                  onChange={(event) => {
+                    setSupplierId(event.target.value || null);
+                    setErrors((previous) => ({ ...previous, supplier: null }));
+                  }}
+                  className="min-h-9 w-full appearance-none rounded-sm border border-control bg-surface-1 pr-8 pl-3 text-body text-default transition-colors hover:border-control-hover focus-visible:border-control-hover focus-visible:focus-ring aria-invalid:border-invalid disabled:border-hairline disabled:bg-canvas disabled:text-disabled pointer-coarse:min-h-11 max-md:min-h-11 max-md:text-panel-title"
+                >
+                  <option value="">공급처를 고르세요</option>
+                  {supplierOptions.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.name}
+                    </option>
+                  ))}
+                </select>
+                <SelectChevron />
+              </div>
+              {errors.supplier && (
+                <p id={supplierErrorId} className="text-caption text-danger-text">
+                  {errors.supplier}
+                </p>
+              )}
+              {suppliers.isError && <p className="text-caption text-danger-text">공급처 목록을 불러오지 못했습니다. 화면을 다시 열어 주세요.</p>}
+              {suppliers.data && suppliers.data.count === 0 && (
+                <p className="text-caption text-muted">
+                  사용 중인 공급처가 없습니다. <a href={`/o/${encodeURIComponent(orgId)}/suppliers`}>공급처 화면</a>에서 먼저 등록하세요.
+                </p>
+              )}
+            </div>
+            <PoLinesEditor lines={lines} onChange={setLines} errors={errors} locked={locked || href !== null} onEdit={editedLine} />
+            <p role="status" aria-live="polite" className="sr-only">
+              {sendingSave || href !== null ? "초안을 저장하는 중입니다" : ""}
+            </p>
+            <ValidationLive announcement={validation.announcement} />
+          </form>
+        ) : po ? (
+          <ReadOnlyBody po={po} narrow={narrow} />
+        ) : null}
+      </div>
+
+      {po && !editable && (
+        <>
+          <ReceiptsSection />
+          <HistorySection po={po} />
+        </>
+      )}
+
+      {po && dialog && (
+        <ConfirmDialog
+          kind={dialog}
+          po={po}
+          sending={sending === dialog}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => void confirmDialog(dialog)}
+        />
+      )}
+    </div>
+  );
+}
+
+// 「공급처 필수」 칸의 화살표는 장식이다(필터 막대의 선택 상자와 같다).
+function SelectChevron() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 6l4 4 4-4" />
+    </svg>
+  );
+}
+
+function problemSentence(errors: PoErrors, lines: readonly PoLine[]): string {
+  return problemList(errors, lines, { supplier: "" })
+    .map((problem) => `${problem.label}: ${problem.message}`)
+    .join(". ");
+}
+
+function problemList(errors: PoErrors, lines: readonly PoLine[], ids: { supplier: string }): InputProblem[] {
+  const list: InputProblem[] = [];
+  if (errors.supplier) list.push({ label: "공급처", message: errors.supplier, fieldId: ids.supplier || undefined });
+  if (errors.list) list.push({ label: "품목", message: errors.list });
+  for (const line of lines) {
+    if (errors.quantities[line.key] !== undefined) list.push({ label: `${line.sku} 수량`, message: errors.quantities[line.key], fieldId: `po-quantity-${line.key}` });
+    if (errors.costs[line.key] !== undefined) list.push({ label: `${line.sku} 단가`, message: errors.costs[line.key], fieldId: `po-cost-${line.key}` });
+  }
+  for (const message of errors.other) list.push({ label: "발주", message });
+  return list;
+}
+
+// 상태 줄(머리 아래 둘째 줄, 읽기 전용): 「버전 5 · 발주 12-11 14:05」와 공급처 줄.
+function StatusLine({ po }: { po: Detail }) {
+  const at = po.closedAt ?? po.cancelledAt ?? po.orderedAt ?? po.createdAt;
+  const word = po.closedAt ? "종결" : po.cancelledAt ? "취소" : po.orderedAt ? "발주" : "작성";
+  return (
+    <div className="flex flex-col gap-1">
+      <p className="text-caption text-muted">
+        {`버전 ${po.version} · ${word} `}
+        <KoreaTime value={at} style="list" />
+      </p>
+      <p className="text-body text-default" data-slot="po-supplier">
+        <span className="text-label text-muted">공급처</span> <span className="ml-2 text-strong">{po.supplier.name}</span>
+      </p>
+    </div>
+  );
+}
+
+// 상태 안내 줄(DR-1 2층): 취소됨과 종결에만 있다(info). 행위자와 시각은 서버 값이다.
+function TerminalNote({ po }: { po: Detail }) {
+  if (po.status === "CANCELLED") {
+    const cancelledBy = po.cancelledBy?.displayName ?? "누군가";
+    return (
+      <InlineAlert tone="info" title="취소된 발주입니다" data-slot="po-terminal-note">
+        {cancelledBy}{subjectParticle(cancelledBy)} {po.cancelledAt && <KoreaTime value={po.cancelledAt} style="list" />}에 취소했습니다. 입고가 하나도 없어 취소할 수 있었습니다.
+      </InlineAlert>
+    );
+  }
+  const remaining = po.lines.reduce((sum, line) => sum + line.remainingQuantity, 0);
+  const closedBy = po.closedBy?.displayName ?? "누군가";
+  return (
+    <InlineAlert tone="info" title="잔량을 종료했습니다" data-slot="po-terminal-note">
+      {closedBy}{subjectParticle(closedBy)} {po.closedAt && <KoreaTime value={po.closedAt} style="list" />}에 잔량 종료를 눌렀습니다. 남은 수량 {formatCount(remaining)}개는 입고하지 않습니다. 입고한 내역은 아래에 그대로 남아 있습니다.
+    </InlineAlert>
+  );
+}
+
+function ConflictAlert({ conflict, alertRef, onShow }: { conflict: ConflictState; alertRef: React.Ref<HTMLDivElement>; onShow: () => void }) {
+  const sentence = statusSentences[conflict.current.status] ?? "다른 곳에서 고쳐 버전이 달라졌습니다.";
+  return (
+    <InlineAlert
+      ref={alertRef}
+      tone="warning"
+      data-slot="po-state-conflict-alert"
+      title="다른 사람이 이 발주를 먼저 바꿨습니다"
+      meta={<RequestMeta requestId={conflict.requestId} code={conflict.code} status={conflict.status} />}
+      actions={<Button onClick={onShow}>최신 상태 보기</Button>}
+    >
+      <span className="inline-flex flex-wrap items-center gap-x-2">
+        <span>현재 상태</span>
+        {isBadge(conflict.current.status) && <StatusBadge status={purchaseOrderBadgeStatus(conflict.current.status)} />}
+        <span>{`· 버전 ${conflict.current.version}`}</span>
+      </span>
+      <br />
+      {`${sentence} 최신 상태를 다시 읽었습니다. ${conflict.label} 요청은 적용되지 않았습니다.`}
+    </InlineAlert>
+  );
+}
+
+function isBadge(status: string): status is Detail["status"] {
+  return ["DRAFT", "ORDERED", "PARTIALLY_RECEIVED", "RECEIVED", "CLOSED", "CANCELLED"].includes(status);
+}
+
+// 품목·대사 표(DR-1 3층, 읽기). 취소된 발주는 대사 대상이 아니라 입고 누계와 잔량 열이 없다. 숫자는 서버 값이다.
+function ReadOnlyBody({ po, narrow }: { po: Detail; narrow: boolean }) {
+  const reconcile = po.status !== "CANCELLED";
+  return (
+    <section data-slot="po-lines" aria-labelledby="po-lines-title" className="flex min-w-0 flex-col gap-3">
+      <h2 id="po-lines-title" className="text-section-title text-strong">{`품목 ${po.lines.length}개`}</h2>
+      {narrow ? (
+        <ul className="m-0 flex list-none flex-col gap-3 p-0">
+          {po.lines.map((line) => (
+            <li key={line.id} className="flex flex-col gap-1 rounded-md border border-panel bg-surface-1 p-3">
+              <span className="font-mono text-mono text-strong">{line.product.sku}</span>
+              <span className="text-body text-default">{line.product.name}</span>
+              <span className="text-caption text-muted">
+                {`발주 ${formatCount(line.quantity)}`}
+                {reconcile && ` · 입고 ${formatCount(line.receivedQuantity)} · 잔량 ${formatCount(line.remainingQuantity)}`}
+                {` · 단가 ${formatWon(line.unitCost)}`}
+              </span>
+              <span className="num text-body text-strong">{formatWon(line.lineAmount)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Table label="발주 품목">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="w-10" scope="col">#</TableHead>
+              <TableHead scope="col">SKU</TableHead>
+              <TableHead className="w-2/5" scope="col">상품</TableHead>
+              <TableHead className="num" scope="col">발주</TableHead>
+              {reconcile && <TableHead className="num" scope="col">입고 누계</TableHead>}
+              {reconcile && <TableHead className="num" scope="col">잔량</TableHead>}
+              <TableHead className="num" scope="col">단가</TableHead>
+              <TableHead className="num" scope="col">금액</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {po.lines.map((line, index) => (
+              <TableRow key={line.id} className="hover:bg-transparent">
+                <TableCell className="text-muted">{index + 1}</TableCell>
+                <TableCell className="font-mono text-mono-sm text-strong">{line.product.sku}</TableCell>
+                <TableCell className="max-w-0 truncate" title={line.product.name}>{line.product.name}</TableCell>
+                <TableCell className="num">{formatCount(line.quantity)}</TableCell>
+                {reconcile && <TableCell className="num">{formatCount(line.receivedQuantity)}</TableCell>}
+                {reconcile && (
+                  <TableCell className={`num ${line.remainingQuantity === 0 ? "text-muted" : ""}`}>{formatCount(line.remainingQuantity)}</TableCell>
+                )}
+                <TableCell className="num">{formatWon(line.unitCost)}</TableCell>
+                <TableCell className="num">{formatWon(line.lineAmount)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+      <div className="flex flex-col items-end gap-1 max-md:items-start" data-slot="po-total">
+        <p className="flex items-baseline gap-3">
+          <span className="text-label text-muted">합계</span>
+          <span className="num text-num-key text-strong">{formatWon(po.totalAmount)}</span>
+        </p>
+        <p className="text-caption text-subtle">서버가 계산한 값 · {vatCaption}</p>
+      </div>
+    </section>
+  );
+}
+
+// 연결된 입고(DR-1 4층): 입고 연결은 I-7이라 I-6에서는 항상 비어 있다. 영역은 남겨 입고 뒤 어디에 생기는지 알 수 있게 한다.
+function ReceiptsSection() {
+  return (
+    <section data-slot="po-receipts" aria-labelledby="po-receipts-title" className="flex min-w-0 flex-col gap-2">
+      <h2 id="po-receipts-title" className="text-section-title text-strong">연결된 입고</h2>
+      <p className="text-muted">아직 연결된 입고가 없습니다.</p>
+    </section>
+  );
+}
+
+// 이력(DR-1 5층): 서버가 시각 오름차순으로 준 사건을 최근 순으로 쓴다. 열: 일시 · 구분 · 행위자 · 내용.
+function HistorySection({ po }: { po: Detail }) {
+  const rows = [...po.history].reverse();
+  return (
+    <section data-slot="po-history" aria-labelledby="po-history-title" className="flex min-w-0 flex-col gap-3">
+      <h2 id="po-history-title" className="text-section-title text-strong">이력</h2>
+      <Table label="발주 이력">
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="w-40" scope="col">일시</TableHead>
+            <TableHead className="w-28" scope="col">구분</TableHead>
+            <TableHead className="w-40 max-md:hidden" scope="col">행위자</TableHead>
+            <TableHead scope="col">내용</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((event, index) => (
+            <TableRow key={`${event.kind}-${index}`} className="hover:bg-transparent">
+              <TableCell className="text-muted">
+                <KoreaTime value={event.at} style="list" />
+              </TableCell>
+              <TableCell className="text-strong">{historyKindLabel(event.kind)}</TableCell>
+              <TableCell className="max-md:hidden">{event.by?.displayName ?? "-"}</TableCell>
+              <TableCell>
+                <span className="md:hidden text-muted">{event.by ? `${event.by.displayName} · ` : ""}</span>
+                {historyContent(event, po)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </section>
+  );
+}
+
+const dialogWords = {
+  delete: { title: (no: string) => `초안 ${no}${objectParticle(no)} 삭제할까요?`, body: "삭제한 초안은 되살릴 수 없습니다. 입력한 품목이 모두 사라집니다. 재고에는 영향이 없습니다.", confirm: "초안 삭제", busy: "삭제 중", variant: "danger" as const },
+  cancel: { title: (no: string) => `발주 ${no}${objectParticle(no)} 취소할까요?`, body: "입고가 하나도 없어 취소할 수 있습니다. 취소한 발주는 되살릴 수 없고, 같은 품목으로 새 발주를 다시 작성할 수 있습니다.", confirm: "발주 취소", busy: "취소 중", variant: "danger" as const },
+  close: { title: (no: string) => `발주 ${no}의 잔량을 종료할까요?`, body: "남은 수량은 입고하지 않기로 하고 발주를 종결합니다. 입고한 내역은 그대로 남고 되돌릴 수 없습니다.", confirm: "잔량 종료", busy: "종료 중", variant: "primary" as const },
+};
+
+// 초안 삭제, 발주 취소, 잔량 종료의 확인(AlertDialog, 390px도 같은 알림 대화상자). 열면 포커스는 [돌아가기]다.
+function ConfirmDialog({ kind, po, sending, onCancel, onConfirm }: { kind: "delete" | "cancel" | "close"; po: Detail; sending: boolean; onCancel: () => void; onConfirm: () => void }) {
+  const words = dialogWords[kind];
+  const back = useRef<HTMLButtonElement>(null);
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && !sending && onCancel()}>
+      <AlertDialogContent
+        data-slot="po-confirm-dialog"
+        aria-busy={sending || undefined}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          back.current?.focus();
+        }}
+        onEscapeKeyDown={(event) => {
+          if (sending) event.preventDefault();
+        }}
+      >
+        <DialogHeader>
+          <AlertDialogTitle>{words.title(po.poNo)}</AlertDialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          <AlertDialogDescription>{words.body}</AlertDialogDescription>
+        </DialogBody>
+        <DialogFooter>
+          <AlertDialogCancel ref={back} aria-disabled={sending || undefined} onClick={(event) => sending && event.preventDefault()}>
+            돌아가기
+          </AlertDialogCancel>
+          <Button variant={words.variant} onClick={() => !sending && onConfirm()} loading={sending} loadingLabel={words.busy} className="min-w-28">
+            {words.confirm}
+          </Button>
+        </DialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+export { poMaxLines };

@@ -55,6 +55,12 @@ export function canManageCustomers(role: Role): boolean {
   return role === "ADMIN" || role === "SALES";
 }
 
+// 2.0 I-6: 공급처와 발주의 쓰기(공급처 등록·수정, 발주 작성·확정·취소·잔량 종료)는 입고 담당과 같은 관리자와 창고 담당이 한다(2.0 계획 1-H).
+// 영업 담당은 읽기만 한다(항목은 보이고 쓰기 버튼이 없다). 서버가 같은 역할로 한 번 더 막는다.
+export function canWritePurchasing(role: Role): boolean {
+  return role === "ADMIN" || role === "WAREHOUSE";
+}
+
 // 구성원 관리(구성원 추가, 역할 변경, 비활성, 비밀번호 재설정)는 관리자만 한다(1.0 계획 5절). 서버가 같은 역할로 한 번 더 막는다.
 export function canManageMembers(role: Role): boolean {
   return role === "ADMIN";
@@ -69,6 +75,14 @@ export const passwordPath = "/password";
 
 export function customersPath(organization: Pick<Organization, "id">): string {
   return `/o/${encodeURIComponent(organization.id)}/customers`;
+}
+
+export function suppliersPath(organization: Pick<Organization, "id">): string {
+  return `/o/${encodeURIComponent(organization.id)}/suppliers`;
+}
+
+export function purchaseOrdersPath(organization: Pick<Organization, "id">): string {
+  return `/o/${encodeURIComponent(organization.id)}/purchase-orders`;
 }
 
 export function productsPath(organization: Pick<Organization, "id">): string {

@@ -27,6 +27,8 @@ export const problemCodes = [
   "RETURN_EXCEEDS_RETURNABLE",
   "EXTERNAL_ORDER_NO_ALREADY_EXISTS",
   "CUSTOMER_NAME_ALREADY_EXISTS",
+  "SUPPLIER_NAME_ALREADY_EXISTS",
+  "PO_STATE_CONFLICT",
   "PRODUCT_HAS_RESERVATION",
   "PRODUCT_HAS_HISTORY",
   "PRODUCT_INACTIVE",
@@ -47,7 +49,7 @@ export type FieldError = { field: string; message: string; code?: string };
 export type Shortage = { sku: string; requestedQuantity: number; available: number };
 
 // The machine-readable part of ORDER_STATE_CONFLICT (expected_status, current_status,
-// provided_version and current_version in the response body).
+// provided_version and current_version in the response body). PO_STATE_CONFLICT (2.0 I-6, a purchase order) carries the same four fields.
 export type StateConflict = {
   expectedStatus: string;
   // 2.0 I-4: a ship starts from CONFIRMED or PARTIALLY_SHIPPED, so its conflict also lists every expected status (absent when there is only one).
@@ -104,6 +106,8 @@ export type Problem =
       stateConflict?: StateConflict;
       conflicts?: BatchConflict[];
     })
+  // 409 PO_STATE_CONFLICT (2.0 I-6): the purchase order's status or version is not what the request expected.
+  | (ProblemText & { code: "PO_STATE_CONFLICT"; stateConflict?: StateConflict })
   // 409 PRODUCT_HAS_RESERVATION: confirmed orders still reserve `reservedQuantity` of the product (turning it off is refused).
   | (ProblemText & { code: "PRODUCT_HAS_RESERVATION"; reservedQuantity?: number })
   | (ProblemText & { code: "PRODUCT_INACTIVE"; products?: InactiveProduct[] })
@@ -118,6 +122,7 @@ export type Problem =
         | "INVALID_INPUT"
         | "INSUFFICIENT_STOCK"
         | "ORDER_STATE_CONFLICT"
+        | "PO_STATE_CONFLICT"
         | "PRODUCT_HAS_RESERVATION"
         | "PRODUCT_INACTIVE"
         | "UNIT_PRICE_REQUIRED"
@@ -305,6 +310,10 @@ export function parseProblem(status: number, body: unknown): Problem | null {
       ...(stateConflict ? { stateConflict } : {}),
       ...(conflicts ? { conflicts } : {}),
     };
+  }
+  if (body.code === "PO_STATE_CONFLICT") {
+    const stateConflict = parseStateConflict(body);
+    return stateConflict ? { code: body.code, ...text, stateConflict } : { code: body.code, ...text };
   }
   if (body.code === "PRODUCT_HAS_RESERVATION") {
     return isCount(body.reserved_quantity)
