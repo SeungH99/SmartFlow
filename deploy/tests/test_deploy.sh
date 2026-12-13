@@ -139,6 +139,15 @@ check "잠금 시간 초과: 0이 아닌 종료 코드" "$(deploy aaa)" 1
 check "잠금 시간 초과: 아무것도 하지 않음" "$(calls)" ""
 check "잠금 시간 초과: LAST_GOOD 없음" "$(last_good)" none
 
+# nginx 본문 한도: 엑셀 가져오기의 2MB 파일이 통과해야 한다(계획 E2-16). location /api/v1/ 블록 안에만 3m이 있고 화면 경로에는 없다.
+api_block() { awk '/location \/api\/v1\/ \{/{on=1} on{print} on&&/\}/{exit}' "$1"; }
+screen_block() { awk '/location \/ \{/{on=1} on{print} on&&/\}/{exit}' "$1"; }
+for conf in deploy/nginx/default.conf deploy/nginx/prod.conf.template; do
+  check "nginx 본문 한도($conf): /api/v1/에 3m" "$(api_block "$repo/$conf" | grep -c '^[[:space:]]*client_max_body_size 3m;$')" 1
+  check "nginx 본문 한도($conf): 화면 경로에는 없음" "$(screen_block "$repo/$conf" | grep -c 'client_max_body_size')" 0
+  check "nginx 본문 한도($conf): 파일에 한 곳뿐" "$(grep -c '^[[:space:]]*client_max_body_size' "$repo/$conf")" 1
+done
+
 if [ "$failures" -gt 0 ]; then
   echo "deploy.sh 테스트 실패: $failures건" >&2
   exit 1
