@@ -27,7 +27,6 @@ import { ValidationLive, useValidationFeedback } from "@/components/validation-f
 import { KeyConflictAlert, NotSentAlert, RejectedAlert, StorageBusyAlert } from "@/components/write-alerts";
 import { apiFetch } from "@/lib/api";
 import { parsePurchaseApprovalSetting } from "@/lib/erp";
-import { formatCount } from "@/lib/format";
 import { cleanPriceInput } from "@/lib/money";
 import { parseThresholdInput, purchaseApprovalPath, purchaseOrdersListHref, thresholdInputText, thresholdInvalidMessage } from "@/lib/purchasing";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
@@ -266,9 +265,6 @@ export function ApprovalThresholdDialog({ open, onOpenChange, onCloseAutoFocus }
         <p id={ids.help} className="text-caption text-subtle">
           {help}
         </p>
-        {loadedFor !== undefined && loadedFor !== null && (
-          <p className="text-caption text-muted">{`지금 기준은 ${formatCount(loadedFor)}원입니다.`}</p>
-        )}
       </div>
       <p className="text-caption text-muted">{note}</p>
     </>

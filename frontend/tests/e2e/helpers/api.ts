@@ -352,6 +352,34 @@ export class ApiClient {
     return this.write<PurchaseOrderBody>(`purchase-orders/${draft.id}/submit/`, { version: draft.version });
   }
 
+  // 2.0 I-8: 조직의 발주 승인 기준 금액(관리자만 바꾼다). 테스트가 직접 정하고 끝나면 원래 값으로 되돌린다(CI의 DB에는 값이 없다).
+  async purchaseApprovalThreshold(): Promise<number | null> {
+    return (await this.read<{ purchase_approval_threshold: number | null }>("settings/purchase-approval/")).purchase_approval_threshold;
+  }
+
+  async setPurchaseApprovalThreshold(value: number | null): Promise<unknown> {
+    return this.write("settings/purchase-approval/", { purchase_approval_threshold: value }, "patch");
+  }
+
+  async createDraftPurchaseOrder(supplierId: string, lines: { productId: string; quantity: number; unitCost: number }[]): Promise<PurchaseOrderBody> {
+    return this.write<PurchaseOrderBody>("purchase-orders/", {
+      supplier_id: supplierId,
+      lines: lines.map((line) => ({ product_id: line.productId, quantity: line.quantity, unit_cost: line.unitCost })),
+    });
+  }
+
+  async submitPurchaseOrder(po: { id: string; version: number }): Promise<PurchaseOrderBody> {
+    return this.write(`purchase-orders/${po.id}/submit/`, { version: po.version });
+  }
+
+  async rejectPurchaseOrder(po: { id: string; version: number }, note: string): Promise<PurchaseOrderBody> {
+    return this.write<PurchaseOrderBody>(`purchase-orders/${po.id}/reject/`, { version: po.version, note });
+  }
+
+  async withdrawPurchaseOrder(po: { id: string; version: number }): Promise<PurchaseOrderBody> {
+    return this.write(`purchase-orders/${po.id}/withdraw/`, { version: po.version });
+  }
+
   async deletePurchaseOrderDraft(po: { id: string; version: number }): Promise<unknown> {
     return this.write(`purchase-orders/${po.id}/`, { version: po.version }, "delete");
   }

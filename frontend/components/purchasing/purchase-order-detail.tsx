@@ -575,23 +575,23 @@ function PurchaseOrderView({
     <>
       {/* 작성 역할의 [철회]는 보조다. 관리자는 [반려] · [승인]을 보고, 자기가 요청한 발주일 때만 [철회]도 본다(승인과 철회가 겹치면 서버가 한쪽만 통과시킨다). */}
       {canWrite && (!canApprove || po.submittedBy?.userId === userId) && (
-        <Button type="button" onClick={() => void decide("withdraw")} loading={sending === "withdraw"} loadingLabel="철회 중" disabled={locked}>
+        <Button type="button" onClick={() => void decide("withdraw")} loading={sending === "withdraw"} loadingLabel="철회 중" disabled={locked} className="max-md:min-w-0 max-md:flex-1">
           철회
         </Button>
       )}
       {canApprove && (
         <>
-          <Button ref={rejectButtonRef} type="button" variant="danger" onClick={() => { setRejectError(null); setRejectConflict(null); setRejectOpen(true); }} disabled={locked}>
+          <Button ref={rejectButtonRef} type="button" variant="danger" onClick={() => { setRejectError(null); setRejectConflict(null); setRejectOpen(true); }} disabled={locked} className="max-md:min-w-0 max-md:flex-1">
             반려
           </Button>
-          <Button type="button" variant="primary" onClick={() => void decide("approve")} loading={sending === "approve"} loadingLabel="승인 중" disabled={locked} className="min-w-24">
+          <Button type="button" variant="primary" onClick={() => void decide("approve")} loading={sending === "approve"} loadingLabel="승인 중" disabled={locked} className="min-w-24 max-md:min-w-0 max-md:flex-1">
             승인
           </Button>
         </>
       )}
     </>
   ) : canWrite && (po?.status === "CANCELLED" || po?.status === "REJECTED") ? (
-    <Button asChild variant="primary">
+    <Button asChild variant="primary" className="max-md:min-w-0 max-md:flex-1">
       <a href={purchaseOrderNewHref(orgId, po.id)}>다시 작성</a>
     </Button>
   ) : undefined;
@@ -849,10 +849,18 @@ function PendingNote({ po, canApprove }: { po: Detail; canApprove: boolean }) {
       </InlineAlert>
     );
   }
-  const over = po.approvalThreshold === null ? "" : ` 합계 ${formatCount(po.totalAmount)}원이 승인 기준 ${formatCount(po.approvalThreshold)}원을 넘었습니다.`;
+  // 390px(SB-ERP-S16-390-approval)은 합계 금액을 빼고 「합계가 승인 기준 N원을 넘었습니다.」로 줄인다.
+  const threshold = po.approvalThreshold;
   return (
     <InlineAlert tone="info" title="승인 요청을 기다리고 있습니다" data-slot="po-pending-note">
-      {requester}{subjectParticle(requester)} {po.submittedAt && <KoreaTime value={po.submittedAt} style="list" />}에 승인을 요청했습니다.{over}<span className="max-md:hidden"> 승인하면 바로 발주됩니다.</span>
+      {requester}{subjectParticle(requester)} {po.submittedAt && <KoreaTime value={po.submittedAt} style="list" />}에 승인을 요청했습니다.
+      {threshold !== null && (
+        <>
+          <span className="max-md:hidden">{` 합계 ${formatCount(po.totalAmount)}원이 승인 기준 ${formatCount(threshold)}원을 넘었습니다.`}</span>
+          <span className="md:hidden">{` 합계가 승인 기준 ${formatCount(threshold)}원을 넘었습니다.`}</span>
+        </>
+      )}
+      <span className="max-md:hidden"> 승인하면 바로 발주됩니다.</span>
     </InlineAlert>
   );
 }
@@ -862,7 +870,7 @@ function RejectedNote({ po }: { po: Detail }) {
   const rejecter = po.rejectedBy?.displayName ?? "누군가";
   return (
     <InlineAlert tone="warning" title="반려됐습니다" data-slot="po-rejected-note">
-      {rejecter}{subjectParticle(rejecter)} {po.rejectedAt && <KoreaTime value={po.rejectedAt} style="list" />}에 반려했습니다. {po.rejectNote ? `사유: ${po.rejectNote}. ` : ""}확인 후 다시 작성하세요.
+      {rejecter}{subjectParticle(rejecter)} {po.rejectedAt && <KoreaTime value={po.rejectedAt} style="list" />}에 반려했습니다. {po.rejectNote ? `사유: ${po.rejectNote}${/[.!?]$/.test(po.rejectNote) ? "" : "."} ` : ""}확인 후 다시 작성하세요.
     </InlineAlert>
   );
 }
