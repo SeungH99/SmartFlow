@@ -73,7 +73,7 @@ test("history path: product_id and 20 rows, the cursor only when there is one, o
 });
 
 test("movement type words", () => {
-  assert.deepEqual(movementTypeLabels, { RECEIPT: "입고", RESERVE: "확정 예약", SHIP: "출고", RELEASE: "예약 해제", ADJUST: "재고 조정" });
+  assert.deepEqual(movementTypeLabels, { RECEIPT: "입고", RESERVE: "확정 예약", SHIP: "출고", RELEASE: "예약 해제", ADJUST: "재고 조정", RETURN: "반품" });
 });
 
 test("mergeMovements keeps the first of each id and the order", () => {

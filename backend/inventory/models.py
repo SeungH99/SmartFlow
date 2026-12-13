@@ -74,6 +74,8 @@ class MovementType(models.TextChoices):
     RELEASE = "RELEASE"
     # 1.0 기능 3: 실사 수량으로 실재고를 맞춘다(실재고 ±n, 예약 0, 출처 없음). 사유와 메모가 이력에 남는다.
     ADJUST = "ADJUST"
+    # 2.0 기능 7: 출고한 만큼 실재고로 되돌린다(실재고 +n, 예약 0, 출처는 주문 품목과 반품 건). 반품 건 안에서 품목 행당 하나(stock_movement_return_uniq).
+    RETURN = "RETURN"
 
 
 class AdjustReason(models.TextChoices):
@@ -104,9 +106,14 @@ class StockMovement(models.Model):
     )
     # 2.0 기능 6: SHIP 행이 속한 출고 건. 열은 shipment_id이고 db_constraint=False라 Django는 단일 열 FK를 만들지 않는다.
     # 무결성은 복합 FK stock_movement_org_shipment_fk(inventory 0008의 RunSQL)가 조직 격리까지 맡는다.
-    # "SHIP은 출고 건이 있다" CHECK는 이 이슈에 없다(배포가 DB를 되돌리지 않아 옛 코드의 출고가 막히므로 반품 이슈가 건다, 2.0 계획 E2-3).
+    # SHIP은 출고 건이 있다는 CHECK(stock_movement_ship_has_shipment)는 I-5(반품)가 건다(2.0 계획 E2-3): I-3 이후 코드는 모든 SHIP 행에 출고 건을 쓴다.
     shipment = models.ForeignKey(
         "sales.Shipment", null=True, on_delete=models.PROTECT, db_constraint=False, db_index=False
+    )
+    # 2.0 기능 7: RETURN 행이 속한 반품 건(RETURN에만 있다, stock_movement_return_record_matches_type). 열은 return_record_id이고 db_constraint=False라
+    # Django는 단일 열 FK를 만들지 않는다. 무결성은 복합 FK stock_movement_org_return_record_fk(inventory 0011의 RunSQL)가 조직 격리까지 맡는다.
+    return_record = models.ForeignKey(
+        "sales.OrderReturn", null=True, on_delete=models.PROTECT, db_constraint=False, db_index=False
     )
     # ADJUST에만 있다(stock_movement_adjust_detail). 사유 「기타」는 메모가 꼭 있다.
     adjust_reason = models.CharField(max_length=16, null=True)
@@ -145,6 +152,13 @@ class StockMovement(models.Model):
                         on_hand_delta=0,
                         reserved_delta__lt=0,
                     )
+                    | models.Q(
+                        type="RETURN",
+                        receipt__isnull=True,
+                        order_line__isnull=False,
+                        on_hand_delta__gt=0,
+                        reserved_delta=0,
+                    )
                     | (
                         models.Q(
                             type="ADJUST",
@@ -170,6 +184,17 @@ class StockMovement(models.Model):
                 | (~models.Q(type="ADJUST") & models.Q(adjust_reason__isnull=True, adjust_note__isnull=True)),
                 name="stock_movement_adjust_detail",
             ),
+            # 2.0 I-5(E2-3 5단계): SHIP은 출고 건이 있다. I-3 이후 코드(배포 창에 돌 수 있는 이전 main 포함)는 모든 SHIP 행에 shipment_id를 쓴다.
+            models.CheckConstraint(
+                condition=~models.Q(type="SHIP") | models.Q(shipment__isnull=False),
+                name="stock_movement_ship_has_shipment",
+            ),
+            # 2.0 기능 7: RETURN은 반품 건이 있고, 다른 유형은 반품 건이 없다. 옛 코드가 쓰는 다섯 유형은 return_record_id 열을 모르므로 항상 NULL이다.
+            models.CheckConstraint(
+                condition=models.Q(type="RETURN", return_record__isnull=False)
+                | (~models.Q(type="RETURN") & models.Q(return_record__isnull=True)),
+                name="stock_movement_return_record_matches_type",
+            ),
             models.UniqueConstraint(
                 fields=["org", "receipt", "type"],
                 condition=models.Q(receipt__isnull=False),
@@ -188,6 +213,12 @@ class StockMovement(models.Model):
                 # 출고 건이 없는 SHIP 행(옛 코드가 쓴 행)도 품목당 하나만 허용한다. 옛 유일 제약이 막던 이중 출고를 계속 막는다.
                 nulls_distinct=False,
             ),
+            # 같은 품목에 반품이 여러 번 있을 수 있으므로 RETURN은 반품 건마다 품목당 하나다(2.0 계획 E2-4).
+            models.UniqueConstraint(
+                fields=["org", "order_line", "return_record"],
+                condition=models.Q(type="RETURN"),
+                name="stock_movement_return_uniq",
+            ),
         ]
         indexes = [
             models.Index(fields=["org", "-occurred_at", "-id"], name="stock_mv_org_time_idx"),
@@ -199,5 +230,11 @@ class StockMovement(models.Model):
                 fields=["org", "shipment"],
                 condition=models.Q(shipment__isnull=False),
                 name="stock_mv_org_shipment_idx",
+            ),
+            # 복합 FK stock_movement_org_return_record_fk를 받치는 인덱스(같은 이유).
+            models.Index(
+                fields=["org", "return_record"],
+                condition=models.Q(return_record__isnull=False),
+                name="stock_mv_org_return_idx",
             ),
         ]

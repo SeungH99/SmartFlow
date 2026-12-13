@@ -34,7 +34,7 @@ from organizations.management.commands.seed_demo import (
 )
 from organizations.models import Membership, Organization, User
 from sales import services as sales_services
-from sales.models import OrderLine, OrderStatus, SalesOrder, Shipment, ShipmentLine
+from sales.models import OrderLine, OrderReturn, OrderReturnLine, OrderStatus, ReturnReason, SalesOrder, Shipment, ShipmentLine
 
 # 시나리오를 실행하는 계정. 입고와 출고는 ADMIN 또는 WAREHOUSE, 주문 작성과 확정은 ADMIN 또는 SALES가 한다.
 ACTORS = {
@@ -90,6 +90,20 @@ PARTIAL_ORDERS = {
         ((("PLT-26-WH", 10), ("PLW-5070-BG", 8)), 158, 157, ((140, (("PLT-26-WH", 10), ("PLW-5070-BG", 3))),), 130, "해든유통(가상)"),
     ),
     "b": (),
+}
+
+# 2.0 기능 7(I-5): 반품. 출고한 주문에서 일부 수량을 되돌린다. 실제 서비스(return_order)로 만든다.
+# (대상 주문, 품목 [(SKU, 반품 수량)], 몇 시간 전, 사유, 메모). 대상 주문은 ("partial", n)이 PARTIAL_ORDERS[키]의 n번째, ("orders", n)이 ORDERS[키] 중 출고된 주문의 n번째다.
+# 반품은 해당 주문의 마지막 출고보다 뒤여야 하고(과거 순서), 조직 a의 재고 부족 영역(BSK, MUG)이 그대로이도록 TWL, PLW만 쓴다.
+# 잔량 취소로 종결한 주문(partial 1)에서도 이미 출고한 만큼은 반품할 수 있다는 것(E2-8)을 보인다. 기타는 메모가 꼭 있다.
+RETURNS = {
+    "a": (
+        (("partial", 1), (("PLW-5070-BG", 1),), 100, ReturnReason.OTHER, "포장 훼손으로 1개 회수(가상)"),
+        (("orders", 0), (("TWL-4080-GY", 2),), 70, ReturnReason.DEFECT_DAMAGE, None),
+    ),
+    "b": (
+        (("orders", 0), (("CUP-200-WH", 3),), 60, ReturnReason.CHANGE_OF_MIND, None),
+    ),
 }
 
 
@@ -215,10 +229,12 @@ class Command(BaseCommand):
     def delete_activity(self, org_ids):
         """데모 조직의 주문, 출고 건, 입고, 원장, 멱등 키를 지운다. FK가 모두 PROTECT라 참조하는 쪽부터 지운다.
 
-        순서: 멱등 키, 원장(출고 건을 가리킨다), 출고 품목, 출고 건, 입고, 주문 품목, 주문.
+        순서: 멱등 키, 원장(출고 건과 반품 건을 가리킨다), 반품 품목, 반품 건, 출고 품목, 출고 건, 입고, 주문 품목, 주문.
         """
         IdempotencyRecord.objects.filter(org_id__in=org_ids).delete()
         StockMovement.objects.filter(org_id__in=org_ids).delete()
+        OrderReturnLine.objects.filter(org_id__in=org_ids).delete()
+        OrderReturn.objects.filter(org_id__in=org_ids).delete()
         ShipmentLine.objects.filter(org_id__in=org_ids).delete()
         Shipment.objects.filter(org_id__in=org_ids).delete()
         Receipt.objects.filter(org_id__in=org_ids).delete()
@@ -322,6 +338,7 @@ class Command(BaseCommand):
                     org_id, stock, products[normalize_sku(sku)].id, quantity, DEMO_PRICES[sku][1]
                 )
 
+        made = {"partial": [], "orders": []}
         for lines, created, confirmed, shipments, closed, customer_name in PARTIAL_ORDERS[key]:
             with clock(ago(created)):
                 order = sales_services.create_order(
@@ -339,6 +356,7 @@ class Command(BaseCommand):
             if closed is not None:
                 with clock(ago(closed)):
                     sales_services.close_remaining(org_id, stock, order.id, order.version, None)
+            made["partial"].append(order.id)
 
         for index, (status, lines, created, confirmed, shipped, customer_name) in enumerate(ORDERS[key]):
             # 가장 늦은 초안 하나는 단가 없이 둔다(UNPRICED_DRAFTS). 나머지는 기본 판매가다.
@@ -360,6 +378,14 @@ class Command(BaseCommand):
                 continue
             with clock(ago(shipped)):
                 sales_services.ship_order(org_id, stock, order.id, order.version)
+            made["orders"].append(order.id)
+
+        for (source, position), returned_lines, hours, reason, note in RETURNS[key]:
+            order = SalesOrder.objects.get(org_id=org_id, id=made[source][position])
+            ids = {line.product_id: line.id for line in OrderLine.objects.filter(org_id=org_id, order=order)}
+            requested = [(ids[products[normalize_sku(sku)].id], quantity) for sku, quantity in returned_lines]
+            with clock(ago(hours)):
+                sales_services.return_order(org_id, stock, order.id, order.version, reason, note, requested)
 
     def build_history(self, key, org_id, now, stock, sales, products, customers):
         """지난 90일의 입고와 출고를 시각 순서로 만든다(history_plan). 입고는 stock 계정, 작성과 확정은 sales, 출고는 stock이 한다."""

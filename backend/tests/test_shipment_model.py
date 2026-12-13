@@ -179,7 +179,8 @@ def test_shipped_quantity_stays_between_zero_and_the_ordered_quantity(world):
         with pytest.raises(IntegrityError) as raised:
             with transaction.atomic(), connection.cursor() as cursor:
                 cursor.execute("UPDATE sales_orderline SET shipped_quantity = %s WHERE id = %s", [bad, line.id])
-        assert raised.value.__cause__.diag.constraint_name == "order_line_shipped_quantity_range"
+        # -1은 반품 수량 CHECK(0 <= returned <= shipped)도 어긴다. Postgres는 그 중 하나만 알린다.
+        assert raised.value.__cause__.diag.constraint_name in ("order_line_shipped_quantity_range", "order_line_returned_quantity_range")
 
 
 # ---------- StockMovement.shipment와 SHIP 유일 제약 ----------
@@ -227,11 +228,11 @@ def test_reserve_and_release_are_still_unique_per_order_line(world):
     insert(MOVEMENT_TABLE, **ship_columns(world, line, shipment.id, 2))
 
 
-def test_this_issue_does_not_require_a_shipment_on_ship_rows(world):
-    # E2-3: "SHIP은 출고 건이 있다" CHECK는 반품 이슈의 마이그레이션이 건다. 배포 창의 옛 코드 출고가 500이 되지 않아야 한다.
+def test_a_ship_row_needs_a_shipment(world):
+    # E2-3 5단계(2.0 I-5): "SHIP은 출고 건이 있다" CHECK가 걸렸다. I-3 이후 코드는 모든 SHIP 행에 출고 건을 쓰므로 배포 창의 이전 main도 이 행을 쓸 수 있다.
     line = make_order_line(world.org_a, world.product_a1, quantity=2)
-    insert(MOVEMENT_TABLE, **ship_columns(world, line, None, 2))
-    assert row_count(MOVEMENT_TABLE) == 1
+    assert_rejected(MOVEMENT_TABLE, "stock_movement_ship_has_shipment", **ship_columns(world, line, None, 2))
+    assert row_count(MOVEMENT_TABLE) == 0
 
 
 def test_index_definitions_after_the_swap(world):

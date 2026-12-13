@@ -431,7 +431,6 @@ def test_the_invariant_helper_accepts_consistent_books(seeded):
 @pytest.mark.parametrize(
     "break_it",
     [
-        pytest.param(lambda order, line: StockMovement.objects.filter(type="SHIP", order_line=line).update(shipment=None), id="ship-row-without-shipment"),
         pytest.param(lambda order, line: OrderLine.objects.filter(id=line.id).update(shipped_quantity=0), id="shipped-quantity-lost"),
         pytest.param(lambda order, line: ShipmentLine.objects.filter(order_line=line).update(quantity=1), id="shipment-line-differs-from-ledger"),
         pytest.param(lambda order, line: ShipmentLine.objects.filter(order_line=line).delete(), id="shipment-line-missing"),

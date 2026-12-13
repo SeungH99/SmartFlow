@@ -31,9 +31,11 @@ export type Order = {
   order_no: string;
   status: OrderStatus;
   version: number;
-  // 2.0 I-4: shipped_quantity는 지금까지 나간 수량(잔량은 quantity - shipped_quantity)이다.
-  lines: { id: string; product: Product; quantity: number; shipped_quantity: number; unit_price: number | null; line_amount: number | null }[];
+  // 2.0 I-4: shipped_quantity는 지금까지 나간 수량(잔량은 quantity - shipped_quantity)이다. 2.0 I-5: returned_quantity는 지금까지 반품한 수량이다.
+  lines: { id: string; product: Product; quantity: number; shipped_quantity: number; returned_quantity: number; unit_price: number | null; line_amount: number | null }[];
   shipments: { id: string; shipment_no: string; lines: { line_id: string; quantity: number }[] }[];
+  // 2.0 I-5: 반품 건(번호, 사유, 메모, 품목과 수량).
+  returns: { id: string; return_no: string; reason: string; note: string | null; lines: { line_id: string; quantity: number }[] }[];
   closed_at: string | null;
   close_note: string | null;
   order_total: number | null;
@@ -45,7 +47,7 @@ export type Order = {
 export type StockMovement = {
   id: string;
   product: Product;
-  type: "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST";
+  type: "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST" | "RETURN";
   on_hand_delta: number;
   reserved_delta: number;
 };
@@ -60,7 +62,7 @@ export type DashboardBody = {
   trend: { granularity: "day" | "week"; buckets: Record<string, number | string>[] };
   top_products: Record<string, number | string>[];
   areas: Record<string, { count: number; rows: unknown[] }>;
-  excluded?: { shipped: number; received: number };
+  excluded?: { shipped: number; received: number; returned: number };
 };
 
 export class ApiError extends Error {}
@@ -254,6 +256,21 @@ export class ApiClient {
   async shipPartial(order: Pick<Order, "id" | "version">, lines: { lineId: string; quantity: number }[]): Promise<Order> {
     return this.write(`orders/${order.id}/ship/`, {
       version: order.version,
+      lines: lines.map(({ lineId, quantity }) => ({ line_id: lineId, quantity })),
+    });
+  }
+
+  // 2.0 I-5: 출고된 주문(출고 완료, 일부 출고, 종결)의 출고분을 반품한다. 주문 상태는 그대로이고 실재고만 늘어난다. lines는 {주문 품목 id, 수량}이다.
+  async returnOrder(
+    order: Pick<Order, "id" | "version">,
+    reason: "CHANGE_OF_MIND" | "DEFECT_DAMAGE" | "WRONG_DELIVERY" | "OTHER",
+    lines: { lineId: string; quantity: number }[],
+    note?: string,
+  ): Promise<Order> {
+    return this.write(`orders/${order.id}/return/`, {
+      version: order.version,
+      reason,
+      ...(note === undefined ? {} : { note }),
       lines: lines.map(({ lineId, quantity }) => ({ line_id: lineId, quantity })),
     });
   }

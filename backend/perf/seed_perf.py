@@ -33,7 +33,7 @@ from catalog.models import Product  # noqa: E402
 from idempotency.models import IdempotencyRecord  # noqa: E402
 from inventory.models import MovementType, Receipt, StockBalance, StockMovement  # noqa: E402
 from organizations.models import Membership, Organization, Role, User  # noqa: E402
-from sales.models import OrderLine, OrderStatus, SalesOrder, Shipment, ShipmentLine  # noqa: E402
+from sales.models import OrderLine, OrderReturn, OrderReturnLine, OrderStatus, SalesOrder, Shipment, ShipmentLine  # noqa: E402
 
 NAMESPACE = uuid.UUID("a9a9a9a9-0000-4000-8000-00000000a9a9")
 SEED = 20261209
@@ -47,10 +47,10 @@ def ident(kind, number):
 
 
 def wipe(org_id):
-    """이 조직의 행만 외래 키 순서대로 지운다(원장 -> 출고 품목 -> 출고 건 -> 품목 -> 주문 -> 입고 -> 잔고 -> 상품)."""
+    """이 조직의 행만 외래 키 순서대로 지운다(원장 -> 반품 품목 -> 반품 건 -> 출고 품목 -> 출고 건 -> 품목 -> 주문 -> 입고 -> 잔고 -> 상품)."""
     with connection.cursor() as cursor:
         for model in (
-            IdempotencyRecord, StockMovement, ShipmentLine, Shipment, OrderLine, SalesOrder, Receipt, StockBalance, Product,
+            IdempotencyRecord, StockMovement, OrderReturnLine, OrderReturn, ShipmentLine, Shipment, OrderLine, SalesOrder, Receipt, StockBalance, Product,
         ):
             cursor.execute(f"DELETE FROM {model._meta.db_table} WHERE org_id = %s", [org_id])
 

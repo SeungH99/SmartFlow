@@ -139,7 +139,7 @@ describe("정상(ADMIN, 30일)", () => {
       "매입10,794,300원직전 30일보다 9% 적음 (11,814,200원)",
       "출고 주문 수99건직전 30일보다 13% 많음 (88건)",
     ]);
-    expect(screen.getByText("금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함. 단가가 없는 출고 3건·입고 2건은 빠졌습니다.")).toBeTruthy();
+    expect(screen.getByText("금액은 출고 · 입고 시각 기준이고 반품은 반품 시각에 차감합니다. 부가세 별도 계산 안 함. 단가가 없는 출고 3건 · 입고 2건은 빠졌습니다.")).toBeTruthy();
     // 읽은 값을 그대로 둔다: 화면은 첫 읽기를 다시 하지 않는다.
     expect(dashboardCalls()).toEqual([]);
   });
@@ -297,7 +297,7 @@ describe("기간에 거래가 없을 때", () => {
     expect(screen.getByText("확정을 기다리는 초안이 없습니다.")).toBeTruthy();
     expect(screen.queryByRole("link", { name: /전체 보기/ })).toBeNull();
     // 단가 없는 건이 0이면 뒷문장은 없다.
-    expect(screen.getByText("금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함.")).toBeTruthy();
+    expect(screen.getByText("금액은 출고 · 입고 시각 기준이고 반품은 반품 시각에 차감합니다. 부가세 별도 계산 안 함.")).toBeTruthy();
   });
 });
 

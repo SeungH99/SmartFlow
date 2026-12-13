@@ -182,7 +182,7 @@ export function useCloseRemaining(handlers: Handlers): CloseRemaining {
       <>
         {closedShown && (
           <InlineAlert ref={successAlert} tabIndex={-1} tone="info" data-slot="close-success-alert" title="잔량을 취소했습니다">
-            {`남은 예약(${released.map((line) => `${line.product.sku} ${formatCount(line.quantity)}개`).join(" · ")})을 풀었습니다. 이 주문은 더 출고하지 않습니다.`}
+            {`남은 예약(${released.map((line) => `${line.product.sku} ${formatCount(line.quantity)}개`).join(" · ")})을 풀었습니다. 이 주문은 더 출고하지 않습니다. 이미 출고한 수량은 반품할 수 있습니다.`}
           </InlineAlert>
         )}
         <WriteAlerts

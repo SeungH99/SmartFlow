@@ -236,7 +236,8 @@ describe("the order and its buttons by role", () => {
     render(tree("ADMIN"));
     await loaded();
     expect(slot("order-state-line")!.textContent).toBe("버전 6 · 출고 완료 2026-12-03 14:20");
-    expect(screen.queryByRole("button")).toBeNull();
+    // 2.0 I-5: the only action of a shipped order is [반품 등록] (ADMIN, WAREHOUSE).
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["반품 등록"]);
   });
 
   test("an order that does not exist (404): the access state with nothing of an order on it", async () => {
@@ -1201,7 +1202,7 @@ describe("unit price and amount", () => {
     await loaded();
     expect(screen.queryByRole("textbox")).toBeNull();
     const table = screen.getByRole("table");
-    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["#", "SKU", "상품", "수량", "출고", "단가", "금액"]);
+    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["#", "SKU", "상품", "수량", "출고", "반품", "단가", "금액"]);
     expect(within(table).getByText("8,900원").className).toContain("num");
     expect(within(table).getByText("1,068,000원").className).toContain("text-strong");
     expect(within(totalOf()).getByText("2,028,000원").className).toContain("text-strong");
@@ -1238,7 +1239,7 @@ describe("unit price and amount", () => {
     const cards = await screen.findByRole("list", { name: "품목 목록" });
     const card = within(cards).getAllByRole("listitem")[0];
     // 2.0 I-4 (SB-ERP-S07-390-partial 2번): a confirmed order's card has two lines, 「수량 n · 출고 n · 단가」 and the amount at the right.
-    expect(card.textContent).toContain("수량 120 · 출고 - · 8,900원");
+    expect(card.textContent).toContain("수량 120 · 출고 - · 반품 - · 8,900원");
     expect(within(card).getByText("1,068,000원").className).toContain("text-strong");
     expect(within(totalOf()).getByText("1,068,000원")).toBeTruthy();
   });

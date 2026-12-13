@@ -93,7 +93,7 @@ class StockMovementList(OrganizationScopedMixin, ListAPIView):
 
     def prepare_page(self, queryset):
         # 조인(상품, 행위자, 주문, 입고)은 돌려주는 행에만 건다.
-        return queryset.select_related("product", "actor_user", "order_line__order", "receipt")
+        return queryset.select_related("product", "actor_user", "order_line__order", "receipt", "return_record")
 
     def get_queryset(self):
         params = self.request.query_params

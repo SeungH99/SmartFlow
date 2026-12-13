@@ -70,7 +70,7 @@ RECEIPTS_A = f"/api/v1/organizations/{ORG_A_ID}/receipts/"
 CUP = "CUP-200-WH"
 ORDER_KEYS = {
     "id", "order_no", "status", "version", "customer", "external_order_no", "lines", "order_total", "created_at", "updated_at",
-    "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "shipments", "movements_url",
+    "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "shipments", "returns", "movements_url",
 }  # fmt: skip
 
 

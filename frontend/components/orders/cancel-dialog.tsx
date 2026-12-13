@@ -103,10 +103,12 @@ const stateAdjectives: Partial<Record<OrderStatus, string>> = {
   CANCELLED: "취소된",
 };
 
-export function StateConflictPanel({ conflict, action }: { conflict: StateConflictView; action: "cancel" | "delete" | "close" }) {
+export function StateConflictPanel({ conflict, action }: { conflict: StateConflictView; action: "cancel" | "delete" | "close" | "return" }) {
   const { currentStatus } = conflict;
   const sentence =
-    action === "cancel"
+    action === "return"
+      ? "다른 곳에서 이 주문이 바뀌어 지금은 반품할 수 없는 상태입니다. 최신 상태를 다시 읽었습니다."
+      : action === "cancel"
       ? currentStatus === "SHIPPED"
         ? "다른 사용자가 이 주문을 먼저 출고했습니다. 최신 상세를 불러왔고 이미 출고된 주문은 취소할 수 없습니다."
         : currentStatus === "PARTIALLY_SHIPPED"

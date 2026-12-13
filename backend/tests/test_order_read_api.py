@@ -294,7 +294,7 @@ def test_detail_exact_body_for_draft(browser, seeded):
     sign_in(browser, "warehouse-a")
     body = browser.get(f"{BASE_A}orders/{order.id}/").json()
     assert list(body) == [
-        "id", "order_no", "status", "version", "customer", "external_order_no", "lines", "order_total", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "shipments", "movements_url",
+        "id", "order_no", "status", "version", "customer", "external_order_no", "lines", "order_total", "created_at", "updated_at", "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "shipments", "returns", "movements_url",
     ]
     assert body["id"] == str(order.id) and body["order_no"] == "SO-2026-000007"
     assert body["status"] == "DRAFT" and body["version"] == 4
@@ -304,7 +304,7 @@ def test_detail_exact_body_for_draft(browser, seeded):
     # 입력한 순서(position)이고 SKU 순이 아니다. position은 응답에 없다.
     assert [(l["product"]["sku"], l["quantity"]) for l in body["lines"]] == [(TWL, 4), (BSK, 6), (MUG, 2)]
     first = body["lines"][0]
-    assert set(first) == {"id", "product", "quantity", "shipped_quantity", "unit_price", "line_amount"} and set(first["product"]) == {"id", "sku", "name"}
+    assert set(first) == {"id", "product", "quantity", "shipped_quantity", "returned_quantity", "unit_price", "line_amount"} and set(first["product"]) == {"id", "sku", "name"}
     # 1.0 기능 7: make_order의 기본 단가 1,000원. 금액과 합계는 서버가 계산한다(4 + 6 + 2 = 12개).
     assert (first["unit_price"], first["line_amount"]) == (1000, 4000)
     assert body["order_total"] == 12000
@@ -360,8 +360,8 @@ def test_detail_query_count_is_constant(browser, seeded):
     small = make_order(ORG_A_ID, [(TWL, 1)])
     large = make_order(ORG_A_ID, [(TWL, 1), (MUG, 2), (PLW, 3), (BSK, 4), (PLT, 5)])
     count_small = query_count(browser, f"{BASE_A}orders/{small.id}/")
-    # 세션, 사용자, 멤버십, 주문, 품목과 상품, 출고 건(출고한 적이 없으면 출고 품목은 읽지 않는다)
-    assert query_count(browser, f"{BASE_A}orders/{large.id}/") == count_small == 6
+    # 세션, 사용자, 멤버십, 주문, 품목과 상품, 출고 건(출고한 적이 없으면 출고 품목은 읽지 않는다), 반품 건(반품한 적이 없으면 반품 품목은 읽지 않는다)
+    assert query_count(browser, f"{BASE_A}orders/{large.id}/") == count_small == 7
 
 
 def test_detail_query_count_is_constant_with_shipments(browser, seeded):
@@ -383,7 +383,7 @@ def test_detail_query_count_is_constant_with_shipments(browser, seeded):
         )
         for line in large.lines.all():
             ShipmentLine.objects.create(org_id=ORG_A_ID, shipment=extra, order_line=line, quantity=1)
-    assert query_count(browser, f"{BASE_A}orders/{large.id}/") == count_small == 7  # 위 6개에 출고 품목
+    assert query_count(browser, f"{BASE_A}orders/{large.id}/") == count_small == 8  # 위 7개에 출고 품목
     assert len(browser.get(f"{BASE_A}orders/{large.id}/").json()["shipments"]) == 4
 
 

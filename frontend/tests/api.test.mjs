@@ -394,6 +394,18 @@ test("a SHIP_QUANTITY_EXCEEDS_REMAINING problem carries the lines with their rem
   }
 });
 
+// 2.0 I-5: the 409 of a return that asked for more than a line could still give back names the lines that went over and what can still be returned.
+test("a RETURN_EXCEEDS_RETURNABLE problem carries the lines with their returnable quantity, and a wrong shape drops them as a whole", () => {
+  const body = { code: "RETURN_EXCEEDS_RETURNABLE", lines: [{ line_id: "l-1", returnable: 340 }, { line_id: "l-2", returnable: 0 }] };
+  assert.deepEqual(parseProblem(409, body), {
+    code: "RETURN_EXCEEDS_RETURNABLE", status: 409,
+    returnReturnable: [{ lineId: "l-1", returnable: 340 }, { lineId: "l-2", returnable: 0 }],
+  });
+  for (const lines of [undefined, null, "l-1", [{ line_id: "l-1" }], [{ returnable: 3 }], [{ line_id: "", returnable: 3 }], [{ line_id: "l-1", returnable: -1 }], [{ line_id: "l-1", returnable: 1.5 }]]) {
+    assert.deepEqual(parseProblem(409, { ...body, lines }), { code: "RETURN_EXCEEDS_RETURNABLE", status: 409 }, JSON.stringify(lines));
+  }
+});
+
 // 2.0 I-4 (E2-7): the ship's ORDER_STATE_CONFLICT lists every status it could have started from; the single-status conflicts do not carry the list.
 test("an ORDER_STATE_CONFLICT carries expected_statuses only when the server sent them as a list of text", () => {
   const body = { code: "ORDER_STATE_CONFLICT", expected_status: "CONFIRMED", current_status: "CLOSED", provided_version: 3, current_version: 4 };

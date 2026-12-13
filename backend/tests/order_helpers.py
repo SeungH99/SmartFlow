@@ -4,6 +4,7 @@ import datetime
 import uuid
 
 from catalog.models import Product
+from django.db import connection
 from django.db.models import Sum
 from django.utils import timezone
 
@@ -11,7 +12,7 @@ from config.numbering import next_sequence_no
 from inventory.models import MovementType, StockBalance, StockMovement
 from inventory.services import next_receipt_no
 from organizations.models import Membership, Role
-from sales.models import OrderLine, OrderStatus, SalesOrder, Shipment, ShipmentLine
+from sales.models import OrderLine, OrderReturn, OrderReturnLine, OrderStatus, SalesOrder, Shipment, ShipmentLine
 
 T_ORDER = datetime.datetime(2026, 12, 2, 9, 0, 0, tzinfo=datetime.timezone.utc)
 
@@ -137,7 +138,65 @@ def make_order(
     return order
 
 
+def make_return(order, returned, reason="CHANGE_OF_MIND", note=None, user=None, at=None):
+    """출고된 주문의 반품 한 건을 ORM으로 직접 만든다(서비스 없이). returned는 {sku: 수량}이다.
+
+    반품 건(번호는 서비스와 같은 규칙), 반품 품목, RETURN 원장 행, 품목의 returned_quantity와 잔고 on_hand를 함께 올린다. 주문 상태와 version은 건드리지 않는다.
+    at이 없으면 주문의 갱신 시각 1시간 뒤다.
+    """
+    if user is None:
+        user = Membership.objects.filter(org_id=order.org_id, role=Role.ADMIN, is_active=True).first().user
+    at = at or order.updated_at + datetime.timedelta(hours=1)
+    order_return = OrderReturn.objects.create(
+        org_id=order.org_id,
+        return_no=next_sequence_no(OrderReturn, "return_no", "RT", order.org_id, at),
+        order=order,
+        reason=reason,
+        note=note,
+        created_by_user=user,
+        created_at=at,
+    )
+    for sku, quantity in returned.items():
+        line = OrderLine.objects.get(order=order, product__sku=sku)
+        OrderReturnLine.objects.create(org_id=order.org_id, order_return=order_return, order_line=line, quantity=quantity)
+        StockMovement.objects.create(
+            org_id=order.org_id,
+            product_id=line.product_id,
+            type=MovementType.RETURN,
+            on_hand_delta=quantity,
+            reserved_delta=0,
+            actor_user=user,
+            occurred_at=at,
+            order_line=line,
+            return_record=order_return,
+        )
+        OrderLine.objects.filter(id=line.id).update(returned_quantity=line.returned_quantity + quantity)
+        balance = StockBalance.objects.get(org_id=order.org_id, product_id=line.product_id)
+        balance.on_hand += quantity
+        balance.save(update_fields=["on_hand"])
+    return order_return
+
+
+def ledger_has_return_column():
+    """원장 표에 return_record_id 열이 있는가. 마이그레이션 시험이 inventory 0011 아래로 내려가 옛 스키마에서 행을 만들 때 false다."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_name = 'inventory_stockmovement' AND column_name = 'return_record_id'"
+        )
+        return cursor.fetchone() is not None
+
+
 def add_movement(order, line, movement_type, on_hand_delta, reserved_delta, user, occurred_at, shipment=None):
+    if not ledger_has_return_column():
+        # 옛 스키마(inventory 0011 아래)에서는 ORM이 모르는 열을 읽고 쓰지 않도록 그때의 열만 SQL로 넣는다(2.0 I-5 마이그레이션 시험).
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO inventory_stockmovement (id, org_id, product_id, type, on_hand_delta, reserved_delta, actor_user_id, occurred_at, "
+                "order_line_id, shipment_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                [uuid.uuid4(), order.org_id, line.product_id, movement_type, on_hand_delta, reserved_delta, user.id, occurred_at, line.id,
+                 shipment.id if shipment else None],
+            )
+        return None
     return StockMovement.objects.create(
         org_id=order.org_id,
         product_id=line.product_id,
@@ -158,7 +217,8 @@ def assert_books_balance(org_id=None):
     2. 주문 품목마다 RESERVE는 DRAFT가 아니면 정확히 1행(DRAFT는 0행)이고 RESERVE = SHIP + RELEASE + 남은 예약이다.
        남은 예약은 CONFIRMED, PARTIALLY_SHIPPED에서 quantity - shipped_quantity, 그 밖의 상태는 0이다.
     3. shipped_quantity = SHIP 합계 = 그 품목의 출고 품목 수량 합계이고, SHIPPED 주문은 모든 품목이 전량 출고돼 있다.
-    4. RETURN 합계는 SHIP 합계를 넘지 않는다.
+    4. RETURN 합계는 SHIP 합계를 넘지 않고 returned_quantity = RETURN 합계 = 그 품목의 반품 품목 수량 합계다. 반품 건마다 RETURN 원장 합계 = 반품 품목 수량이고
+       반품 품목은 반품 건과 같은 주문의 품목이다. RETURN 행은 반품 건이 있고 예약을 바꾸지 않는다.
     5. SHIP 원장 행은 출고 건이 있고, (품목, 출고 건)마다 출고 품목 수량 = SHIP -on_hand_delta 합계이며 출고 품목은 출고 건과 같은 주문의 품목이다.
     6. 출고 건은 출고 품목이 하나 이상 있다.
     """
@@ -180,6 +240,7 @@ def assert_books_balance(org_id=None):
         shipped = -total(MovementType.SHIP, "on_hand_delta")
         released = -total(MovementType.RELEASE, "reserved_delta")
         returned = total("RETURN", "on_hand_delta")
+        line_returns = OrderReturnLine.objects.filter(order_line=line).aggregate(total=Sum("quantity"))["total"] or 0
         line_shipments = ShipmentLine.objects.filter(order_line=line).aggregate(total=Sum("quantity"))["total"] or 0
         status = line.order.status
         assert reserve_rows == (0 if status == OrderStatus.DRAFT else 1), line
@@ -189,6 +250,7 @@ def assert_books_balance(org_id=None):
         if status == OrderStatus.SHIPPED:
             assert line.shipped_quantity == line.quantity, line
         assert returned <= shipped, line
+        assert line.returned_quantity == returned == line_returns, (line, line.returned_quantity, returned, line_returns)
 
     for movement in StockMovement.objects.filter(type=MovementType.SHIP, **scope):
         assert movement.shipment_id is not None, movement
@@ -207,3 +269,21 @@ def assert_books_balance(org_id=None):
         lines = list(shipment.lines.all())
         assert lines, shipment
         assert all(item.order_line.order_id == shipment.order_id for item in lines), shipment
+
+    for movement in StockMovement.objects.filter(type=MovementType.RETURN, **scope):
+        assert movement.return_record_id is not None and movement.reserved_delta == 0 and movement.on_hand_delta > 0, movement
+    return_pairs = (
+        StockMovement.objects.filter(type=MovementType.RETURN, **scope)
+        .values("order_line_id", "return_record_id")
+        .annotate(total=Sum("on_hand_delta"))
+    )
+    ledger_by_return = {(row["order_line_id"], row["return_record_id"]): row["total"] for row in return_pairs}
+    lines_by_return = {
+        (row.order_line_id, row.order_return_id): row.quantity for row in OrderReturnLine.objects.filter(**scope)
+    }
+    assert lines_by_return == ledger_by_return
+
+    for order_return in OrderReturn.objects.filter(**scope).prefetch_related("lines__order_line"):
+        lines = list(order_return.lines.all())
+        assert lines, order_return
+        assert all(item.order_line.order_id == order_return.order_id for item in lines), order_return

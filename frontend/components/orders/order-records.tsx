@@ -4,15 +4,16 @@ import { KoreaTime } from "@/components/data/time";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { OrderDetail as Order } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
+import { returnReasonLabels } from "@/lib/returns";
 
 // ERP-S07 출고·반품 기록(2.0 I-4, SB-ERP-S07-1440-partial 8번, -390-partial 4번, 화면설계서 DR-2): 품목 표 아래의 목록 하나다. 출고 목록과 반품 목록으로 나누지 않는다.
-// 열은 종류와 번호(출고 건 번호는 mono 링크, 아래 「주문 이력」으로 간다), 행위자, 일시, 품목과 수량이고 가장 최근이 위다. 종류는 「출고」와 「잔량 취소」다
-// (「반품」은 반품(I-5)이 생기면 같은 목록에 더한다). 잔량 취소 줄은 번호가 없고(「—」) 풀린 예약을 「예약 풀림」과 함께 적는다. 기록이 없으면 한 줄 안내다.
-// 모든 값은 서버가 돌려준 출고 건과 종결 열이다. 풀린 예약은 품목의 남은 수량(주문 수량 - 출고 누계)이고 종결한 주문의 남은 수량은 바뀌지 않는다.
+// 열은 종류와 번호(출고 건과 반품 건 번호는 mono 링크, 아래 「주문 이력」으로 간다), 행위자, 일시, 품목과 수량이고 가장 최근이 위다. 종류는 「출고」, 「반품」(2.0 I-5, 사유를 덧붙인다),
+// 「잔량 취소」다. 잔량 취소 줄은 번호가 없고(「—」) 풀린 예약을 「예약 풀림」과 함께 적는다. 기록이 없으면 한 줄 안내다.
+// 모든 값은 서버가 돌려준 출고 건, 반품 건과 종결 열이다. 풀린 예약은 품목의 남은 수량(주문 수량 - 출고 누계)이고 종결한 주문의 남은 수량은 바뀌지 않는다.
 
 type Item = {
   key: string;
-  kind: "출고" | "잔량 취소";
+  kind: "출고" | "반품" | "잔량 취소";
   number: string | null;
   actor: string;
   at: string;
@@ -30,6 +31,17 @@ function itemsOf(order: Order): Item[] {
     summary: shipment.lines.map((line) => `${line.product.sku} ${formatCount(line.quantity)}`).join(" · "),
     note: null,
   }));
+  for (const record of order.returns) {
+    items.push({
+      key: record.id,
+      kind: "반품",
+      number: record.returnNo,
+      actor: record.createdBy?.displayName ?? "",
+      at: record.createdAt,
+      summary: `${record.lines.map((line) => `${line.product.sku} ${formatCount(line.quantity)}`).join(" · ")} · ${returnReasonLabels[record.reason]}`,
+      note: record.note,
+    });
+  }
   if (order.status === "CLOSED" && order.closedAt) {
     const released = order.lines.filter((line) => line.quantity > line.shippedQuantity);
     items.push({

@@ -451,15 +451,17 @@ function HistoryHead({ narrow }: { narrow: boolean }) {
 function Reference({ movement, orgId }: { movement: StockMovement; orgId: string }) {
   const { source } = movement;
   if (source.type === "SALES_ORDER" && !availableRoutes.orderDetail) {
-    return <span className="font-mono text-mono-sm whitespace-nowrap text-default">{source.orderNo}</span>;
+    return <span className="font-mono text-mono-sm whitespace-nowrap text-default">{source.returnNo ?? source.orderNo}</span>;
   }
   if (source.type === "SALES_ORDER") {
+    // A return shows its number (the link leads to the order that holds the return's record, 2.0 I-5); the other rows show the order number.
     return (
       <a
         href={`/o/${encodeURIComponent(orgId)}/orders/${encodeURIComponent(source.orderId)}`}
+        title={source.returnNo ? `주문 ${source.orderNo}` : undefined}
         className="font-mono text-mono-sm whitespace-nowrap text-link underline decoration-1 underline-offset-4 hover:text-link-hover"
       >
-        {source.orderNo}
+        {source.returnNo ?? source.orderNo}
       </a>
     );
   }

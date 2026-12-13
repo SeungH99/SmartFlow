@@ -43,3 +43,55 @@ describe("TrendChart", () => {
     warn.mockRestore();
   });
 });
+
+// 2.0 I-5(7-E, E2-12, SB-ERP-S09-1440-negative 4번): 구간 순매출이 음수일 수 있다. Y축 아래 한계가 0이 아니라 가장 작은 값에 맞는 눈금이고, 0 기준선은 그 위에 한 줄로 남는다.
+// 선이 0 기준선 아래로 내려가 그려진다(조용히 잘리지 않는다). jsdom은 크기가 없어 ResponsiveContainer가 그리지 못하므로 같은 크기를 정해 주는 대역으로 바꾼다.
+// 눈금 글자는 jsdom이 글자 크기를 재지 못해 그려지지 않으므로, 격자선(눈금마다 한 줄)과 0 기준선, 선의 좌표로 확인한다.
+describe("TrendChart with a negative net revenue", () => {
+  async function renderFixedSize(buckets: { start: string; end: string; first: number; second: number }[]) {
+    vi.resetModules();
+    vi.doMock("recharts", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("recharts")>();
+      const { cloneElement } = await import("react");
+      return {
+        ...actual,
+        ResponsiveContainer: ({ children }: { children: React.ReactElement<{ width?: number; height?: number }> }) => cloneElement(children, { width: 640, height: 232 }),
+      };
+    });
+    const { TrendChart: Chart } = await import("./dashboard-charts");
+    const view = render(<Chart trend={{ granularity: "day", buckets }} money narrow={false} summary="요약" />);
+    // Recharts의 축 묶음 이름(xAxis, yAxis)은 CSS를 만들지 않는 라이브러리 이름이라 검사에서 뺀다.
+    view.container.querySelectorAll(".xAxis, .yAxis").forEach((node) => node.classList.remove("xAxis", "yAxis"));
+    const gridYs = Array.from(view.container.querySelectorAll(".recharts-cartesian-grid-horizontal line")).map((node) => Number(node.getAttribute("y1")));
+    const zeroY = Number(view.container.querySelector(".recharts-reference-line-line")!.getAttribute("y1"));
+    const linePath = view.container.querySelector(".recharts-line .recharts-line-curve")?.getAttribute("d") ?? "";
+    const pointYs = Array.from(linePath.matchAll(/[ML]\s*[\d.-]+[ ,]\s*([\d.-]+)/g)).map((match) => Number(match[1]));
+    return { view, gridYs, zeroY, pointYs };
+  }
+
+  test("the lower limit follows the smallest value: the 0 line is above the bottom gridline, and the lowest point is drawn below the 0 line, inside the chart", async () => {
+    const { gridYs, zeroY, pointYs } = await renderFixedSize([
+      { start: "2026-12-02", end: "2026-12-02", first: 1_300_000, second: 520_000 },
+      { start: "2026-12-03", end: "2026-12-03", first: 400_000, second: 0 },
+      { start: "2026-12-04", end: "2026-12-04", first: -420_000, second: 520_000 },
+      { start: "2026-12-05", end: "2026-12-05", first: 100_000, second: 90_000 },
+    ]);
+    // −50만 · 0 · 50만 · 100만 · 150만: five gridlines, the 0 line is the second from the bottom.
+    expect(gridYs).toHaveLength(5);
+    const bottom = Math.max(...gridYs);
+    expect(gridYs).toContain(zeroY);
+    expect(zeroY).toBeLessThan(bottom);
+    expect(pointYs).toHaveLength(4);
+    // A larger y is lower on the screen: the −42만 point lies below the 0 line and above the bottom limit (−50만).
+    expect(Math.max(...pointYs)).toBeGreaterThan(zeroY);
+    expect(Math.max(...pointYs)).toBeLessThan(bottom);
+    // The point of 130만 is above the 0 line.
+    expect(Math.min(...pointYs)).toBeLessThan(zeroY);
+  });
+
+  test("with no bucket below 0 the 0 line is the bottom gridline, as before", async () => {
+    const { gridYs, zeroY } = await renderFixedSize([{ start: "2026-12-02", end: "2026-12-02", first: 2_036_000, second: 0 }]);
+    expect(gridYs).toHaveLength(4);
+    expect(zeroY).toBe(Math.max(...gridYs));
+  });
+});
