@@ -78,8 +78,9 @@ export type SupplierRow = {
   createdAt: string;
 };
 
-// 2.0 I-6 purchase orders (ERP-S15, S16). PARTIALLY_RECEIVED and RECEIVED come from receipts linked to an order (I-7). PENDING_APPROVAL and REJECTED (I-8) are not read: a body with them is unreadable.
-export type PurchaseOrderStatus = "DRAFT" | "ORDERED" | "PARTIALLY_RECEIVED" | "RECEIVED" | "CLOSED" | "CANCELLED";
+// 2.0 I-6 purchase orders (ERP-S15, S16). PARTIALLY_RECEIVED and RECEIVED come from receipts linked to an order (I-7). PENDING_APPROVAL (waiting for an admin) and REJECTED (the admin
+// turned it down, final) come from the approval flow (I-8).
+export type PurchaseOrderStatus = "DRAFT" | "PENDING_APPROVAL" | "REJECTED" | "ORDERED" | "PARTIALLY_RECEIVED" | "RECEIVED" | "CLOSED" | "CANCELLED";
 
 export type PurchaseOrderSummary = {
   id: string;
@@ -105,12 +106,15 @@ export type PurchaseOrderLine = {
 };
 
 // 2.0 I-7: RECEIVED is a receipt linked to the order (the event carries it in `receipt`).
-export type PurchaseOrderEventKind = "CREATED" | "ORDERED" | "RECEIVED" | "CANCELLED" | "CLOSED";
+// 2.0 I-8: SUBMITTED is the approval request (only an order that needed approval has it), APPROVED confirms the order (no ORDERED line then), REJECTED carries the reason in `note`.
+export type PurchaseOrderEventKind = "CREATED" | "SUBMITTED" | "APPROVED" | "REJECTED" | "ORDERED" | "RECEIVED" | "CANCELLED" | "CLOSED";
 export type PurchaseOrderEvent = {
   kind: PurchaseOrderEventKind;
   at: string;
   by: { userId: string; displayName: string } | null;
   note: string | null;
+  // APPROVED only: the server's "approved by the person who asked" (본인 승인), never worked out on the screen.
+  selfApproved?: boolean;
   receipt?: { id: string; receiptNo: string; sku: string; quantity: number };
 };
 
@@ -146,6 +150,19 @@ export type PurchaseOrderDetail = {
   closedAt: string | null;
   closedBy: { userId: string; displayName: string } | null;
   closeNote: string | null;
+  // 2.0 I-8. requiresApproval: a draft carries the server's preview from the organization's current threshold (it labels [승인 요청] or [발주 확정]; submit decides again), every
+  // other state the decision stored at the request. approvalThreshold: the same (the organization's current one for a draft, the one at the request after that; null: no threshold).
+  requiresApproval: boolean | null;
+  approvalThreshold: number | null;
+  submittedAt: string | null;
+  submittedBy: { userId: string; displayName: string } | null;
+  approvedAt: string | null;
+  approvedBy: { userId: string; displayName: string } | null;
+  // The server's "the person who asked also approved" (본인 승인).
+  selfApproved: boolean;
+  rejectedAt: string | null;
+  rejectedBy: { userId: string; displayName: string } | null;
+  rejectNote: string | null;
   // The linked receipts, the latest first (the server's order).
   receipts: PurchaseOrderReceipt[];
   // The history, the earliest first (the screen shows the latest first).
@@ -335,8 +352,8 @@ export type Page<T> = {
 };
 
 const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"];
-const purchaseOrderStatuses: readonly string[] = ["DRAFT", "ORDERED", "PARTIALLY_RECEIVED", "RECEIVED", "CLOSED", "CANCELLED"];
-const purchaseOrderEventKinds: readonly string[] = ["CREATED", "ORDERED", "RECEIVED", "CANCELLED", "CLOSED"];
+const purchaseOrderStatuses: readonly string[] = ["DRAFT", "PENDING_APPROVAL", "REJECTED", "ORDERED", "PARTIALLY_RECEIVED", "RECEIVED", "CLOSED", "CANCELLED"];
+const purchaseOrderEventKinds: readonly string[] = ["CREATED", "SUBMITTED", "APPROVED", "REJECTED", "ORDERED", "RECEIVED", "CANCELLED", "CLOSED"];
 const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE", "ADJUST", "RETURN"];
 export const returnReasons: readonly ReturnReason[] = ["CHANGE_OF_MIND", "DEFECT_DAMAGE", "WRONG_DELIVERY", "OTHER"];
 
@@ -484,18 +501,28 @@ export function parsePurchaseOrderDetail(data: unknown): PurchaseOrderDetail | n
   if (!isRecord(data) || !isText(data.id) || !isText(data.po_no) || !isPurchaseOrderStatus(data.status) || !isCount(data.version) ||
       !Array.isArray(data.lines) || !Array.isArray(data.history) || !isCount(data.total_amount) || !isTimestamp(data.created_at) ||
       !isTimestamp(data.updated_at) || (data.note !== null && typeof data.note !== "string") ||
-      (data.cancel_note !== null && typeof data.cancel_note !== "string") || (data.close_note !== null && typeof data.close_note !== "string")) {
+      (data.cancel_note !== null && typeof data.cancel_note !== "string") || (data.close_note !== null && typeof data.close_note !== "string") ||
+      (data.reject_note !== null && typeof data.reject_note !== "string") ||
+      (data.requires_approval !== null && typeof data.requires_approval !== "boolean") || typeof data.self_approved !== "boolean" ||
+      (data.approval_threshold !== null && !isCount(data.approval_threshold))) {
     return null;
   }
   const supplier = parseSupplierRef(data.supplier);
   const createdBy = parseActor(data.created_by);
   const cancelledBy = parseActor(data.cancelled_by);
   const closedBy = parseActor(data.closed_by);
+  const submittedBy = parseActor(data.submitted_by);
+  const approvedBy = parseActor(data.approved_by);
+  const rejectedBy = parseActor(data.rejected_by);
   const orderedAt = nullableTimestamp(data.ordered_at);
   const cancelledAt = nullableTimestamp(data.cancelled_at);
   const closedAt = nullableTimestamp(data.closed_at);
-  if (!supplier || createdBy === undefined || cancelledBy === undefined || closedBy === undefined ||
-      orderedAt === undefined || cancelledAt === undefined || closedAt === undefined) {
+  const submittedAt = nullableTimestamp(data.submitted_at);
+  const approvedAt = nullableTimestamp(data.approved_at);
+  const rejectedAt = nullableTimestamp(data.rejected_at);
+  if (!supplier || createdBy === undefined || cancelledBy === undefined || closedBy === undefined || submittedBy === undefined || approvedBy === undefined ||
+      rejectedBy === undefined || orderedAt === undefined || cancelledAt === undefined || closedAt === undefined || submittedAt === undefined ||
+      approvedAt === undefined || rejectedAt === undefined) {
     return null;
   }
   const lines: PurchaseOrderLine[] = [];
@@ -518,7 +545,15 @@ export function parsePurchaseOrderDetail(data: unknown): PurchaseOrderDetail | n
       if (!isRecord(raw) || !isText(raw.id) || !isText(raw.receipt_no) || !isText(raw.sku) || !isCount(raw.quantity)) return null;
       receipt = { id: raw.id, receiptNo: raw.receipt_no, sku: raw.sku, quantity: raw.quantity };
     }
-    history.push({ kind: row.kind as PurchaseOrderEventKind, at: row.at, by, note: row.note, ...(receipt ? { receipt } : {}) });
+    if (row.kind === "APPROVED" && typeof row.self_approved !== "boolean") return null;
+    history.push({
+      kind: row.kind as PurchaseOrderEventKind,
+      at: row.at,
+      by,
+      note: row.note,
+      ...(receipt ? { receipt } : {}),
+      ...(row.kind === "APPROVED" ? { selfApproved: row.self_approved as boolean } : {}),
+    });
   }
   // The linked receipts. Absent (a body from before I-7) is none; a row that cannot be read makes the body unreadable.
   const receipts: PurchaseOrderReceipt[] = [];
@@ -559,9 +594,27 @@ export function parsePurchaseOrderDetail(data: unknown): PurchaseOrderDetail | n
     closedAt,
     closedBy,
     closeNote: data.close_note,
+    requiresApproval: data.requires_approval,
+    approvalThreshold: data.approval_threshold,
+    submittedAt,
+    submittedBy,
+    approvedAt,
+    approvedBy,
+    selfApproved: data.self_approved,
+    rejectedAt,
+    rejectedBy,
+    rejectNote: data.reject_note,
     receipts,
     history,
   };
+}
+
+// 2.0 I-8: 조직의 발주 승인 기준 금액(GET/PATCH settings/purchase-approval/). null은 승인 없음이다.
+export function parsePurchaseApprovalSetting(data: unknown): { threshold: number | null } | null {
+  if (!isRecord(data)) return null;
+  const value = data.purchase_approval_threshold;
+  if (value === null) return { threshold: null };
+  return isCount(value) ? { threshold: value } : null;
 }
 
 const memberRoles: readonly string[] = ["ADMIN", "SALES", "WAREHOUSE"];
@@ -948,7 +1001,7 @@ export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSumma
 export type WriteActionName =
   | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "close-remaining" | "return" | "rewrite"
   | "product-create" | "product-update" | "product-delete" | "stock-adjust" | "customer-create" | "customer-update"
-  | "supplier-create" | "supplier-update" | "po-create" | "po-update" | "po-delete" | "po-submit" | "po-cancel" | "po-close"
+  | "supplier-create" | "supplier-update" | "po-create" | "po-update" | "po-delete" | "po-submit" | "po-approve" | "po-reject" | "po-withdraw" | "po-threshold" | "po-cancel" | "po-close"
   | "member-create" | "member-update" | "member-reset-password";
 
 // Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
@@ -1057,6 +1110,24 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
   "po-submit": {
     label: "발주 확정", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/submit/`, recheck: "resend",
     leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  // 2.0 I-8: 승인, 반려(사유 필수), 철회(승인 대기 -> 초안). 대상은 발주 id이고 결과 확인은 같은 키로 다시 보낸다(저장된 409도 그대로 재생된다).
+  "po-approve": {
+    label: "발주 승인", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/approve/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  "po-reject": {
+    label: "발주 반려", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/reject/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  "po-withdraw": {
+    label: "승인 요청 철회", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/withdraw/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  // 2.0 I-8: 승인 기준 금액 저장(ADMIN). 조직의 값 하나라 대상은 "purchase-approval"이다. 결과 확인은 같은 키로 다시 보낸다.
+  "po-threshold": {
+    label: "승인 기준 저장", method: "PATCH", path: () => "settings/purchase-approval/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-orders",
   },
   "po-cancel": {
     label: "발주 취소", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/cancel/`, recheck: "resend",

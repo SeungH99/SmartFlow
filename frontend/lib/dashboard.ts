@@ -58,6 +58,8 @@ export type OrderRow = {
 export type StockRow = { productId: string; sku: string; name: string; at: string };
 // 재고 부족 영역(2.0 기능 3): 판매 가능과 안전재고는 서버가 보낸 값이다. 영역은 판매 가능 1 이상인 부족만 담는다(판매 불가와 겹치지 않는다).
 export type LowStockRow = { productId: string; sku: string; name: string; available: number; safetyStock: number };
+// 승인 대기 발주 영역(2.0 I-8, ADMIN만): 합계는 서버가 Σ 수량 x 단가로 계산한 값이고 요청자는 표시 이름이다. 요청이 오래된 순으로 최대 5행이다.
+export type PendingApprovalRow = { id: string; poNo: string; supplierName: string; totalAmount: number; requestedBy: string; at: string };
 export type Area<T> = { count: number; rows: T[] };
 
 export type Dashboard = {
@@ -71,6 +73,8 @@ export type Dashboard = {
   topProducts: Block<TopProduct[]> | null;
   // null for WAREHOUSE (the server leaves the key out).
   excluded: Block<Excluded> | null;
+  // null when the person is not an admin (the server leaves the area out).
+  pendingApproval: Block<Area<PendingApprovalRow>> | null;
   awaitingShip: Block<Area<OrderRow>> | null;
   // null when the server sent no such area (a server from before 2.0 기능 3).
   lowStock: Block<Area<LowStockRow>> | null;
@@ -153,6 +157,16 @@ function readOrderRows(value: unknown, timeKey: "confirmed_at" | "updated_at"): 
   return rows;
 }
 
+function readPendingApprovalRows(value: unknown): PendingApprovalRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: PendingApprovalRow[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw) || !isText(raw.id) || !isText(raw.po_no) || !isText(raw.supplier_name) || !isInt(raw.total_amount) || typeof raw.requested_by !== "string" || !isText(raw.submitted_at)) return null;
+    rows.push({ id: raw.id, poNo: raw.po_no, supplierName: raw.supplier_name, totalAmount: raw.total_amount, requestedBy: raw.requested_by, at: raw.submitted_at });
+  }
+  return rows;
+}
+
 function readStockRows(value: unknown): StockRow[] | null {
   if (!Array.isArray(value)) return null;
   const rows: StockRow[] = [];
@@ -223,6 +237,7 @@ export function parseDashboard(data: unknown, money: boolean): Dashboard | null 
     trend: null,
     topProducts: null,
     excluded: null,
+    pendingApproval: null,
     awaitingShip: null,
     lowStock: null,
     outOfStock: null,
@@ -241,14 +256,15 @@ export function parseDashboard(data: unknown, money: boolean): Dashboard | null 
     readBlock(data, "trend", unavailable, (value) => readTrend(value, money)),
     readBlock(data, "top_products", unavailable, (value) => readTop(value, money)),
     money ? readBlock(data, "excluded", unavailable, readExcluded) : null,
+    readBlock(areas, "pending_approval", unavailable, readAreaOf(readPendingApprovalRows)),
     readBlock(areas, "awaiting_ship", unavailable, readAreaOf((rows) => readOrderRows(rows, "confirmed_at"))),
     readBlock(areas, "low_stock", unavailable, readAreaOf(readLowStockRows)),
     readBlock(areas, "out_of_stock", unavailable, readAreaOf(readStockRows)),
     readBlock(areas, "drafts", unavailable, readAreaOf((rows) => readOrderRows(rows, "updated_at"))),
   ];
   if (blocks.includes("bad")) return null;
-  [result.metrics, result.trend, result.topProducts, result.excluded, result.awaitingShip, result.lowStock, result.outOfStock, result.drafts] =
-    blocks as [Dashboard["metrics"], Dashboard["trend"], Dashboard["topProducts"], Dashboard["excluded"], Dashboard["awaitingShip"], Dashboard["lowStock"], Dashboard["outOfStock"], Dashboard["drafts"]];
+  [result.metrics, result.trend, result.topProducts, result.excluded, result.pendingApproval, result.awaitingShip, result.lowStock, result.outOfStock, result.drafts] =
+    blocks as [Dashboard["metrics"], Dashboard["trend"], Dashboard["topProducts"], Dashboard["excluded"], Dashboard["pendingApproval"], Dashboard["awaitingShip"], Dashboard["lowStock"], Dashboard["outOfStock"], Dashboard["drafts"]];
   // A money role's answer must carry the money keys it should have: a missing metrics block is a wrong shape, not an empty one.
   if (result.metrics === null || result.trend === null || result.topProducts === null) return null;
   return result;

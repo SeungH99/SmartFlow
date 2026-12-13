@@ -27,6 +27,8 @@ type Props = {
   locked?: boolean;
   // 한 칸을 고쳤다: 부모가 그 칸의 서버 메시지를 지운다.
   onEdit?: (key: string) => void;
+  // 예상 합계 아래 한 줄(2.0 I-8, SB-ERP-S16-1440-draft 5번): 서버가 승인 없이 발주된다고 알린 초안에만 부모가 넘긴다. 화면은 승인 필요 여부를 계산하지 않는다.
+  approvalNote?: string;
 };
 
 function FieldError({ id, children }: { id: string; children: string }) {
@@ -46,7 +48,7 @@ export function newLineKey(): string {
   return `new-${nextKey}`;
 }
 
-export function PoLinesEditor({ lines, onChange, errors, locked = false, onEdit }: Props) {
+export function PoLinesEditor({ lines, onChange, errors, locked = false, onEdit, approvalNote }: Props) {
   const narrow = useNarrow();
   const ids = { label: useId(), picker: useId(), listError: useId() };
   const [picked, setPicked] = useState<SkuPickerChoice | null>(null);
@@ -287,6 +289,11 @@ export function PoLinesEditor({ lines, onChange, errors, locked = false, onEdit 
             <span className="num text-body text-default">{estimate.amount === null ? "-" : formatWon(estimate.amount)}</span>
           </p>
           <p className="text-caption text-subtle">{vatCaption}</p>
+          {approvalNote && (
+            <p className="text-caption text-muted" data-slot="po-approval-note">
+              {approvalNote}
+            </p>
+          )}
           {estimate.skipped > 0 && estimate.amount !== null && (
             <p className="text-caption text-muted">수량이나 단가가 올바르지 않은 품목 {estimate.skipped}개는 합계에 넣지 않았습니다.</p>
           )}

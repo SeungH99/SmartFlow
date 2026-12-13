@@ -26,7 +26,14 @@ import {
   poReceiptFlashKey,
   savePoReceiptFlash,
   takePoReceiptFlash,
+  isNotReceivable,
+  parseThresholdInput,
+  purchaseApprovalPath,
+  purchaseOrderStatusOptions,
+  rejectBody,
+  thresholdInputText,
 } from "../lib/purchasing.ts";
+import { parsePurchaseApprovalSetting, parsePurchaseOrderDetail } from "../lib/erp.ts";
 
 const line = (key, quantityText, costText, sku = "A-1") => ({ key, productId: `p-${key}`, sku, name: `상품 ${key}`, quantityText, costText });
 
@@ -35,8 +42,10 @@ test("발주 목록의 상태 필터는 기본이 전체(API에 보내지 않음
   assert.equal(toApiQuery(purchaseOrderListSchema, state), "page_size=50");
   const ordered = parseListQuery(purchaseOrderListSchema, `status=${encodeURIComponent(purchaseOrderOrderedFilter)}&q=%EB%8B%A4%EC%98%A8`);
   assert.equal(toApiQuery(purchaseOrderListSchema, ordered), "q=%EB%8B%A4%EC%98%A8&status=ORDERED%2CPARTIALLY_RECEIVED&page_size=50");
-  // 승인 대기와 반려(I-8)는 아직 없는 값이라 주소에 있어도 전체로 돌아간다.
-  assert.equal(parseListQuery(purchaseOrderListSchema, "status=PENDING_APPROVAL").filters.status, "ALL");
+  // 승인 대기와 반려(I-8)는 주소의 값으로 받고 그대로 API에 보낸다. 모르는 값은 전체로 돌아간다.
+  assert.equal(parseListQuery(purchaseOrderListSchema, "status=PENDING_APPROVAL").filters.status, "PENDING_APPROVAL");
+  assert.equal(toApiQuery(purchaseOrderListSchema, parseListQuery(purchaseOrderListSchema, "status=REJECTED")), "status=REJECTED&page_size=50");
+  assert.equal(parseListQuery(purchaseOrderListSchema, "status=APPROVED").filters.status, "ALL");
 });
 
 test("입고 진행은 서버 숫자를 글자로만 쓰고 초안과 취소됨은 없다", () => {
@@ -183,4 +192,111 @@ test("다른 발주의 상세는 쪽지를 남겨 두고, 다른 사용자나 �
   storage.setItem(poReceiptFlashKey, "{broken");
   assert.equal(takePoReceiptFlash(storage, who), null);
   assert.equal(storage.map.has(poReceiptFlashKey), false);
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// 2.0 I-8 발주 승인
+
+test("상태 필터 줄은 SB 순서대로 전체, 초안, 승인 대기, 발주됨, 입고 완료, 반려, 종결, 취소됨이다", () => {
+  assert.deepEqual(purchaseOrderStatusOptions.map((option) => option.label), ["전체", "초안", "승인 대기", "발주됨", "입고 완료", "반려", "종결", "취소됨"]);
+});
+
+test("승인 대기와 반려는 입고 대상이 아니라 입고 진행 열이 비고 배지는 그대로다", () => {
+  for (const status of ["DRAFT", "PENDING_APPROVAL", "REJECTED", "CANCELLED"]) {
+    assert.equal(isNotReceivable(status), true, status);
+    assert.equal(receivingProgress({ status, lineCount: 3, receivedLineCount: 0 }), null);
+    assert.equal(receivingProgressShort({ status, lineCount: 3, receivedLineCount: 0 }), "입고 없음");
+  }
+  for (const status of ["ORDERED", "PARTIALLY_RECEIVED", "RECEIVED", "CLOSED"]) assert.equal(isNotReceivable(status), false, status);
+  assert.equal(purchaseOrderBadgeStatus("PENDING_APPROVAL"), "PENDING_APPROVAL");
+  assert.equal(purchaseOrderBadgeStatus("REJECTED"), "REJECTED");
+});
+
+test("이력의 승인 요청, 승인, 반려 줄은 요청 때 저장된 기준과 사유를 그대로 쓴다", () => {
+  const detail = { totalAmount: 8640000, approvalThreshold: 5000000, lines: [] };
+  assert.equal(historyKindLabel("SUBMITTED"), "승인 요청");
+  assert.equal(historyKindLabel("APPROVED"), "승인");
+  assert.equal(historyKindLabel("REJECTED"), "반려");
+  assert.equal(historyContent({ kind: "SUBMITTED", note: null }, detail), "합계 8,640,000원 (승인 기준 5,000,000원 초과)");
+  assert.equal(historyContent({ kind: "SUBMITTED", note: null }, { ...detail, approvalThreshold: null }), "합계 8,640,000원");
+  assert.equal(historyContent({ kind: "APPROVED", note: null, selfApproved: true }, detail), "승인 → 발주됨");
+  assert.equal(historyContent({ kind: "REJECTED", note: "단가가 높습니다" }, detail), "사유: 단가가 높습니다");
+});
+
+test("승인 기준 금액 칸: 비면 승인 없음, 쉼표와 숫자만 받고 음수, 소수, 글자, 상한 초과는 문장을 준다", () => {
+  assert.deepEqual(parseThresholdInput(""), { ok: true, value: null });
+  assert.deepEqual(parseThresholdInput("  "), { ok: true, value: null });
+  assert.deepEqual(parseThresholdInput("5,000,000"), { ok: true, value: 5000000 });
+  assert.deepEqual(parseThresholdInput("5000000"), { ok: true, value: 5000000 });
+  assert.deepEqual(parseThresholdInput("0"), { ok: true, value: 0 });
+  assert.deepEqual(parseThresholdInput("2,000,000,000,000,000"), { ok: true, value: 2000000000000000 });
+  for (const bad of ["-1", "5.5", "5,00", "오백만", "1e6", "2,000,000,000,000,001"]) {
+    assert.deepEqual(parseThresholdInput(bad), { ok: false, message: "숫자만 입력하세요(예: 5,000,000)" }, bad);
+  }
+  assert.equal(thresholdInputText(null), "");
+  assert.equal(thresholdInputText(5000000), "5,000,000");
+  assert.equal(purchaseApprovalPath("o 1"), "/api/v1/organizations/o%201/settings/purchase-approval/");
+  assert.deepEqual(parsePurchaseApprovalSetting({ purchase_approval_threshold: null }), { threshold: null });
+  assert.deepEqual(parsePurchaseApprovalSetting({ purchase_approval_threshold: 5000000 }), { threshold: 5000000 });
+  assert.equal(parsePurchaseApprovalSetting({ purchase_approval_threshold: -1 }), null);
+  assert.equal(parsePurchaseApprovalSetting({}), null);
+});
+
+test("반려 본문은 version과 앞뒤 공백을 뺀 사유다", () => {
+  assert.deepEqual(rejectBody(4, "  단가가 높습니다  "), { version: 4, note: "단가가 높습니다" });
+});
+
+const actor = { user_id: "7", display_name: "박도윤" };
+const baseDetail = {
+  id: "po-1", po_no: "PO-2026-000037", status: "PENDING_APPROVAL", version: 2,
+  supplier: { id: "s-1", name: "새벽물산", is_active: true }, note: null, lines: [], total_amount: 8640000,
+  created_at: "2026-12-11T08:22:00Z", created_by: actor, updated_at: "2026-12-11T08:40:00Z",
+  ordered_at: null, ordered_by: null, cancelled_at: null, cancelled_by: null, cancel_note: null, closed_at: null, closed_by: null, close_note: null,
+  requires_approval: true, approval_threshold: 5000000, submitted_at: "2026-12-11T08:40:00Z", submitted_by: actor,
+  approved_at: null, approved_by: null, self_approved: false, rejected_at: null, rejected_by: null, reject_note: null,
+  receipts: [],
+  history: [
+    { kind: "CREATED", at: "2026-12-11T08:22:00Z", by: actor, note: null },
+    { kind: "SUBMITTED", at: "2026-12-11T08:40:00Z", by: actor, note: null },
+  ],
+};
+
+test("승인 대기 발주 상세를 읽는다: 승인 필요 여부와 요청 때 기준, 요청자, 이력의 승인 요청 줄", () => {
+  const read = parsePurchaseOrderDetail(baseDetail);
+  assert.equal(read.status, "PENDING_APPROVAL");
+  assert.equal(read.requiresApproval, true);
+  assert.equal(read.approvalThreshold, 5000000);
+  assert.equal(read.submittedBy.displayName, "박도윤");
+  assert.equal(read.selfApproved, false);
+  assert.deepEqual(read.history.map((event) => event.kind), ["CREATED", "SUBMITTED"]);
+});
+
+test("승인된 발주의 이력은 본인 승인을 서버 값 그대로 담고 반려의 사유를 읽는다", () => {
+  const approved = parsePurchaseOrderDetail({
+    ...baseDetail, status: "ORDERED", approved_at: "2026-12-11T08:50:00Z", approved_by: actor, ordered_at: "2026-12-11T08:50:00Z", ordered_by: actor, self_approved: true,
+    history: [...baseDetail.history, { kind: "APPROVED", at: "2026-12-11T08:50:00Z", by: actor, note: null, self_approved: true }],
+  });
+  assert.equal(approved.selfApproved, true);
+  assert.equal(approved.history[2].selfApproved, true);
+  const rejected = parsePurchaseOrderDetail({
+    ...baseDetail, status: "REJECTED", rejected_at: "2026-12-11T09:00:00Z", rejected_by: actor, reject_note: "단가 확인",
+    history: [...baseDetail.history, { kind: "REJECTED", at: "2026-12-11T09:00:00Z", by: actor, note: "단가 확인" }],
+  });
+  assert.equal(rejected.rejectNote, "단가 확인");
+  assert.equal(rejected.history[2].note, "단가 확인");
+});
+
+test("초안은 서버가 미리 계산한 승인 필요 여부를 라벨용으로 가지고 모르는 모양은 읽지 않는다", () => {
+  const draft = parsePurchaseOrderDetail({
+    ...baseDetail, status: "DRAFT", requires_approval: false, approval_threshold: 5000000, submitted_at: null, submitted_by: null,
+    history: [baseDetail.history[0]],
+  });
+  assert.equal(draft.requiresApproval, false);
+  assert.equal(draft.submittedAt, null);
+  // 필드가 빠졌거나(옛 서버), 승인 이력의 self_approved가 불리언이 아니면 응답 전체를 읽지 않는다.
+  const { requires_approval: _a, ...without } = baseDetail;
+  assert.equal(parsePurchaseOrderDetail(without), null);
+  assert.equal(parsePurchaseOrderDetail({ ...baseDetail, history: [{ kind: "APPROVED", at: "2026-12-11T08:50:00Z", by: actor, note: null }] }), null);
+  assert.equal(parsePurchaseOrderDetail({ ...baseDetail, status: "APPROVED" }), null);
 });

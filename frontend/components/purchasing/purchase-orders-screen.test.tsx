@@ -23,6 +23,8 @@ const rows: PurchaseOrderSummary[] = [
   { id: "po-38", poNo: "PO-2026-000038", status: "DRAFT", supplier: supplier("청명주방(가상)"), totalAmount: 1240000, lineCount: 2, receivedLineCount: 0, updatedAt: "2026-12-12T00:12:00Z" },
   { id: "po-36", poNo: "PO-2026-000036", status: "ORDERED", supplier: supplier("다온패브릭(가상)"), totalAmount: 3150000, lineCount: 3, receivedLineCount: 0, updatedAt: "2026-12-11T05:05:00Z" },
   { id: "po-35", poNo: "PO-2026-000035", status: "PARTIALLY_RECEIVED", supplier: supplier("한결도매(가상)"), totalAmount: 5420000, lineCount: 5, receivedLineCount: 2, updatedAt: "2026-12-10T07:22:00Z" },
+  { id: "po-37", poNo: "PO-2026-000037", status: "PENDING_APPROVAL", supplier: supplier("새벽물산(가상)"), totalAmount: 8640000, lineCount: 3, receivedLineCount: 0, updatedAt: "2026-12-11T08:40:00Z" },
+  { id: "po-33", poNo: "PO-2026-000033", status: "REJECTED", supplier: supplier("제일포장(가상)"), totalAmount: 12300000, lineCount: 2, receivedLineCount: 0, updatedAt: "2026-12-08T06:31:00Z" },
   { id: "po-30", poNo: "PO-2026-000030", status: "CANCELLED", supplier: supplier("청명주방(가상)"), totalAmount: 2190000, lineCount: 2, receivedLineCount: 0, updatedAt: "2026-12-04T01:12:00Z" },
 ];
 const pageOf = (results: PurchaseOrderSummary[]): Page<PurchaseOrderSummary> => ({ count: results.length, nextCursor: null, previousCursor: null, results });
@@ -77,20 +79,53 @@ describe("목록", () => {
     expect(within(partial).getByText("2/5 품목 입고")).toBeTruthy();
     expect(partial.querySelector("[data-status]")!.getAttribute("data-status")).toBe("ORDERED");
     expect(within(rowOf("PO-2026-000030")).getByText("취소됨")).toBeTruthy();
-    expect(document.querySelector("[role=status][aria-live=polite].ml-auto")!.textContent).toContain("4건 · 12-12 09:30 기준");
+    // 2.0 I-8: 승인 대기와 반려는 배지가 있고 입고 대상이 아니라 입고 진행이 비어 있다.
+    const pending = rowOf("PO-2026-000037");
+    expect(pending.querySelector("[data-status]")!.getAttribute("data-status")).toBe("PENDING_APPROVAL");
+    expect(within(pending).getByText("승인 대기")).toBeTruthy();
+    expect(within(pending).getByText("입고 대상 아님")).toBeTruthy();
+    expect(rowOf("PO-2026-000033").querySelector("[data-status]")!.getAttribute("data-status")).toBe("REJECTED");
+    expect(document.querySelector("[role=status][aria-live=polite].ml-auto")!.textContent).toContain("6건 · 12-12 09:30 기준");
   });
 
-  test("상태 필터는 여섯 값이고 「발주됨」은 ORDERED,PARTIALLY_RECEIVED를 함께 읽는다", async () => {
+  test("상태 필터는 여덟 값이고 「발주됨」은 ORDERED,PARTIALLY_RECEIVED를 함께 읽는다", async () => {
     const user = userEvent.setup();
     screenFor();
     const group = screen.getByRole("radiogroup", { name: "발주 상태" });
-    expect(within(group).getAllByRole("radio").map((radio) => radio.getAttribute("aria-label") ?? radio.textContent?.slice(0, radio.textContent.length / 2))).toEqual(["전체", "초안", "발주됨", "입고 완료", "종결", "취소됨"]);
+    expect(within(group).getAllByRole("radio").map((radio) => radio.getAttribute("aria-label") ?? radio.textContent?.slice(0, radio.textContent.length / 2))).toEqual(["전체", "초안", "승인 대기", "발주됨", "입고 완료", "반려", "종결", "취소됨"]);
     route = () => ok(rawPage(pageOf([rows[1], rows[2]])));
     await user.click(within(group).getByRole("radio", { name: "발주됨" }));
     await waitFor(() => expect(api.apiFetch).toHaveBeenCalled());
     expect(String(api.apiFetch.mock.calls.at(-1)![0])).toContain("status=ORDERED%2CPARTIALLY_RECEIVED");
     expect(window.location.search).toContain("status=ORDERED%2CPARTIALLY_RECEIVED");
     expect(await screen.findByText(/발주됨 2건/)).toBeTruthy();
+  });
+
+  test("「승인 대기」 필터는 status=PENDING_APPROVAL로 읽는다(대시보드 「전체 보기」의 도착점)", async () => {
+    const user = userEvent.setup();
+    screenFor({ search: "?status=PENDING_APPROVAL", initial: initialOk(pageOf([rows[3]])) });
+    expect(screen.getByRole("radio", { name: "승인 대기" }).getAttribute("aria-checked")).toBe("true");
+    route = () => ok(rawPage(pageOf([rows[3]])));
+    await user.click(screen.getByRole("radio", { name: "전체" }));
+    await user.click(screen.getByRole("radio", { name: "승인 대기" }));
+    await waitFor(() => expect(String(api.apiFetch.mock.calls.at(-1)![0])).toContain("status=PENDING_APPROVAL"));
+  });
+
+  test("[승인 기준]은 관리자에게만 있고 대화상자에서 값을 읽어 보인다(서버 값, 쉼표)", async () => {
+    const user = userEvent.setup();
+    api.apiFetch.mockImplementation(async (path: string) => (String(path).includes("settings/purchase-approval") ? ok({ purchase_approval_threshold: 5000000 }) : route(path)));
+    for (const role of ["WAREHOUSE", "SALES"] as const) {
+      const { unmount } = screenFor({ role });
+      expect(screen.queryByRole("button", { name: "승인 기준" })).toBeNull();
+      unmount();
+    }
+    screenFor({ role: "ADMIN" });
+    const trigger = screen.getByRole("button", { name: "승인 기준" });
+    await user.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "승인 기준" });
+    expect(((await within(dialog).findByLabelText("승인이 필요한 금액")) as HTMLInputElement).value).toBe("5,000,000");
+    expect(within(dialog).getByText("원 초과")).toBeTruthy();
+    expect(within(dialog).getByText(/비워 두면 승인 없이 바로 발주됩니다/)).toBeTruthy();
   });
 
   test("쓰기 역할에는 [발주 만들기] 링크 하나가 있고 영업 담당에게는 없다", () => {

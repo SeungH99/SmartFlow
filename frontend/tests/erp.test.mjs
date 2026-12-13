@@ -627,6 +627,11 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "po-update": ["발주 저장", "PATCH", "purchase-orders/o-1/", "resend", false, "purchase-order-detail"],
     "po-delete": ["초안 삭제", "DELETE", "purchase-orders/o-1/", "resend", false, "purchase-orders"],
     "po-submit": ["발주 확정", "POST", "purchase-orders/o-1/submit/", "resend", false, "purchase-order-detail"],
+    // 2.0 I-8: 승인, 반려, 철회와 승인 기준 저장도 같은 키로 다시 보내 확인한다(저장된 409도 그대로 재생된다).
+    "po-approve": ["발주 승인", "POST", "purchase-orders/o-1/approve/", "resend", false, "purchase-order-detail"],
+    "po-reject": ["발주 반려", "POST", "purchase-orders/o-1/reject/", "resend", false, "purchase-order-detail"],
+    "po-withdraw": ["승인 요청 철회", "POST", "purchase-orders/o-1/withdraw/", "resend", false, "purchase-order-detail"],
+    "po-threshold": ["승인 기준 저장", "PATCH", "settings/purchase-approval/", "resend", false, "purchase-orders"],
     "po-cancel": ["발주 취소", "POST", "purchase-orders/o-1/cancel/", "resend", false, "purchase-order-detail"],
     "po-close": ["잔량 종료", "POST", "purchase-orders/o-1/close/", "resend", false, "purchase-order-detail"],
     "member-create": ["구성원 추가", "POST", "members/", "resend", false, "members"],

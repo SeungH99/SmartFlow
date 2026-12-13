@@ -30,8 +30,8 @@ import {
   type InputProblem,
 } from "@/components/write-alerts";
 import { apiFetch } from "@/lib/api";
-import { canWritePurchasing } from "@/lib/auth";
-import { parsePurchaseOrderDetail, parseSupplierPage, type PurchaseOrderDetail as Detail, type SupplierRef } from "@/lib/erp";
+import { canApprovePurchasing, canWritePurchasing } from "@/lib/auth";
+import { isPurchaseOrderStatus, parsePurchaseOrderDetail, parseSupplierPage, type PurchaseOrderDetail as Detail, type SupplierRef } from "@/lib/erp";
 import { formatCount } from "@/lib/format";
 import { receiptDoneHref } from "@/lib/inventory";
 import { objectParticle, subjectParticle } from "@/lib/korean";
@@ -42,6 +42,7 @@ import {
   historyContent,
   historyKindLabel,
   historyReceiptText,
+  isNotReceivable,
   isPoChanged,
   noPoErrors,
   poClientErrors,
@@ -58,6 +59,7 @@ import {
   purchaseOrderPath,
   purchaseOrdersListHref,
   receiptFromPoHref,
+  rejectBody,
   takePoReceiptFlash,
   type PoErrors,
   type PoLine,
@@ -65,15 +67,19 @@ import {
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { useWrite, type UseWrite, type WriteOutcome } from "@/lib/use-write";
 import { PoLinesEditor } from "./po-lines-editor";
+import { RejectDialog, type RejectConflict } from "./reject-dialog";
 
 // ERP-S16 발주 작성·상세 (화면정의서 ERP-S16, SB-ERP-S16-1440-draft / -ordered / -cancelled / -closed / -409, SB-ERP-S16-390, DR-1 사용자 결정).
 // 위에서 아래로 다섯 층이다: (1) 머리(발주 번호, 상태 배지, 주요 동작), (2) 상태 안내 줄, (3) 품목·대사 표(초안에서는 품목 편집기), (4) 연결된 입고, (5) 이력.
-// I-6의 범위: 작성, 수정, 삭제, 발주 확정(승인 없이 바로 발주됨), 발주 취소(입고 0건), 잔량 종료. I-7은 머리의 [입고 등록](발주됨, 일부 입고에서 주 동작, S04를 연다, DR-3),
-// 품목·대사 표의 입고 누계와 잔량, 연결된 입고 목록, 이력의 입고 행, 저장 뒤 한 번 보이는 입고 성공 알림을 더한다. 승인 요청과 승인, 반려, 철회(I-8)는 이 이슈에 없다.
-// 읽기는 세 역할이고 쓰기는 관리자와 창고 담당이다(영업 담당에게는 쓰기 버튼이 없고 초안도 읽기 전용으로 보인다).
+// I-6의 범위: 작성, 수정, 삭제, 발주 확정, 발주 취소(입고 0건), 잔량 종료. I-7은 머리의 [입고 등록](발주됨, 일부 입고에서 주 동작, S04를 연다, DR-3),
+// 품목·대사 표의 입고 누계와 잔량, 연결된 입고 목록, 이력의 입고 행, 저장 뒤 한 번 보이는 입고 성공 알림을 더한다.
+// I-8(발주 승인): 초안의 주 동작이 서버가 알려 준 필요 여부(requiresApproval)에 따라 [승인 요청] 또는 [발주 확정]이다(라벨만 서버 값을 따르고 화면은 계산하지 않는다).
+// 승인 대기에서는 관리자에게 [반려](danger, 사유 대화상자) · [승인](accent, 확인 없이 한 번에), 작성 역할에게 [철회](보조)가 있고 안내 줄(info)이 요청자와 합계, 기준을 말한다.
+// 반려는 종결이다: warning 안내에 사유가 보이고 [다시 작성]이 새 초안 편집기를 채운다. 승인 대기와 반려에는 대사 열과 연결된 입고 영역이 없다. 이력에 승인 요청, 승인(본인 승인), 반려가 더해진다.
+// 읽기는 세 역할이고 쓰기는 관리자와 창고 담당이다(영업 담당에게는 쓰기 버튼이 없고 초안도 읽기 전용으로 보인다). 승인과 반려는 관리자만이다.
 // 쓰기마다 useWrite 하나다(키, 보관한 요청, 분류, 한 번의 [결과 확인]은 훅이 쥔다). 409 PO_STATE_CONFLICT는 발주를 다시 읽고 알림으로 현재 상태를 말한다.
 
-type WriteName = "create" | "update" | "submit" | "delete" | "cancel" | "close";
+type WriteName = "create" | "update" | "submit" | "delete" | "cancel" | "close" | "approve" | "reject" | "withdraw";
 const writeLabels: Record<WriteName, string> = {
   create: "발주 저장",
   update: "발주 저장",
@@ -81,10 +87,15 @@ const writeLabels: Record<WriteName, string> = {
   delete: "초안 삭제",
   cancel: "발주 취소",
   close: "잔량 종료",
+  approve: "발주 승인",
+  reject: "발주 반려",
+  withdraw: "승인 요청 철회",
 };
-const keyVerbs: Record<WriteName, string> = { create: "저장", update: "저장", submit: "확정", delete: "삭제", cancel: "취소", close: "종료" };
+const keyVerbs: Record<WriteName, string> = { create: "저장", update: "저장", submit: "확정", delete: "삭제", cancel: "취소", close: "종료", approve: "승인", reject: "반려", withdraw: "철회" };
 const statusSentences: Record<string, string> = {
   DRAFT: "아직 초안입니다.",
+  PENDING_APPROVAL: "아직 승인 대기 중입니다.",
+  REJECTED: "이미 반려됐습니다.",
   ORDERED: "이미 발주됐습니다.",
   PARTIALLY_RECEIVED: "이미 일부 입고됐습니다.",
   RECEIVED: "이미 입고가 끝났습니다.",
@@ -212,6 +223,7 @@ function PurchaseOrderView({
 }) {
   const { organization } = useShell();
   const canWrite = canWritePurchasing(organization.role);
+  const canApprove = canApprovePurchasing(organization.role);
   const scope = useQueryScope();
   const client = useQueryClient();
   const toast = useToast();
@@ -263,6 +275,9 @@ function PurchaseOrderView({
     delete: useWrite({ action: "po-delete", target }),
     cancel: useWrite({ action: "po-cancel", target }),
     close: useWrite({ action: "po-close", target }),
+    approve: useWrite({ action: "po-approve", target }),
+    reject: useWrite({ action: "po-reject", target }),
+    withdraw: useWrite({ action: "po-withdraw", target }),
   };
   const names = Object.keys(writes) as WriteName[];
   // 결과를 보여 줄 쓰기: 가장 최근에 결과를 낸 것(여럿이 동시에 있지는 않다: 하나가 잠그면 화면이 다른 쓰기를 막는다).
@@ -283,6 +298,11 @@ function PurchaseOrderView({
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const alertRef = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<"delete" | "cancel" | "close" | null>(null);
+  // 반려 대화상자(사유 입력). 서버가 /note를 400으로 돌려주면 그 문장이, 409면 지금 상태가 대화상자 안에 보인다.
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectError, setRejectError] = useState<string | null>(null);
+  const [rejectConflict, setRejectConflict] = useState<RejectConflict | null>(null);
+  const rejectButtonRef = useRef<HTMLButtonElement>(null);
   // S04에서 입고를 저장하고 돌아오면 한 번 보이는 성공 알림(서버 값). 읽으면 브라우저에서 지운다.
   const [receiptFlash, setReceiptFlash] = useState<ReturnType<typeof takePoReceiptFlash>>(null);
   const flashRef = useRef<HTMLDivElement>(null);
@@ -335,10 +355,27 @@ function PurchaseOrderView({
       }
       if (detail) {
         applyDetail(detail);
-        toast(name === "update" ? "초안을 저장했습니다" : name === "submit" ? "발주를 확정했습니다" : name === "cancel" ? "발주를 취소했습니다" : "잔량을 종료했습니다");
+        toast(
+          name === "update"
+            ? "초안을 저장했습니다"
+            : name === "submit"
+              ? detail.status === "PENDING_APPROVAL"
+                ? "승인을 요청했습니다"
+                : "발주를 확정했습니다"
+              : name === "approve"
+                ? "발주를 승인했습니다"
+                : name === "reject"
+                  ? "발주를 반려했습니다"
+                  : name === "withdraw"
+                    ? "승인 요청을 철회했습니다"
+                    : name === "cancel"
+                      ? "발주를 취소했습니다"
+                      : "잔량을 종료했습니다",
+        );
       }
       setConflict(null);
       setDialog(null);
+      setRejectOpen(false);
       return;
     }
     if (result.problem?.code === "PO_STATE_CONFLICT") {
@@ -351,6 +388,18 @@ function PurchaseOrderView({
       }).catch(() => null);
       const current = result.problem.stateConflict;
       if (fresh) applyDetail(fresh);
+      if (name === "reject") {
+        // 반려 대화상자 안에서 알린다(SB-ERP-S16-1440-reject 4번): 대화상자를 닫으면 상세가 최신 값으로 보인다.
+        setRejectConflict({
+          status: fresh?.status ?? current?.currentStatus ?? "",
+          version: fresh?.version ?? current?.currentVersion ?? 0,
+          requestId: result.requestId,
+          code: result.problem.code,
+          httpStatus: result.problem.status,
+        });
+        return;
+      }
+      setRejectOpen(false);
       setConflict({
         label: writeLabels[name],
         current: { status: fresh?.status ?? current?.currentStatus ?? "", version: fresh?.version ?? current?.currentVersion ?? 0 },
@@ -358,6 +407,10 @@ function PurchaseOrderView({
         code: result.problem.code,
         status: result.problem.status,
       });
+      return;
+    }
+    if (name === "reject" && resultKind === "invalid-input" && result.problem?.code === "INVALID_INPUT") {
+      setRejectError(result.problem.errors.find((error) => error.field === "/note")?.message ?? result.problem.detail ?? result.problem.title ?? null);
       return;
     }
     if (resultKind === "invalid-input" && result.problem?.code === "INVALID_INPUT") {
@@ -376,6 +429,8 @@ function PurchaseOrderView({
       return;
     }
     setDialog(null);
+    // 반려 요청의 결과를 모르거나 보내지 못했다: 대화상자를 닫고 위의 알림이 말한다(입력을 잠그고 [결과 확인]이 한 번 확인한다).
+    setRejectOpen(false);
   }
 
   // 저장과 확정에 앞선 화면 검사: 공급처, 품목, 수량, 단가. 하나라도 있으면 아무것도 보내지 않고 누른 버튼에 포커스를 둔다(#56).
@@ -408,6 +463,19 @@ function PurchaseOrderView({
     if (locked || po === null) return;
     setConflict(null);
     await handle("submit", await writes.submit.submit({ version: po.version }));
+  }
+
+  async function decide(name: "approve" | "withdraw") {
+    if (locked || po === null) return;
+    setConflict(null);
+    await handle(name, await writes[name].submit({ version: po.version }));
+  }
+
+  async function reject(note: string) {
+    if (locked || po === null) return;
+    setConflict(null);
+    setRejectError(null);
+    await handle("reject", await writes.reject.submit(rejectBody(po.version, note)));
   }
 
   async function confirmDialog(name: "delete" | "cancel" | "close") {
@@ -481,8 +549,9 @@ function PurchaseOrderView({
         <Button type="button" variant="danger" onClick={() => setDialog("delete")} disabled={locked}>
           초안 삭제
         </Button>
-        <Button type="button" variant="primary" onClick={() => void submitOrder()} loading={sending === "submit"} loadingLabel="확정 중" disabled={unconfirmed} className="min-w-30">
-          발주 확정
+        {/* 라벨만 서버가 알려 준 필요 여부를 따른다. 확정할지 승인을 기다릴지는 submit이 서버에서 판정한다(2절). */}
+        <Button type="button" variant="primary" onClick={() => void submitOrder()} loading={sending === "submit"} loadingLabel={po.requiresApproval ? "요청 중" : "확정 중"} disabled={unconfirmed} className="min-w-30">
+          {po.requiresApproval ? "승인 요청" : "발주 확정"}
         </Button>
       </>
     )
@@ -502,7 +571,26 @@ function PurchaseOrderView({
         입고 등록
       </Button>
     </>
-  ) : canWrite && po?.status === "CANCELLED" ? (
+  ) : po?.status === "PENDING_APPROVAL" && (canApprove || canWrite) ? (
+    <>
+      {/* 작성 역할의 [철회]는 보조다. 관리자는 [반려] · [승인]을 보고, 자기가 요청한 발주일 때만 [철회]도 본다(승인과 철회가 겹치면 서버가 한쪽만 통과시킨다). */}
+      {canWrite && (!canApprove || po.submittedBy?.userId === userId) && (
+        <Button type="button" onClick={() => void decide("withdraw")} loading={sending === "withdraw"} loadingLabel="철회 중" disabled={locked}>
+          철회
+        </Button>
+      )}
+      {canApprove && (
+        <>
+          <Button ref={rejectButtonRef} type="button" variant="danger" onClick={() => { setRejectError(null); setRejectConflict(null); setRejectOpen(true); }} disabled={locked}>
+            반려
+          </Button>
+          <Button type="button" variant="primary" onClick={() => void decide("approve")} loading={sending === "approve"} loadingLabel="승인 중" disabled={locked} className="min-w-24">
+            승인
+          </Button>
+        </>
+      )}
+    </>
+  ) : canWrite && (po?.status === "CANCELLED" || po?.status === "REJECTED") ? (
     <Button asChild variant="primary">
       <a href={purchaseOrderNewHref(orgId, po.id)}>다시 작성</a>
     </Button>
@@ -581,6 +669,8 @@ function PurchaseOrderView({
         )}
 
         {po && (po.status === "CANCELLED" || po.status === "CLOSED") && <TerminalNote po={po} />}
+        {po && po.status === "PENDING_APPROVAL" && <PendingNote po={po} canApprove={canApprove} />}
+        {po && po.status === "REJECTED" && <RejectedNote po={po} />}
 
         {editable ? (
           <form
@@ -631,7 +721,14 @@ function PurchaseOrderView({
                 </p>
               )}
             </div>
-            <PoLinesEditor lines={lines} onChange={setLines} errors={errors} locked={locked || href !== null} onEdit={editedLine} />
+            <PoLinesEditor
+              lines={lines}
+              onChange={setLines}
+              errors={errors}
+              locked={locked || href !== null}
+              onEdit={editedLine}
+              approvalNote={po && !changed && po.requiresApproval === false && po.approvalThreshold !== null ? "승인 기준 이하라 승인 없이 발주됩니다" : undefined}
+            />
             <p role="status" aria-live="polite" className="sr-only">
               {sendingSave || href !== null ? "초안을 저장하는 중입니다" : ""}
             </p>
@@ -647,6 +744,28 @@ function PurchaseOrderView({
           <ReceiptsSection po={po} orgId={orgId} />
           <HistorySection po={po} orgId={orgId} narrow={narrow} />
         </>
+      )}
+
+      {po && canApprove && (
+        <RejectDialog
+          open={rejectOpen}
+          po={po}
+          sending={sending === "reject"}
+          serverError={rejectError}
+          conflict={rejectConflict}
+          onSubmit={(note) => void reject(note)}
+          onOpenChange={(next) => {
+            setRejectOpen(next);
+            if (!next) {
+              setRejectError(null);
+              setRejectConflict(null);
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            rejectButtonRef.current?.focus();
+          }}
+        />
       )}
 
       {po && dialog && (
@@ -694,8 +813,19 @@ function StatusLine({ po }: { po: Detail }) {
   // 입고가 있으면 마지막 입고 시각이다(SB-ERP-S16-1440-partial: 「마지막 입고 12-10 16:22」, -received: 「입고 완료 12-09 11:08」). 종결과 취소가 우선한다.
   const lastReceipt = po.receipts[0]?.receivedAt;
   const receiving = lastReceipt !== undefined && (po.status === "PARTIALLY_RECEIVED" || po.status === "RECEIVED");
-  const at = po.closedAt ?? po.cancelledAt ?? (receiving ? lastReceipt : null) ?? po.orderedAt ?? po.createdAt;
-  const word = po.closedAt ? "종결" : po.cancelledAt ? "취소" : receiving ? (po.status === "RECEIVED" ? "입고 완료" : "마지막 입고") : po.orderedAt ? "발주" : "작성";
+  // 승인 대기는 요청 시각, 반려는 반려 시각이다(SB-ERP-S16-1440-pending, -rejected 「버전 4 · 승인 요청 12-11 17:40」). 승인한 발주는 승인 시각이 발주 시각이다.
+  const at =
+    po.status === "REJECTED"
+      ? (po.rejectedAt ?? po.createdAt)
+      : po.status === "PENDING_APPROVAL"
+        ? (po.submittedAt ?? po.createdAt)
+        : (po.closedAt ?? po.cancelledAt ?? (receiving ? lastReceipt : null) ?? po.orderedAt ?? po.createdAt);
+  const word =
+    po.status === "REJECTED"
+      ? "반려"
+      : po.status === "PENDING_APPROVAL"
+        ? "승인 요청"
+        : po.closedAt ? "종결" : po.cancelledAt ? "취소" : receiving ? (po.status === "RECEIVED" ? "입고 완료" : "마지막 입고") : po.orderedAt ? "발주" : "작성";
   return (
     <div className="flex flex-col gap-1">
       <p className="text-caption text-muted">
@@ -706,6 +836,34 @@ function StatusLine({ po }: { po: Detail }) {
         <span className="text-label text-muted">공급처</span> <span className="ml-2 text-strong">{po.supplier.name}</span>
       </p>
     </div>
+  );
+}
+
+// 승인 대기의 상태 안내 줄(DR-1 2층, info). 관리자에게는 요청자와 합계, 기준을 말하고 작성자에게는 기다리는 중이라는 안내다. 숫자와 행위자는 서버 값이다.
+function PendingNote({ po, canApprove }: { po: Detail; canApprove: boolean }) {
+  const requester = po.submittedBy?.displayName ?? "누군가";
+  if (!canApprove) {
+    return (
+      <InlineAlert tone="info" title="승인 대기 중입니다" data-slot="po-pending-note">
+        {po.submittedAt && <KoreaTime value={po.submittedAt} style="list" />}에 승인을 요청했습니다. 승인자가 처리하기 전에는 품목과 단가를 고칠 수 없습니다. 고치려면 [철회]로 초안으로 되돌리세요.
+      </InlineAlert>
+    );
+  }
+  const over = po.approvalThreshold === null ? "" : ` 합계 ${formatCount(po.totalAmount)}원이 승인 기준 ${formatCount(po.approvalThreshold)}원을 넘었습니다.`;
+  return (
+    <InlineAlert tone="info" title="승인 요청을 기다리고 있습니다" data-slot="po-pending-note">
+      {requester}{subjectParticle(requester)} {po.submittedAt && <KoreaTime value={po.submittedAt} style="list" />}에 승인을 요청했습니다.{over}<span className="max-md:hidden"> 승인하면 바로 발주됩니다.</span>
+    </InlineAlert>
+  );
+}
+
+// 반려의 안내(warning): 사유는 사용자가 쓴 글이라 줄바꿈 없이 한 문단으로 읽는다.
+function RejectedNote({ po }: { po: Detail }) {
+  const rejecter = po.rejectedBy?.displayName ?? "누군가";
+  return (
+    <InlineAlert tone="warning" title="반려됐습니다" data-slot="po-rejected-note">
+      {rejecter}{subjectParticle(rejecter)} {po.rejectedAt && <KoreaTime value={po.rejectedAt} style="list" />}에 반려했습니다. {po.rejectNote ? `사유: ${po.rejectNote}. ` : ""}확인 후 다시 작성하세요.
+    </InlineAlert>
   );
 }
 
@@ -751,12 +909,13 @@ function ConflictAlert({ conflict, alertRef, onShow }: { conflict: ConflictState
 }
 
 function isBadge(status: string): status is Detail["status"] {
-  return ["DRAFT", "ORDERED", "PARTIALLY_RECEIVED", "RECEIVED", "CLOSED", "CANCELLED"].includes(status);
+  return isPurchaseOrderStatus(status);
 }
 
 // 품목·대사 표(DR-1 3층, 읽기). 취소된 발주는 대사 대상이 아니라 입고 누계와 잔량 열이 없다. 숫자는 서버 값이다.
 function ReadOnlyBody({ po, narrow }: { po: Detail; narrow: boolean }) {
-  const reconcile = po.status !== "CANCELLED";
+  // 취소된 발주와 승인 대기, 반려된 발주는 대사 대상이 아니라 입고 누계와 잔량 열이 없다.
+  const reconcile = !isNotReceivable(po.status);
   return (
     <section data-slot="po-lines" aria-labelledby="po-lines-title" className="flex min-w-0 flex-col gap-3">
       <h2 id="po-lines-title" className="text-section-title text-strong">{`품목 ${po.lines.length}개`}</h2>
@@ -822,6 +981,8 @@ function ReadOnlyBody({ po, narrow }: { po: Detail; narrow: boolean }) {
 // 입고 단가가 발주 단가와 다르면 숫자 옆에 차이를 text-muted로 알린다(정보용, 1-E). 숫자는 모두 서버 값이다. 390px에는 이 표가 없고 이력의 입고 행이 같은 정보를 준다(SB-ERP-S16-390-receiving).
 function ReceiptsSection({ po, orgId }: { po: Detail; orgId: string }) {
   const rows = po.receipts;
+  // 승인 대기와 반려된 발주에는 입고가 있을 수 없어 이 층을 그리지 않는다(SB-ERP-S16-1440-pending 8번).
+  if (po.status === "PENDING_APPROVAL" || po.status === "REJECTED") return null;
   return (
     <section data-slot="po-receipts" aria-labelledby="po-receipts-title" className="flex min-w-0 flex-col gap-3 max-md:hidden">
       <h2 id="po-receipts-title" className="flex items-baseline gap-3 text-section-title text-strong">
@@ -891,6 +1052,7 @@ function HistorySection({ po, orgId, narrow }: { po: Detail; orgId: string; narr
                 <span className="text-body-strong text-strong">{historyKindLabel(event.kind)}</span>
                 <span className="text-muted">
                   {event.by ? ` · ${event.by.displayName}` : ""}
+                  {event.selfApproved ? " · 본인 승인" : ""}
                   {" · "}
                   {event.kind === "RECEIVED" && event.receipt ? (
                     <>
@@ -932,7 +1094,10 @@ function HistorySection({ po, orgId, narrow }: { po: Detail; orgId: string; narr
                 <KoreaTime value={event.at} style="list" />
               </TableCell>
               <TableCell className="text-strong">{historyKindLabel(event.kind)}</TableCell>
-              <TableCell className="max-md:hidden">{event.by?.displayName ?? "-"}</TableCell>
+              <TableCell className="max-md:hidden">
+                {event.by?.displayName ?? "-"}
+                {event.selfApproved && <span className="ml-1 text-caption text-muted">· 본인 승인</span>}
+              </TableCell>
               <TableCell>
                 <span className="md:hidden text-muted">{event.by ? `${event.by.displayName} · ` : ""}</span>
                 {event.kind === "RECEIVED" && event.receipt ? (

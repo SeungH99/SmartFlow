@@ -149,6 +149,51 @@ describe("정상(ADMIN, 30일)", () => {
     expect(headings()).toEqual(["일별 매출과 매입", "상품별 매출 상위 5", "출고 대기12건", "재고 부족4개", "판매 불가3개", "초안 주문4건"]);
   });
 
+  test("승인 대기 영역(2.0 I-8): ADMIN에게만 맨 앞에 있고 번호 링크, 공급처, 합계, 요청자, 요청 시각과 전체 보기(승인 대기 필터)가 있다", () => {
+    const body = moneyBody();
+    (body.areas as Record<string, unknown>).pending_approval = {
+      count: 2,
+      rows: [
+        { id: "po-37", po_no: "PO-2026-000037", supplier_name: "새벽물산(가상)", total_amount: 8_640_000, requested_by: "박도윤", submitted_at: "2026-12-11T08:40:00Z" },
+        { id: "po-29", po_no: "PO-2026-000029", supplier_name: "한결도매(가상)", total_amount: 6_200_000, requested_by: "박도윤", submitted_at: "2026-12-10T00:55:00Z" },
+      ],
+    };
+    screenFor({ initial: initialOf(body) });
+    expect(headings().slice(2)).toEqual(["승인 대기2건", "출고 대기12건", "재고 부족4개", "판매 불가3개", "초안 주문4건"]);
+    const area = within(document.querySelector<HTMLElement>("[data-area=pendingApproval]")!);
+    expect(area.getByRole("link", { name: "승인 대기 전체 보기" }).getAttribute("href")).toBe("/o/org-1/purchase-orders?status=PENDING_APPROVAL");
+    expect(area.getByRole("link", { name: "PO-2026-000037" }).getAttribute("href")).toBe("/o/org-1/purchase-orders/po-37");
+    for (const text of ["새벽물산(가상)", "8,640,000원", "한결도매(가상)", "6,200,000원"]) expect(area.getAllByText(text).length).toBeGreaterThan(0);
+    expect(area.getAllByText("박도윤").length).toBe(2);
+    expect(area.getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["발주 번호", "공급처", "합계", "요청자", "요청 시각"]);
+  });
+
+  test("승인 대기가 없으면 표 대신 한 문장이고 전체 보기는 없다", () => {
+    const body = moneyBody();
+    (body.areas as Record<string, unknown>).pending_approval = { count: 0, rows: [] };
+    screenFor({ initial: initialOf(body) });
+    const area = within(document.querySelector<HTMLElement>("[data-area=pendingApproval]")!);
+    expect(area.getByText("승인을 기다리는 발주가 없습니다")).toBeTruthy();
+    expect(area.queryByRole("link")).toBeNull();
+    expect(area.queryByRole("table")).toBeNull();
+  });
+
+  test("승인 대기 영역만 실패해도 나머지는 그대로고 그 영역에 다시 읽기가 있다", () => {
+    const body = moneyBody() as Record<string, any>;
+    body.unavailable = { pending_approval: { code: "DASHBOARD_UNAVAILABLE", status: 503, request_id: "req_x1" } };
+    screenFor({ initial: initialOf(body) });
+    expect(screen.getByText("승인 대기 목록을 불러오지 못했습니다")).toBeTruthy();
+    expect(headings().slice(2)).toContain("출고 대기12건");
+  });
+
+  test("WAREHOUSE와 SALES의 영역 목록에는 승인 대기가 없다(서버가 보내지도 않는다)", () => {
+    const { unmount } = screenFor({ role: "WAREHOUSE", initial: initialOf(warehouseBody(), false) });
+    expect(document.querySelector("[data-area=pendingApproval]")).toBeNull();
+    unmount();
+    screenFor({ role: "SALES", initial: initialOf(moneyBody()) });
+    expect(document.querySelector("[data-area=pendingApproval]")).toBeNull();
+  });
+
   test("재고 부족 영역: 상품 링크와 SKU, 판매 가능, 안전재고, 전체 보기는 [부족] 토글이 켜진 재고 목록으로 간다", () => {
     screenFor({ initial: initialOf(moneyBody()) });
     const area = within(document.querySelector<HTMLElement>("[data-area=lowStock]")!);
@@ -391,7 +436,7 @@ describe("읽는 중", () => {
     expect(document.querySelectorAll("[data-slot=kpi] [data-slot=skeleton]").length).toBeGreaterThanOrEqual(6);
     expect(screen.getByText("불러오는 중입니다")).toBeTruthy();
     // 추세와 상위 5의 틀은 자리 확보용이라 보조 기술에는 숨긴다(aria-hidden).
-    expect(headings()).toEqual(["출고 대기", "재고 부족", "판매 불가", "초안 주문"]);
+    expect(headings()).toEqual(["승인 대기", "출고 대기", "재고 부족", "판매 불가", "초안 주문"]);
   });
 
   test("할 일 영역의 행 스켈레톤은 300ms 뒤에 나온다", async () => {
@@ -402,7 +447,7 @@ describe("읽는 중", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
     });
-    expect(document.querySelectorAll("[data-slot=list-loading]").length).toBe(4);
+    expect(document.querySelectorAll("[data-slot=list-loading]").length).toBe(5);
   });
 });
 
