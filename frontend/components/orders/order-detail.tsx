@@ -75,6 +75,7 @@ import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { useWrite, type WriteOutcome } from "@/lib/use-write";
 import { remainingTotal, shipmentTotal, type shipRequestBody } from "@/lib/ship";
 import { useCloseRemaining } from "./close-remaining";
+import { useReturnOrder } from "./return-order";
 import { LinesEditor, type LinesEditorHandle } from "./lines-editor";
 import { OrderCustomerField, OrderCustomerLine } from "./order-customer-field";
 import { OrderExternalNoField, OrderExternalNoLine, OrderHeaderFields } from "./order-external-no-field";
@@ -97,7 +98,7 @@ import { InactiveProductAlert, MissingPriceAlert, ShipShortageAlert, ShortageAle
 //              (SB-09-2, 9-4, DESIGN Dialog 포커스).
 //   PARTIALLY_SHIPPED (일부 출고, 2.0 I-4) ADMIN과 WAREHOUSE: 주 동작은 [남은 수량 출고](같은 ShipDialog)이고 보조 [잔량 취소](useCloseRemaining)가 남은 예약을 풀고 CLOSED로 끝낸다.
 //   SHIPPED    state, shipment records and history, no action.
-//   CLOSED     (종결) state, shipment records (with the 「잔량 취소」 line) and history, no action. 반품(I-5)은 아직 없다.
+//   CLOSED     (종결) state, shipment records (with the 「잔량 취소」 line) and history, no action except [반품 등록] (2.0 I-5: 이미 출고한 만큼은 반품할 수 있다).
 // The order and its history are two reads: when only the history fails, the status and the lines stay and the history area has its
 // own retry (OrderHistory). A 404 (or an order outside the organization) is the access state with nothing of the order on it.
 // Every number on the page is the server's: after a save or a confirm the page reads the order and its history again.
@@ -486,6 +487,25 @@ function OrderView({
       setShippedNote(null);
     },
   });
+  // 반품 등록(2.0 I-5, ERP-S17): 출고된 주문(SHIPPED, PARTIALLY_SHIPPED, CLOSED)에서 출고한 만큼을 실재고로 되돌린다(ADMIN, WAREHOUSE). 버튼, 알림, 대화상자는 이 훅이 주고 아래에서 자리에 놓는다.
+  const returning = useReturnOrder({
+    order,
+    orgId,
+    orderId,
+    role,
+    refreshOrder,
+    takeServerOrder,
+    keyConflictHref: orderDetailHref(orgId, orderId),
+    otherWriteHeld: update.locked || confirm.locked || ship.locked || lifecycle.holdsOrder || closing.holdsOrder,
+    onStart: () => {
+      setFlash(null);
+      setConfirmedNote(false);
+      setConflict(null);
+      setShortage(null);
+      setShipShortage(null);
+      setShippedNote(null);
+    },
+  });
   // 새 초안 상세로 오면(다시 작성) 이전 화면이 남긴 토스트를 한 번 알린다.
   useArrivalToast(userId, orgId);
   const updateAlert = useRef<HTMLDivElement>(null);
@@ -521,7 +541,7 @@ function OrderView({
   if (shipState.pending) lastShipPending.current = shipState.pending;
   const shipPending = shipState.pending ?? lastShipPending.current;
   // 결과를 모르는 요청(또는 다른 탭의 작업)은 이 주문의 [출고]를 막는다. 요청이 날아가는 중이면 버튼이 기록 중으로 막힌다.
-  const shipHeld = (ship.locked && !shipSending) || lifecycle.holdsOrder || closing.holdsOrder;
+  const shipHeld = (ship.locked && !shipSending) || lifecycle.holdsOrder || closing.holdsOrder || returning.holdsOrder;
 
   // A send of one action holds the other until it has an answer; an unconfirmed one holds only its own action (and a save of unknown
   // result also holds [주문 확정]: the latest saved version is not known).
@@ -537,6 +557,7 @@ function OrderView({
     accessLost ??
     lifecycle.denied?.status ??
     closing.denied?.status ??
+    returning.denied?.status ??
     (updateKind === "access-denied" ? updateState.outcome?.problem?.status
     : confirmKind === "access-denied" ? confirmState.outcome?.problem?.status
     : shipKind === "access-denied" ? shipState.outcome?.problem?.status
@@ -948,7 +969,7 @@ function OrderView({
           denied === 403
             ? deniedByShip
               ? "출고는 관리자와 창고 담당만 할 수 있습니다."
-              : (closing.denied?.message ?? lifecycle.denied?.message ?? "이 주문은 관리자와 영업 담당만 고칠 수 있습니다.")
+              : (closing.denied?.message ?? returning.denied?.message ?? lifecycle.denied?.message ?? "이 주문은 관리자와 영업 담당만 고칠 수 있습니다.")
             : undefined
         }
       />
@@ -1096,15 +1117,17 @@ function OrderView({
         )}
       </div>
     )
-  ) : canShip || lifecycle.cancelButton ? (
+  ) : canShip || lifecycle.cancelButton || returning.button ? (
     <div data-bottom-bar className="bottom-bar flex items-center gap-2 max-md:justify-between">
       {/* 390px: 버튼이 둘이면 품목 수는 빼고 버튼이 폭을 나눈다(고정 바에 셋을 두면 좁다). */}
-      {!(canShip && lifecycle.cancelButton) && (
+      {[canShip, lifecycle.cancelButton, returning.button].filter(Boolean).length < 2 && (
         <span className="hidden text-body-strong text-strong max-md:inline">{`품목 ${order.lines.length}개`}</span>
       )}
       {lifecycle.cancelButton}
       {/* 일부 출고(2.0 I-4): 위험 [잔량 취소], 주 [남은 수량 출고] 순이다. 390px는 바가 버튼 둘까지라 [잔량 취소]를 본문 끝의 전폭 보조 버튼에 둔다(SB-ERP-S07-390-partial 3번). */}
       {!narrow && closing.button}
+      {/* 반품 등록(2.0 I-5): 보조 버튼이다. 일부 출고는 [잔량 취소] · [반품 등록] · [남은 수량 출고] 순(위험, 보조, 주), 출고 완료와 종결은 이것 하나다(SB-ERP-S07-1440-partial 3번). */}
+      {returning.button}
       {canShip && (
         <Button
           ref={shipButton}
@@ -1187,6 +1210,7 @@ function OrderView({
         {shippedShown && shippedNote && <ShippedAlert note={shippedNote} order={order} orgId={orgId} />}
         {lifecycle.alerts}
         {closing.alerts}
+        {returning.alerts}
         {order.status === "CANCELLED" && order.cancelNote && (
           <p data-slot="cancel-note-line" className="m-0 text-body text-default">
             <span className="text-muted">사유 메모 </span>
@@ -1399,6 +1423,7 @@ function OrderView({
 
       {lifecycle.dialogs}
       {closing.dialog}
+      {returning.dialog}
 
       <AlertDialog open={discarding} onOpenChange={setDiscarding}>
         <AlertDialogContent
@@ -1544,7 +1569,7 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
                   </span>
                 </div>
                 <p className="m-0 text-caption text-muted">
-                  {`수량 ${formatCount(line.quantity)} · 출고 ${line.shippedQuantity === 0 ? blankAmount : formatCount(line.shippedQuantity)} · ${
+                  {`수량 ${formatCount(line.quantity)} · 출고 ${line.shippedQuantity === 0 ? blankAmount : formatCount(line.shippedQuantity)} · 반품 ${line.returnedQuantity === 0 ? blankAmount : formatCount(line.returnedQuantity)} · ${
                     line.unitPrice === null ? blankAmount : formatWon(line.unitPrice)
                   }`}
                 </p>
@@ -1587,6 +1612,7 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
               <TableHead>상품</TableHead>
               <TableHead className="num w-40">수량</TableHead>
               {shipping && <TableHead className="num w-28">출고</TableHead>}
+              {shipping && <TableHead className="num w-28">반품</TableHead>}
               <TableHead className="num w-44">단가</TableHead>
               <TableHead className="num w-48">금액</TableHead>
             </TableRow>
@@ -1607,6 +1633,12 @@ function ReadOnlyLines({ order, narrow }: { order: Order; narrow: boolean }) {
                   // 지금까지 나간 수량(서버가 센 누계). 0은 「-」다. 수량보다 눈에 띄지 않게 text-default다(기준 문장: 판매 가능 숫자가 주인공).
                   <TableCell className="num text-default" data-slot="shipped-quantity">
                     {line.shippedQuantity === 0 ? <span className="text-muted">{blankAmount}</span> : formatCount(line.shippedQuantity)}
+                  </TableCell>
+                )}
+                {shipping && (
+                  // 지금까지 되돌아온 수량(서버가 센 누계, 2.0 I-5). 0은 「-」다. 출고 열과 같은 모양이다(수량보다 눈에 띄지 않는다).
+                  <TableCell className="num text-default" data-slot="returned-quantity">
+                    {line.returnedQuantity === 0 ? <span className="text-muted">{blankAmount}</span> : formatCount(line.returnedQuantity)}
                   </TableCell>
                 )}
                 <TableCell className="num text-default">{line.unitPrice === null ? blankAmount : formatWon(line.unitPrice)}</TableCell>

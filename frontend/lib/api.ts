@@ -24,6 +24,7 @@ export const problemCodes = [
   "USERNAME_ALREADY_EXISTS",
   "SKU_ALREADY_EXISTS",
   "SHIP_QUANTITY_EXCEEDS_REMAINING",
+  "RETURN_EXCEEDS_RETURNABLE",
   "EXTERNAL_ORDER_NO_ALREADY_EXISTS",
   "CUSTOMER_NAME_ALREADY_EXISTS",
   "PRODUCT_HAS_RESERVATION",
@@ -75,6 +76,10 @@ export type StockChange = { expectedOnHand: number; currentOnHand: number; curre
 // quantity it has left now (the server's number).
 export type ShipRemaining = { lineId: string; remaining: number };
 
+// 409 RETURN_EXCEEDS_RETURNABLE (2.0 I-5): a return asked for more than a line could still give back (someone returned first). `lines` names each line that
+// went over with the quantity that can still be returned now (the server's number).
+export type ReturnReturnable = { lineId: string; returnable: number };
+
 // ship-batch reports one StateConflict per order that did not match, in `conflicts`.
 export type BatchConflict = StateConflict & { id: string };
 
@@ -106,6 +111,7 @@ export type Problem =
   | (ProblemText & { code: "STOCK_CHANGED"; stockChange?: StockChange })
   | (ProblemText & { code: "EXTERNAL_ORDER_NO_ALREADY_EXISTS"; existingOrder?: ExistingOrder })
   | (ProblemText & { code: "SHIP_QUANTITY_EXCEEDS_REMAINING"; shipRemaining?: ShipRemaining[] })
+  | (ProblemText & { code: "RETURN_EXCEEDS_RETURNABLE"; returnReturnable?: ReturnReturnable[] })
   | (ProblemText & {
       code: Exclude<
         ProblemCode,
@@ -118,6 +124,7 @@ export type Problem =
         | "STOCK_CHANGED"
         | "EXTERNAL_ORDER_NO_ALREADY_EXISTS"
         | "SHIP_QUANTITY_EXCEEDS_REMAINING"
+        | "RETURN_EXCEEDS_RETURNABLE"
       >;
     });
 
@@ -249,6 +256,16 @@ function parseShipRemaining(value: unknown): ShipRemaining[] | undefined {
   return rows;
 }
 
+function parseReturnReturnable(value: unknown): ReturnReturnable[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows: ReturnReturnable[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || typeof row.line_id !== "string" || row.line_id === "" || !isCount(row.returnable)) return undefined;
+    rows.push({ lineId: row.line_id, returnable: row.returnable });
+  }
+  return rows;
+}
+
 function parseExistingOrder(value: unknown): ExistingOrder | undefined {
   if (!isRecord(value) || typeof value.id !== "string" || value.id === "" || typeof value.order_no !== "string" || value.order_no === "") {
     return undefined;
@@ -309,6 +326,10 @@ export function parseProblem(status: number, body: unknown): Problem | null {
   if (body.code === "SHIP_QUANTITY_EXCEEDS_REMAINING") {
     const shipRemaining = parseShipRemaining(body.lines);
     return shipRemaining ? { code: body.code, ...text, shipRemaining } : { code: body.code, ...text };
+  }
+  if (body.code === "RETURN_EXCEEDS_RETURNABLE") {
+    const returnReturnable = parseReturnReturnable(body.lines);
+    return returnReturnable ? { code: body.code, ...text, returnReturnable } : { code: body.code, ...text };
   }
   if (body.code === "STOCK_CHANGED") {
     const stockChange = parseStockChange(body);

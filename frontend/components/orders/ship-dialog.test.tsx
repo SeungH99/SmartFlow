@@ -1103,7 +1103,7 @@ describe("a partly shipped order (SB-ERP-S07-1440-partial, SB-ERP-S08-1440-remai
     expect(titleOf().textContent).toBe("주문 SO-2026-001284 일부 출고");
     expect(slot("order-state-line")!.textContent).toBe("버전 6 · 첫 출고 2026-12-02 15:20");
     const lines = slot("order-lines")!;
-    expect(within(lines).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["#", "SKU", "상품", "수량", "출고", "단가", "금액"]);
+    expect(within(lines).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["#", "SKU", "상품", "수량", "출고", "반품", "단가", "금액"]);
     const cells = within(lines).getAllByRole("row").slice(1).map((row) => Array.from(row.querySelectorAll("td")).map((cell) => cell.textContent));
     expect(cells.map((row) => [row[1], row[3], row[4]])).toEqual([
       ["TWL-4001", "360", "200"],
@@ -1118,7 +1118,8 @@ describe("a partly shipped order (SB-ERP-S07-1440-partial, SB-ERP-S08-1440-remai
     expect(row.textContent).toContain("TWL-4001 200 · TWL-4003 125");
     expect(within(row).getByRole("link", { name: "SH-2026-000187" }).getAttribute("href")).toBe("#order-history-title");
     const buttons = Array.from(document.querySelectorAll("[data-bottom-bar] button")).map((button) => button.textContent?.replace("기록 중", ""));
-    expect(buttons).toEqual(["잔량 취소", "남은 수량 출고"]);
+    // 2.0 I-5: [반품 등록] (보조) sits between the danger and the main action (SB-ERP-S07-1440-partial 3번).
+    expect(buttons).toEqual(["잔량 취소", "반품 등록", "남은 수량 출고"]);
   });
 
   test("[남은 수량 출고] opens the same dialog: the subtitle says what is left, a line with nothing left is 「출고 끝」 without a field, and the defaults are the remaining", async () => {
@@ -1313,12 +1314,12 @@ describe("closing the rest (SB-ERP-S07-1440-close-remaining, -closed)", () => {
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(alert.textContent).toContain("잔량을 취소했습니다");
-    expect(alert.textContent).toContain("남은 예약(TWL-4001 160개 · TWL-4004 48개)을 풀었습니다. 이 주문은 더 출고하지 않습니다.");
+    expect(alert.textContent).toContain("남은 예약(TWL-4001 160개 · TWL-4004 48개)을 풀었습니다. 이 주문은 더 출고하지 않습니다. 이미 출고한 수량은 반품할 수 있습니다.");
     expect(document.activeElement).toBe(alert);
     await waitFor(() => expect(titleOf().textContent).toBe("주문 SO-2026-001284 종결"));
     expect(slot("order-state-line")!.textContent).toBe("버전 7 · 종결 2026-12-12 09:40");
-    // No action is left, and the records list has the 「잔량 취소」 line above the shipment.
-    expect(document.querySelector("[data-bottom-bar]")).toBeNull();
+    // The only action left is [반품 등록] (E2-8: a closed order can still return what it shipped), and the records list has the 「잔량 취소」 line above the shipment.
+    expect(Array.from(document.querySelectorAll("[data-bottom-bar] button")).map((button) => button.textContent)).toEqual(["반품 등록"]);
     const rows = within(slot("order-records")!).getAllByRole("row").slice(1);
     expect(rows.map((row) => row.getAttribute("data-record"))).toEqual(["잔량 취소", "출고"]);
     expect(rows[0].textContent).toContain("박도윤");
@@ -1414,12 +1415,12 @@ describe("below 768px (SB-ERP-S07-390-partial)", () => {
     await loaded();
     const cards = within(slot("order-lines")!).getByRole("list", { name: "품목 목록" });
     expect(within(cards).getAllByRole("listitem")).toHaveLength(3);
-    expect(within(cards).getAllByRole("listitem")[0].textContent).toContain("수량 360 · 출고 200");
-    expect(within(cards).getAllByRole("listitem")[2].textContent).toContain("수량 48 · 출고 -");
+    expect(within(cards).getAllByRole("listitem")[0].textContent).toContain("수량 360 · 출고 200 · 반품 -");
+    expect(within(cards).getAllByRole("listitem")[2].textContent).toContain("수량 48 · 출고 - · 반품 -");
     const row = slot("close-remaining-row")!;
     expect(within(row).getByRole("button", { name: "잔량 취소" })).toBeTruthy();
     const bar = document.querySelector("[data-bottom-bar]")!;
-    expect(Array.from(bar.querySelectorAll("button")).map((button) => button.textContent?.replace("기록 중", ""))).toEqual(["남은 수량 출고"]);
+    expect(Array.from(bar.querySelectorAll("button")).map((button) => button.textContent?.replace("기록 중", ""))).toEqual(["반품 등록", "남은 수량 출고"]);
     // The records are two-line items.
     expect(within(slot("order-records")!).getAllByRole("listitem")[0].textContent).toContain("출고SH-2026-000187");
   });

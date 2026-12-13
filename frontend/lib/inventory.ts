@@ -49,13 +49,14 @@ export function lowStockAfter(row: { isActive: boolean; safetyStock: number }, a
   return row.isActive && row.safetyStock > 0 && available < row.safetyStock;
 }
 
-// DESIGN HistoryPanel: the change type is one of five words (the API value stays out of the screen).
+// DESIGN HistoryPanel: the change type is one of six words (2.0 I-5 added 반품) (the API value stays out of the screen).
 export const movementTypeLabels: Record<MovementType, string> = {
   RECEIPT: "입고",
   RESERVE: "확정 예약",
   SHIP: "출고",
   RELEASE: "예약 해제",
   ADJUST: "재고 조정",
+  RETURN: "반품",
 };
 
 // 1.0 기능 3 (SB-ERP-S03-1440-adjust 5번): the four reasons, in the order of the radio group. A history row reads 「재고 조정 · 실사 차이」.

@@ -104,14 +104,19 @@ export type StockBalance = {
   isLowStock: boolean;
 };
 
-export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST";
+// 2.0 I-5: RETURN is a return of shipped goods to the on-hand quantity (on-hand up, reserved unchanged).
+export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST" | "RETURN";
+
+// 2.0 I-5: the four reasons of a return (the server's values; returns.ts has the words). OTHER needs a memo.
+export type ReturnReason = "CHANGE_OF_MIND" | "DEFECT_DAMAGE" | "WRONG_DELIVERY" | "OTHER";
 
 // 1.0 기능 3: the four reasons of a stock adjustment (the server's values; inventory.ts has the words).
 export type AdjustReason = "OPENING_STOCK" | "COUNT_DIFF" | "DAMAGE_LOSS" | "OTHER";
 
 export type MovementSource =
   | { type: "RECEIPT"; receiptId: string; receiptNo: string }
-  | { type: "SALES_ORDER"; orderId: string; orderLineId: string; orderNo: string }
+  // 2.0 I-5: the source of a RETURN movement also names the return (returnId, returnNo); the other movement types have neither.
+  | { type: "SALES_ORDER"; orderId: string; orderLineId: string; orderNo: string; returnId?: string; returnNo?: string }
   // An adjustment has no document: its reason and memo stand in for it. `note` is null when the person left the memo empty.
   | { type: "ADJUST"; reason: AdjustReason; note: string | null };
 
@@ -167,6 +172,8 @@ export type OrderLine = {
   product: Product;
   quantity: number;
   shippedQuantity: number;
+  // 2.0 I-5: what has been returned so far (0 to shippedQuantity); what can still be returned is shippedQuantity - returnedQuantity. A body from before the field existed has none: 0.
+  returnedQuantity: number;
   unitPrice: number | null;
   lineAmount: number | null;
 };
@@ -177,6 +184,18 @@ export type Shipment = {
   shipmentNo: string;
   shippedAt: string;
   shippedBy: { userId: string; displayName: string } | null;
+  lines: { lineId: string; product: Product; quantity: number }[];
+};
+
+// 2.0 I-5: one return of an order (반품 건): its number, when, by whom, why, and what came back from which line.
+export type OrderReturn = {
+  id: string;
+  returnNo: string;
+  createdAt: string;
+  reason: ReturnReason;
+  // null: the person left the memo empty (only OTHER needs one).
+  note: string | null;
+  createdBy: { userId: string; displayName: string } | null;
   lines: { lineId: string; product: Product; quantity: number }[];
 };
 
@@ -206,6 +225,8 @@ export type OrderDetail = {
   closeNote: string | null;
   // 2.0 I-3: the shipments, the earliest first (empty for an order that was never shipped, or a body from before they were read).
   shipments: Shipment[];
+  // 2.0 I-5: the returns, the earliest first (empty for an order that was never returned, or a body from before they were read).
+  returns: OrderReturn[];
   movementsUrl: string;
 };
 
@@ -219,7 +240,12 @@ export type Page<T> = {
 };
 
 const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"];
-const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE", "ADJUST"];
+const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE", "ADJUST", "RETURN"];
+export const returnReasons: readonly ReturnReason[] = ["CHANGE_OF_MIND", "DEFECT_DAMAGE", "WRONG_DELIVERY", "OTHER"];
+
+export function isReturnReason(value: unknown): value is ReturnReason {
+  return typeof value === "string" && (returnReasons as readonly string[]).includes(value);
+}
 export const adjustReasons: readonly AdjustReason[] = ["OPENING_STOCK", "COUNT_DIFF", "DAMAGE_LOSS", "OTHER"];
 
 export function isAdjustReason(value: unknown): value is AdjustReason {
@@ -374,7 +400,18 @@ function parseMovementSource(data: unknown): MovementSource | null {
   }
   if (data.type === "SALES_ORDER") {
     if (!isText(data.order_id) || !isText(data.order_line_id) || !isText(data.order_no)) return null;
-    return { type: "SALES_ORDER", orderId: data.order_id, orderLineId: data.order_line_id, orderNo: data.order_no };
+    if (data.return_no === undefined && data.return_id === undefined) {
+      return { type: "SALES_ORDER", orderId: data.order_id, orderLineId: data.order_line_id, orderNo: data.order_no };
+    }
+    if (!isText(data.return_id) || !isText(data.return_no)) return null;
+    return {
+      type: "SALES_ORDER",
+      orderId: data.order_id,
+      orderLineId: data.order_line_id,
+      orderNo: data.order_no,
+      returnId: data.return_id,
+      returnNo: data.return_no,
+    };
   }
   if (data.type === "ADJUST") {
     const note = data.note ?? null;
@@ -497,7 +534,10 @@ function parseOrderLine(data: unknown, shippedWhole: boolean): OrderLine | null 
   // Absent: a body stored before the field existed. Such a body is a whole shipment or nothing shipped.
   const shippedQuantity = data.shipped_quantity === undefined ? (shippedWhole ? data.quantity : 0) : data.shipped_quantity;
   if (!isCount(shippedQuantity) || shippedQuantity > data.quantity) return null;
-  return { id: data.id, product, quantity: data.quantity, shippedQuantity, unitPrice, lineAmount };
+  // Absent: a body stored before the field existed (nothing was returned then).
+  const returnedQuantity = data.returned_quantity === undefined ? 0 : data.returned_quantity;
+  if (!isCount(returnedQuantity) || returnedQuantity > shippedQuantity) return null;
+  return { id: data.id, product, quantity: data.quantity, shippedQuantity, returnedQuantity, unitPrice, lineAmount };
 }
 
 function parseActor(value: unknown): { userId: string; displayName: string } | null | undefined {
@@ -526,6 +566,29 @@ function parseShipments(value: unknown): Shipment[] | undefined {
   return shipments;
 }
 
+// The returns of the order detail (2.0 I-5). Absent (a body from before the field existed) is none; a return that cannot be read makes the body unreadable.
+function parseReturns(value: unknown): OrderReturn[] | undefined {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const returns: OrderReturn[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || !isText(row.id) || !isText(row.return_no) || !isTimestamp(row.created_at) || !isReturnReason(row.reason) ||
+        !Array.isArray(row.lines) || (row.note !== null && typeof row.note !== "string")) {
+      return undefined;
+    }
+    const createdBy = parseActor(row.created_by);
+    if (createdBy === undefined) return undefined;
+    const lines: OrderReturn["lines"] = [];
+    for (const item of row.lines) {
+      const product = isRecord(item) ? parseProduct(item.product) : null;
+      if (!isRecord(item) || !isText(item.line_id) || !product || !isCount(item.quantity)) return undefined;
+      lines.push({ lineId: item.line_id, product, quantity: item.quantity });
+    }
+    returns.push({ id: row.id, returnNo: row.return_no, createdAt: row.created_at, reason: row.reason, note: row.note, createdBy, lines });
+  }
+  return returns;
+}
+
 function nullableTimestamp(value: unknown): string | null | undefined {
   if (value === null) return null;
   return isTimestamp(value) ? value : undefined;
@@ -549,12 +612,13 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
   const closedBy = parseActor(data.closed_by);
   const closeNote = data.close_note ?? null;
   const shipments = parseShipments(data.shipments);
+  const returns = parseReturns(data.returns);
   const customer = parseOrderCustomer(data.customer);
   const externalOrderNo = parseExternalOrderNo(data.external_order_no);
   const orderTotal = nullableMoney(data.order_total);
   if (customer === undefined || externalOrderNo === undefined || orderTotal === undefined) return null;
   if (cancelledAt === undefined || cancelledBy === undefined || (cancelNote !== null && typeof cancelNote !== "string")) return null;
-  if (closedAt === undefined || closedBy === undefined || (closeNote !== null && typeof closeNote !== "string") || shipments === undefined) return null;
+  if (closedAt === undefined || closedBy === undefined || (closeNote !== null && typeof closeNote !== "string") || shipments === undefined || returns === undefined) return null;
   const lines: OrderLine[] = [];
   for (const row of data.lines) {
     const line = parseOrderLine(row, data.status === "SHIPPED");
@@ -581,6 +645,7 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
     closedBy,
     closeNote,
     shipments,
+    returns,
     movementsUrl: data.movements_url,
   };
 }
@@ -618,7 +683,7 @@ export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSumma
 // Write actions
 
 export type WriteActionName =
-  | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "close-remaining" | "rewrite"
+  | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "close-remaining" | "return" | "rewrite"
   | "product-create" | "product-update" | "product-delete" | "stock-adjust" | "customer-create" | "customer-update"
   | "member-create" | "member-update" | "member-reset-password";
 
@@ -732,6 +797,11 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
     label: "잔량 취소", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/close-remaining/`,
     recheck: "resend", leaveMarker: false, conflictDestination: "order-detail",
   },
+  // 2.0 I-5 반품: SHIPPED, PARTIALLY_SHIPPED, CLOSED 주문의 출고분을 되돌린다. 주문 상태가 그대로라 상태를 읽어서는 반영 여부를 알 수 없다: 같은 키로 다시 보낸다.
+  return: {
+    label: "반품", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/return/`,
+    recheck: "resend", leaveMarker: false, conflictDestination: "order-detail",
+  },
   // Not in the brief's five. Added so the batch ship dialog (T6 of the design plan) uses the
   // same hook. There is no single order to read, so the check resends once.
   "ship-batch": {
@@ -828,7 +898,7 @@ function classifyFirst(result: ApiResult): Cell {
     case "problem": {
       const { problem } = result;
       if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit");
-      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "STOCK_CHANGED", "SHIP_QUANTITY_EXCEEDS_REMAINING")) {
+      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "STOCK_CHANGED", "SHIP_QUANTITY_EXCEEDS_REMAINING", "RETURN_EXCEEDS_RETURNABLE")) {
         return settled("business-conflict", "reread");
       }
       // User decision 2026-12-08 (SB-09-2 number 4): the first send found the key taken by another body. The stored
@@ -869,6 +939,8 @@ function classifyRecheck(result: ApiResult): Cell {
       // 2.0 I-4: the stored 409 of a ship that asked for more than a line had left is replayed. Nothing was shipped, so it is settled like the first answer: the page reads
       // the order again for the quantities that are left (the check of a ship is a resend, so a replayed answer is what it gets).
       if (matches(problem, 409, "SHIP_QUANTITY_EXCEEDS_REMAINING")) return settled("business-conflict", "reread");
+      // 2.0 I-5: the same for the stored 409 of a return that asked for more than a line could still give back (the return's check is a resend too).
+      if (matches(problem, 409, "RETURN_EXCEEDS_RETURNABLE")) return settled("business-conflict", "reread");
       // D16: the original request is on the server with another body. Show where it can be seen.
       if (matches(problem, 409, "IDEMPOTENCY_KEY_CONFLICT")) {
         return { ...settled("key-conflict", "navigate"), leaveMarker: true };

@@ -41,7 +41,8 @@ export type TrendBucket = { start: string; end: string; first: number; second: n
 export type Trend = { granularity: "day" | "week"; buckets: TrendBucket[] };
 
 export type TopProduct = { productId: string; sku: string; name: string; value: number };
-export type Excluded = { shipped: number; received: number };
+// returned (2.0 I-5): the returns of shipped goods that had no saved price (their amount could not be taken off). A body from before the field existed has 0.
+export type Excluded = { shipped: number; received: number; returned: number };
 
 export type OrderRow = {
   id: string;
@@ -134,7 +135,9 @@ function readTop(value: unknown, money: boolean): TopProduct[] | null {
 
 function readExcluded(value: unknown): Excluded | null {
   if (!isRecord(value) || !isInt(value.shipped) || !isInt(value.received)) return null;
-  return { shipped: value.shipped, received: value.received };
+  const returned = value.returned === undefined ? 0 : value.returned;
+  if (!isInt(returned)) return null;
+  return { shipped: value.shipped, received: value.received, returned };
 }
 
 function readOrderRows(value: unknown, timeKey: "confirmed_at" | "updated_at"): OrderRow[] | null {
@@ -280,8 +283,9 @@ export function formatWonTick(value: number): string {
   return formatCount(value);
 }
 
-// One decimal at most, none when it is .0 (1.5억, 3억). The thousands comma is for the whole part only.
+// One decimal at most, none when it is .0 (1.5억, 3억). The thousands comma is for the whole part only. A negative value (a net revenue below 0) keeps its minus sign (−1.5억).
 function trim(value: number): string {
+  if (value < 0) return `−${trim(-value)}`;
   const rounded = Math.round(value * 10) / 10;
   const whole = Math.trunc(rounded);
   return rounded === whole ? formatCount(whole) : `${formatCount(whole)}.${Math.round((rounded - whole) * 10)}`;
@@ -298,6 +302,11 @@ export function formatMetricValue(kind: "money" | "quantity" | "orders", value: 
 export function compareText(metric: Metric, period: Period, kind: "money" | "quantity" | "orders"): { text: string; direction: "up" | "down" | null } {
   // The previous total is short of the rows that had no price then: say so instead of a percent (or 「기록 없음」, which would be false).
   if (metric.previousIncomplete) return { text: `직전 ${period}일에 단가 없는 기록이 있어 비교하지 않음`, direction: null };
+  // 2.0 I-5 (SB-ERP-S09-1440-negative 2번): the net revenue of the previous period can be below 0 (returns are taken off at their own time). Then no percent can be worked out
+  // and the server sends none; the line says why instead of 「기록 없음」, which would be false.
+  if (metric.changePercent === null && kind === "money" && metric.previous < 0) {
+    return { text: `직전 ${period}일 매출이 0원 이하라 비교하지 않습니다`, direction: null };
+  }
   if (metric.changePercent === null) return { text: `직전 ${period}일 기록 없음`, direction: null };
   const previous = formatMetricValue(kind, metric.previous);
   if (metric.value === metric.previous) return { text: `직전 ${period}일과 같음 (${previous})`, direction: null };
@@ -308,12 +317,13 @@ export function compareText(metric: Metric, period: Period, kind: "money" | "qua
 
 // The caption under the KPI row (ADMIN, SALES): the rule of the amounts and what was left out for lack of a price (Decisions 167).
 export function excludedCaption(excluded: Excluded | null): string {
-  const base = "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함.";
+  const base = "금액은 출고 · 입고 시각 기준이고 반품은 반품 시각에 차감합니다. 부가세 별도 계산 안 함.";
   if (!excluded) return base;
   const parts: string[] = [];
   if (excluded.shipped > 0) parts.push(`출고 ${formatCount(excluded.shipped)}건`);
   if (excluded.received > 0) parts.push(`입고 ${formatCount(excluded.received)}건`);
-  return parts.length === 0 ? base : `${base} 단가가 없는 ${parts.join("·")}은 빠졌습니다.`;
+  if (excluded.returned > 0) parts.push(`반품 ${formatCount(excluded.returned)}건`);
+  return parts.length === 0 ? base : `${base} 단가가 없는 ${parts.join(" · ")}은 빠졌습니다.`;
 }
 
 export function trendTitle(period: Period, money: boolean): string {
@@ -330,6 +340,24 @@ export function niceAxis(max: number, steps = 4): { top: number; ticks: number[]
   const step = Math.max(1, ([1, 2, 2.5, 5, 10].find((factor) => factor * power >= raw) ?? 10) * power);
   const count = Math.ceil(max / step);
   return { top: count * step, ticks: Array.from({ length: count + 1 }, (_, index) => index * step) };
+}
+
+// The y axis when a value can be below 0 (2.0 I-5, 순매출 of a bucket with more returns than shipments; SB-ERP-S09-1440-negative 4번): the lower limit follows the
+// smallest value (a round step below it) instead of being cut at 0, and the 0 line stays one of the ticks. With no value below 0 this is niceAxis (bottom 0).
+// Only where the gridlines sit is chosen here; no value is changed.
+export function niceDomain(min: number, max: number, steps = 4): { bottom: number; top: number; ticks: number[] } {
+  if (min >= 0) {
+    const axis = niceAxis(max, steps);
+    return { bottom: 0, top: axis.top, ticks: axis.ticks };
+  }
+  const high = Math.max(0, max);
+  const raw = (high - min) / steps;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = Math.max(1, ([1, 2, 2.5, 5, 10].find((factor) => factor * power >= raw) ?? 10) * power);
+  const bottom = Math.floor(min / step) * step;
+  const top = Math.max(Math.ceil(high / step) * step, 0);
+  const count = Math.round((top - bottom) / step);
+  return { bottom, top, ticks: Array.from({ length: count + 1 }, (_, index) => bottom + index * step) };
 }
 
 export function isQuiet(trend: Trend): boolean {

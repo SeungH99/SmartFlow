@@ -191,10 +191,84 @@ test("parsed values are camel-cased copies of the documented fields", () => {
   assert.equal(detail.version, 2);
   assert.equal(detail.shippedAt, null);
   assert.equal(detail.confirmedAt, "2026-12-02T10:00:00Z");
-  assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3, shippedQuantity: 0, unitPrice: null, lineAmount: null }]);
+  assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3, shippedQuantity: 0, returnedQuantity: 0, unitPrice: null, lineAmount: null }]);
   // 2.0 I-3, I-4: a body from before shipments and closing existed reads as no shipments and no close.
   assert.deepEqual([detail.shipments, detail.closedAt, detail.closedBy, detail.closeNote], [[], null, null, null]);
   assert.deepEqual(parseShipBatch({ orders: [{ id: "o-1", version: 4 }] }), [{ id: "o-1", version: 4 }]);
+});
+
+// 2.0 I-5: the returns of an order, what each line has given back, and the RETURN movement.
+const returnedDetail = {
+  ...orderDetail,
+  status: "SHIPPED",
+  shipped_at: "2026-12-02T11:00:00Z",
+  lines: [{ id: "66666666-6666-4666-8666-666666666666", product, quantity: 3, shipped_quantity: 3, returned_quantity: 2 }],
+  returns: [
+    {
+      id: "77777777-7777-4777-8777-777777777777",
+      return_no: "RT-2026-000001",
+      created_at: "2026-12-02T12:00:00Z",
+      reason: "DEFECT_DAMAGE",
+      note: null,
+      created_by: { user_id: "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11", display_name: "이하준" },
+      lines: [{ line_id: "66666666-6666-4666-8666-666666666666", product, quantity: 2 }],
+    },
+  ],
+};
+
+test("an order detail reads its returns and what each line has given back, and a body from before returns has none", () => {
+  const detail = parseOrderDetail(clone(returnedDetail));
+  assert.equal(detail.lines[0].returnedQuantity, 2);
+  assert.deepEqual(detail.returns, [
+    {
+      id: "77777777-7777-4777-8777-777777777777",
+      returnNo: "RT-2026-000001",
+      createdAt: "2026-12-02T12:00:00Z",
+      reason: "DEFECT_DAMAGE",
+      note: null,
+      createdBy: { userId: "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11", displayName: "이하준" },
+      lines: [{ lineId: "66666666-6666-4666-8666-666666666666", product, quantity: 2 }],
+    },
+  ]);
+  const old = parseOrderDetail(clone(orderDetail));
+  assert.deepEqual(old.returns, []);
+  assert.equal(old.lines[0].returnedQuantity, 0);
+});
+
+test("a return that cannot be read, or one line that gave back more than it shipped, makes the whole body unreadable", () => {
+  const more = clone(returnedDetail);
+  more.lines[0].returned_quantity = 4;
+  assert.equal(parseOrderDetail(more), null);
+  for (const mutate of [
+    (body) => { body.returns[0].reason = "SOMETHING"; },
+    (body) => { body.returns[0].return_no = 5; },
+    (body) => { body.returns[0].created_at = "yesterday"; },
+    (body) => { body.returns[0].note = 3; },
+    (body) => { body.returns[0].lines = [{ line_id: "x", quantity: -1, product }]; },
+    (body) => { body.returns = "none"; },
+  ]) {
+    const body = clone(returnedDetail);
+    mutate(body);
+    assert.equal(parseOrderDetail(body), null);
+  }
+});
+
+test("a RETURN movement is a type of its own and names its return in the source; other sources are unchanged", () => {
+  const row = {
+    ...orderMovementRow,
+    type: "RETURN",
+    on_hand_delta: 2,
+    reserved_delta: 0,
+    source: { type: "SALES_ORDER", order_id: "o-1", order_line_id: "l-1", order_no: "SO-2026-000001", return_id: "r-1", return_no: "RT-2026-000001" },
+  };
+  const parsed = parseStockMovementPage({ count: 1, next_cursor: null, previous_cursor: null, results: [row] }).results[0];
+  assert.equal(parsed.type, "RETURN");
+  assert.deepEqual(parsed.source, { type: "SALES_ORDER", orderId: "o-1", orderLineId: "l-1", orderNo: "SO-2026-000001", returnId: "r-1", returnNo: "RT-2026-000001" });
+  assert.deepEqual(parseStockMovementPage(movementPage).results[1].source.returnNo, undefined);
+  // A return number without its id (or the other way round) is not the documented shape.
+  const half = clone(row);
+  delete half.source.return_id;
+  assert.equal(parseStockMovementPage({ count: 1, next_cursor: null, previous_cursor: null, results: [half] }), null);
 });
 
 // 1.0 기능 4: the customer of an order and the rows of the customer screen.
@@ -406,6 +480,13 @@ const table = [
     recheck: cell("business-conflict", true, false, true, "reread"),
   },
   {
+    // 2.0 I-5: a return asked for more than a line could still give back. Like the ship, the check (a resend) gets the stored 409 back: nothing was returned, so it is settled.
+    row: "409 RETURN_EXCEEDS_RETURNABLE",
+    results: [problem(409, "RETURN_EXCEEDS_RETURNABLE", { returnReturnable: [{ lineId: "l-1", returnable: 3 }] })],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
     row: "403 AUTH_REQUIRED",
     results: [problem(403, "AUTH_REQUIRED")],
     first: cell("session-expired", true, false, false, "login"),
@@ -507,6 +588,7 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     // 2.0 I-4: a ship leaves PARTIALLY_SHIPPED after the second partial shipment as well, so the status cannot say whether it took effect: the check resends.
     ship: ["출고", "POST", "orders/o-1/ship/", "resend", false, "order-detail"],
     "close-remaining": ["잔량 취소", "POST", "orders/o-1/close-remaining/", "resend", false, "order-detail"],
+    return: ["반품", "POST", "orders/o-1/return/", "resend", false, "order-detail"],
     "ship-batch": ["출고", "POST", "orders/ship-batch/", "resend", false, "orders"],
     cancel: ["확정 취소", "POST", "orders/o-1/cancel/", "read-order", false, "order-detail"],
     "draft-delete": ["초안 삭제", "DELETE", "orders/o-1/", "resend", false, "orders"],
@@ -527,6 +609,7 @@ test("the action table carries the titles, paths, check kind and marks of the fi
   // 2.0 I-4 (E2-9): the ship and the close-remaining are checked by resending, so they read no status.
   assert.equal(writeActions.ship.doneStatuses, undefined);
   assert.equal(writeActions["close-remaining"].doneStatuses, undefined);
+  assert.equal(writeActions.return.doneStatuses, undefined);
   assert.deepEqual(writeActions.cancel.doneStatuses, ["CANCELLED"]);
   assert.equal(writeActions["draft-update"].doneStatuses, undefined);
   assert.equal(writeActions.ship.path("a/b"), "orders/a%2Fb/ship/");
