@@ -168,7 +168,7 @@ CUSTOMER_IMPORT = ImportSpec(
     columns=CUSTOMER_IMPORT_COLUMNS,
     key_field="name",
     key_header="이름",
-    key_label="이름",
+    taken_label="거래처",
     read_body=lambda data: read_customer_body(data, creating=True),
     existing_keys=_existing_names,
     create_all=lambda organization_id, items: services.create_customers(organization_id, items),

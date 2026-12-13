@@ -237,7 +237,7 @@ PRODUCT_IMPORT = ImportSpec(
     columns=PRODUCT_IMPORT_COLUMNS,
     key_field="sku",
     key_header="SKU",
-    key_label="SKU",
+    taken_label="SKU",
     read_body=lambda data: read_product_body(data, creating=True),
     existing_keys=_existing_skus,
     create_all=lambda organization_id, items: services.create_products(organization_id, items),

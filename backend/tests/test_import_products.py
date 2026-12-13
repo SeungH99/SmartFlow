@@ -163,7 +163,7 @@ def test_existing_sku_is_a_row_error_whatever_the_case_or_spaces_and_other_orgs_
 
     assert body["error_count"] == 1
     assert body["errors"][0]["field"] == "4행 SKU"
-    assert body["errors"][0]["message"] == "이미 등록된 SKU입니다."
+    assert body["errors"][0]["message"] == "이미 등록된 SKU입니다(MUG-350-CR)"
 
 
 def test_duplicate_sku_inside_the_file_flags_the_later_row(admin):
@@ -173,8 +173,8 @@ def test_duplicate_sku_inside_the_file_flags_the_later_row(admin):
     body = dry(browser, token, make_xlsx(rows)).json()
 
     assert [(error["row"], error["message"]) for error in body["errors"]] == [
-        (3, "2행과 중복입니다."),
-        (4, "2행과 중복입니다."),
+        (3, "파일 안에서 겹칩니다(2행과 같음)"),
+        (4, "파일 안에서 겹칩니다(2행과 같음)"),
     ]
 
 
@@ -557,7 +557,7 @@ def test_apply_with_any_row_error_applies_nothing_and_stores_no_key(admin, evide
     response = apply(browser, token, make_xlsx(rows))
 
     problem = assert_problem(response, 400, "INVALID_INPUT")
-    assert problem["errors"] == [{"field": "5행 SKU", "message": "이미 등록된 SKU입니다."}]
+    assert problem["errors"] == [{"field": "5행 SKU", "message": "이미 등록된 SKU입니다(MUG-350-CR)"}]
     assert (problem["error_count"], problem["row_count"]) == (1, 4)
     assert counts() == before
     evidence(

@@ -95,7 +95,7 @@ def test_names_are_case_sensitive_so_abc_and_abc_lowercase_both_import(admin):
 
     assert apply(browser, token, make_xlsx(rows, headers=CUSTOMER_HEADERS)).status_code == 201
     again = dry(browser, token, make_xlsx([["ABC상사", None, None]], headers=CUSTOMER_HEADERS)).json()
-    assert [(e["field"], e["message"]) for e in again["errors"]] == [("2행 이름", "이미 등록된 이름입니다.")]
+    assert [(e["field"], e["message"]) for e in again["errors"]] == [("2행 이름", "이미 등록된 거래처입니다(ABC상사)")]
 
 
 def test_existing_and_repeated_names_are_row_errors_and_other_orgs_do_not_count(admin):
@@ -110,8 +110,8 @@ def test_existing_and_repeated_names_are_row_errors_and_other_orgs_do_not_count(
     body = dry(browser, token, make_xlsx(rows, headers=CUSTOMER_HEADERS)).json()
 
     assert [(error["row"], error["message"]) for error in body["errors"]] == [
-        (3, "이미 등록된 이름입니다."),
-        (5, "4행과 중복입니다."),
+        (3, "이미 등록된 거래처입니다(해든유통(가상))"),
+        (5, "파일 안에서 겹칩니다(4행과 같음)"),
     ]
 
 

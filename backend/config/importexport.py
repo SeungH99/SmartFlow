@@ -420,7 +420,7 @@ class ImportSpec:
     columns: tuple
     key_field: str  # 파일 안 중복과 기존 데이터 겹침을 보는 본문 키
     key_header: str  # 그 오류를 붙일 열 머리글
-    key_label: str  # 오류 문구의 낱말(SKU, 이름)
+    taken_label: str  # 이미 있는 값의 오류 문구에 쓰는 낱말(SKU, 거래처)
     read_body: object  # (dict) -> 검증을 마친 값 dict. 문제가 있으면 InvalidInput(JSON Pointer)
     existing_keys: object  # (org_id, keys) -> 이미 있는 키의 집합
     create_all: object  # (org_id, [values]) -> 한 번에 만든다(기존 쓰기 서비스의 묶음 버전). 이미 있으면 DeterministicConflict
@@ -458,13 +458,13 @@ def check_stored_state(organization_id, rows, spec):
     for number, values in rows:
         key = values[spec.key_field]
         if key in first_seen:
-            errors.append(_row_error(number, spec.key_header, f"{first_seen[key]}행과 중복입니다."))
+            errors.append(_row_error(number, spec.key_header, f"파일 안에서 겹칩니다({first_seen[key]}행과 같음)"))
         else:
             first_seen[key] = number
     if first_seen:
         taken = spec.existing_keys(organization_id, list(first_seen))
         for key in sorted(taken, key=first_seen.__getitem__):
-            errors.append(_row_error(first_seen[key], spec.key_header, f"이미 등록된 {spec.key_label}입니다."))
+            errors.append(_row_error(first_seen[key], spec.key_header, f"이미 등록된 {spec.taken_label}입니다({key})"))
     return sorted(errors, key=lambda error: (error["row"], error["column"]))
 
 

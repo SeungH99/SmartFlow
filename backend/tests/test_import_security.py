@@ -106,9 +106,10 @@ def test_a_member_with_an_absurd_compression_ratio_is_refused_even_under_the_cap
 def test_total_unpacked_size_is_capped_across_members():
     members = {f"xl/worksheets/part{index}.xml": os.urandom(7 * 1024 * 1024) for index in range(3)}
     output = io.BytesIO()
+    source = zipfile.ZipFile(io.BytesIO(base()))
     with zipfile.ZipFile(output, "w", zipfile.ZIP_STORED) as archive:
-        for info in zipfile.ZipFile(io.BytesIO(base())).infolist():
-            archive.writestr(info.filename, zipfile.ZipFile(io.BytesIO(base())).read(info))
+        for info in source.infolist():
+            archive.writestr(info.filename, source.read(info))
         for name, body in members.items():
             archive.writestr(name, body)
 
