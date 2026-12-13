@@ -300,7 +300,7 @@ def _inspect_zip(data):
     """openpyxl에 넘기기 전에 zip 구조를 본다(압축 폭탄, 매크로, 외부 연결, XML 엔티티)."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError, EOFError):
         raise file_error("엑셀 파일을 읽을 수 없습니다. 손상된 파일일 수 있습니다.") from None
     with archive:
         infos = archive.infolist()
@@ -331,7 +331,7 @@ def _inspect_zip(data):
                 continue
             try:
                 body = archive.read(info)
-            except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError):
+            except Exception:  # noqa: BLE001 - 깨진 압축 스트림(zlib.error), 지원하지 않는 압축 방식, CRC 불일치는 모두 읽을 수 없는 파일이다.
                 raise file_error("엑셀 파일을 읽을 수 없습니다. 손상된 파일일 수 있습니다.") from None
             if body[:2] in (b"\xff\xfe", b"\xfe\xff") or body[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff") or b"\x00" in body[:4]:
                 raise file_error("지원하지 않는 XML 인코딩이 들어 있는 파일입니다.")

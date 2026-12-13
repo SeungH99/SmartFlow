@@ -49,6 +49,7 @@ test("summary and result sentences", () => {
   assert.deepEqual(previewSummary(importConfigs.products, preview(62, 0)), {
     ok: false, lead: "오류 62개", rest: " · 데이터 120행 · 아무것도 등록하지 않았습니다. 고친 파일을 다시 올려 주세요.",
   });
+  assert.equal(previewSummary(importConfigs.products, preview(62, 0), true).rest, " · 데이터 120행 · 아무것도 등록하지 않았습니다.");
   assert.equal(createdTitle(importConfigs.products, 120), "상품 120개를 등록했습니다");
   assert.equal(createdTitle(importConfigs.customers, 23), "거래처 23곳을 등록했습니다");
   assert.equal(conflictSentences.products.title, "다른 곳에서 같은 SKU가 먼저 등록됐습니다");

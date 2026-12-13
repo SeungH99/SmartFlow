@@ -4,6 +4,7 @@ import { useContext, useEffect, useId, useRef, useState, type ChangeEvent, type 
 import { CircleCheck, CircleX, X } from "lucide-react";
 import { SupportInfo } from "@/components/access-state";
 import { useShell } from "@/components/app-shell/shell-context";
+import { KoreaTime } from "@/components/data/time";
 import { Icon } from "@/components/icon";
 import { InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -63,7 +64,7 @@ type Notice =
   | { kind: "file"; title: string; body: string; requestId?: string; code?: string; status?: number }
   // 검사를 서버에 보내지 못했거나 답이 오지 않았다(읽기라 같은 파일을 다시 검사해도 된다).
   | { kind: "check-lost"; notSent: boolean }
-  | { kind: "write"; write: "csrf-failed" | "storage-busy" | "not-sent" | "rejected" | "access-denied"; problem?: Problem; requestId?: string };
+  | { kind: "write"; write: "csrf-failed" | "storage-busy" | "not-sent" | "rejected" | "access-denied"; problem?: Problem; requestId?: string; at: number };
 
 type Props = {
   kind: ImportKind;
@@ -164,7 +165,7 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
         setStage("select");
         return;
       }
-      setNotice({ kind: "write", write: problem.status === 403 ? "access-denied" : "rejected", problem, requestId: problem.requestId });
+      setNotice({ kind: "write", write: problem.status === 403 ? "access-denied" : "rejected", problem, requestId: problem.requestId, at: Date.now() });
       setStage("select");
       return;
     }
@@ -223,12 +224,12 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
           setStage("checked");
           return;
         }
-        setNotice({ kind: "write", write: "rejected", problem, requestId });
+        setNotice({ kind: "write", write: "rejected", problem, requestId, at: Date.now() });
         setStage("checked");
         return;
       }
       case "business-conflict":
-        setNotice({ kind: "write", write: "rejected", problem, requestId });
+        setNotice({ kind: "write", write: "rejected", problem, requestId, at: Date.now() });
         setStage("conflict");
         return;
       case "session-expired":
@@ -236,11 +237,11 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
         setStage("checked");
         return;
       case "csrf-failed":
-        setNotice({ kind: "write", write: "csrf-failed", problem, requestId });
+        setNotice({ kind: "write", write: "csrf-failed", problem, requestId, at: Date.now() });
         setStage("checked");
         return;
       case "storage-busy":
-        setNotice({ kind: "write", write: "storage-busy", problem, requestId });
+        setNotice({ kind: "write", write: "storage-busy", problem, requestId, at: Date.now() });
         setStage("checked");
         return;
       case "not-sent":
@@ -250,7 +251,7 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
           setStage("unconfirmed");
           return;
         }
-        setNotice({ kind: "write", write: "not-sent" });
+        setNotice({ kind: "write", write: "not-sent", at: Date.now() });
         setStage("checked");
         return;
       case "unconfirmed":
@@ -259,12 +260,12 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
         setStage("unconfirmed");
         return;
       case "access-denied":
-        setNotice({ kind: "write", write: "access-denied", problem, requestId });
+        setNotice({ kind: "write", write: "access-denied", problem, requestId, at: Date.now() });
         setStage("checked");
         return;
       default:
         // 키 충돌이나 표에 없는 4xx. 서버가 일을 하기 전에 답했다.
-        setNotice({ kind: "write", write: "rejected", problem, requestId });
+        setNotice({ kind: "write", write: "rejected", problem, requestId, at: Date.now() });
         setStage(phase === "recheck" ? "unconfirmed" : "checked");
     }
   }
@@ -292,7 +293,7 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
             : stage === "unconfirmed" ? "3 / 3 · 결과 미확정"
               : "3 / 3 · 등록 결과";
 
-  const summary = preview ? previewSummary(config, preview) : null;
+  const summary = preview ? previewSummary(config, preview, narrow) : null;
   const overflow = preview ? errorOverflowNote(preview) : null;
   const canApply = stage === "checked" && !!preview && preview.errorCount === 0 && preview.createCount > 0 && !!file;
   const selecting = stage === "select" || stage === "reading";
@@ -307,7 +308,8 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
           ? "등록하는 중입니다"
           : "";
 
-  const alert = notice && (
+  // 409 IMPORT_CONFLICT는 아래 conflictBlock이 알림이다(같은 notice에서 요청 ID와 시각만 읽는다).
+  const alert = notice && stage !== "conflict" && (
     <NoticeAlert
       notice={notice}
       alertRef={alertRef}
@@ -319,10 +321,11 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
 
   const fileRow = showFileRow && (
     <div className="flex flex-col gap-2">
-      <label htmlFor={ids.file} className="text-label text-muted">
+      {/* 파일을 고른 뒤에는 버튼과 파일 이름이 자리를 대신하므로 라벨은 읽는 이에게만 남긴다. */}
+      <label htmlFor={ids.file} className={selecting ? "text-label text-muted" : "sr-only"}>
         파일
       </label>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 max-md:flex-nowrap">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 max-md:flex-col max-md:items-stretch max-md:gap-y-3">
         <FileInput
           id={ids.file}
           accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -331,10 +334,10 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
           disabled={applying}
           aria-describedby={ids.hint}
           onChange={onPick}
-          className="max-md:flex-none"
+          className="max-md:w-full max-md:[&>[data-slot=file-input-face]]:w-full"
         />
         {file && (
-          <span data-slot="import-file-name" className="min-w-0 truncate text-body text-default" title={file.name}>
+          <span data-slot="import-file-name" className="min-w-0 truncate text-body text-strong" title={file.name}>
             {file.name}
             {stage !== "select" && stage !== "reading" && <span className="text-muted">{` · ${formatFileSize(file.size)}`}</span>}
           </span>
@@ -346,9 +349,9 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
             {importHint}
           </p>
           <p className="text-caption text-muted">
-            <Button asChild variant="ghost" size="sm" className="-ml-2 inline-flex">
-              <a href={templatePath(orgId, kind)}>양식 받기</a>
-            </Button>
+            <a href={templatePath(orgId, kind)} className="inline-flex min-h-5.5 items-center pointer-coarse:min-h-11 max-md:min-h-11">
+              양식 받기
+            </a>
             <span className="ml-1">{templateColumnsNote(config)}</span>
           </p>
         </>
@@ -381,9 +384,9 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
               <TableBody>
                 {preview.errors.map((error, index) => (
                   <TableRow key={`${error.row}-${error.column}-${index}`}>
-                    <TableCell className="text-right tabular-nums">{error.row}</TableCell>
-                    <TableCell>{error.column || "-"}</TableCell>
-                    <TableCell className="whitespace-normal">{error.message}</TableCell>
+                    <TableCell className="h-9 text-right tabular-nums">{error.row}</TableCell>
+                    <TableCell className="h-9">{error.column || "-"}</TableCell>
+                    <TableCell className="h-9">{error.message}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -417,7 +420,14 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
         data-slot="import-conflict"
         title={conflictSentences[kind].title}
         actions={<Button size="sm" onClick={restart}>처음으로</Button>}
-        meta={notice?.kind === "write" ? <RequestMeta requestId={notice.requestId} code="IMPORT_CONFLICT" status={409} /> : undefined}
+        meta={
+          notice?.kind === "write" ? (
+            <RequestMeta requestId={notice.requestId} code="IMPORT_CONFLICT" status={409}>
+              {notice.requestId ? " · " : ""}
+              <KoreaTime value={notice.at} style="seconds" />
+            </RequestMeta>
+          ) : undefined
+        }
       >
         {conflictSentences[kind].body}
       </InlineAlert>
@@ -466,7 +476,7 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
   );
 
   const cancelButton = (
-    <Button type="button" onClick={requestClose} aria-disabled={applying || undefined} className={narrow ? "w-24 flex-none" : undefined}>
+    <Button type="button" onClick={requestClose} aria-disabled={applying || undefined} className={narrow ? "min-w-0 flex-1" : undefined}>
       취소
     </Button>
   );
@@ -484,7 +494,7 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
     </Button>
   );
   const closeButton = (
-    <Button ref={closeRef} type="button" onClick={requestClose} className={narrow ? "min-w-0 flex-1" : "min-w-24"}>
+    <Button ref={closeRef} type="button" variant="primary" onClick={requestClose} className={narrow ? "min-w-0 flex-1" : "min-w-24"}>
       닫기
     </Button>
   );
@@ -520,7 +530,7 @@ export function ImportDialog({ kind, open, onOpenChange, onCloseAutoFocus, onImp
 
   return (
     <Dialog open={open} onOpenChange={guard}>
-      <DialogContent data-slot="import-dialog" className="max-w-175" onEscapeKeyDown={escape} onCloseAutoFocus={onCloseAutoFocus}>
+      <DialogContent data-slot="import-dialog" className="max-w-160" onEscapeKeyDown={escape} onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{config.title}</DialogTitle>
           <DialogDescription className="text-muted">{importSubtitle}</DialogDescription>

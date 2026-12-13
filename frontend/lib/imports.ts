@@ -127,14 +127,15 @@ export function errorOverflowNote(preview: ImportPreview): string | null {
   return `오류 ${preview.errorCount}개 중 ${preview.errors.length}개까지 표시합니다 · 외 ${preview.errorCount - preview.errors.length}개`;
 }
 
-export function previewSummary(config: ImportConfig, preview: ImportPreview): { ok: boolean; lead: string; rest: string } {
+// narrow: 390px의 시트는 한 줄이 짧아 「고친 파일을 다시 올려 주세요」를 뺀다(SB-ERP-S18-390).
+export function previewSummary(config: ImportConfig, preview: ImportPreview, narrow = false): { ok: boolean; lead: string; rest: string } {
   if (preview.errorCount === 0) {
     return { ok: true, lead: "오류 없음", rest: ` · ${config.noun} ${preview.createCount}${config.unit}${objectParticle(config.unit)} 등록할 수 있습니다.` };
   }
   return {
     ok: false,
     lead: `오류 ${preview.errorCount}개`,
-    rest: ` · 데이터 ${preview.rowCount}행 · 아무것도 등록하지 않았습니다. 고친 파일을 다시 올려 주세요.`,
+    rest: ` · 데이터 ${preview.rowCount}행 · 아무것도 등록하지 않았습니다.${narrow ? "" : " 고친 파일을 다시 올려 주세요."}`,
   };
 }
 

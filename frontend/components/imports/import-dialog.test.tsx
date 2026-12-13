@@ -260,6 +260,8 @@ describe("3 / 3 등록", () => {
     expect(within(dialog()).queryByRole("button", { name: "등록" })).toBeNull();
     const close = button("닫기");
     expect(document.activeElement).toBe(close);
+    // [닫기]가 이 단계의 accent 버튼이다(SB-ERP-S18-1440-result 2번).
+    expect(close.className).toContain("bg-accent");
     expect(onImported).not.toHaveBeenCalled();
     await user.click(close);
     expect(onImported).toHaveBeenCalledWith({ kind: "products", createdCount: 120 });
@@ -275,6 +277,10 @@ describe("3 / 3 등록", () => {
     expect(within(alert).getByText("다른 곳에서 같은 SKU가 먼저 등록됐습니다")).toBeTruthy();
     expect(alert.textContent).toContain("파일의 SKU 중 일부를 방금 다른 사람이 등록했습니다. 아무것도 등록하지 않았습니다. 처음부터 다시 올려 주세요.");
     expect(alert.textContent).toContain("req-1");
+    // 요청 ID 뒤에 알림이 쓰인 시각(초까지)이 붙는다.
+    expect(alert.textContent).toMatch(/요청 ID req-1 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
+    // 같은 일을 알리는 알림은 하나뿐이다(일반 거절 알림이 겹쳐 나오지 않는다).
+    expect(document.querySelectorAll("[data-tone]")).toHaveLength(1);
     expect(document.activeElement).toBe(alert);
     expect(within(dialog()).getByText("3 / 3 · 등록 결과")).toBeTruthy();
     expect((button("등록") as HTMLButtonElement).disabled).toBe(true);
@@ -414,10 +420,28 @@ describe("닫기와 390px", () => {
     expect(document.querySelector("[data-slot=file-input-face]")!.className).toContain("max-md:min-h-11");
     await pick(user);
     await waitFor(() => expect(within(sheet as HTMLElement).getByText("2 / 3 · 검증 결과")).toBeTruthy());
+    // 390px는 파일 선택 버튼이 전폭이고 [취소]와 [등록]이 같은 폭이다.
+    expect(document.querySelector("[data-slot=file-input]")!.className).toContain("max-md:w-full");
+    expect(within(sheet as HTMLElement).getByRole("button", { name: "취소" }).className).toContain("flex-1");
     await user.click(within(sheet as HTMLElement).getByRole("button", { name: "등록" }));
     const done = await waitFor(() => alertOf("import-done")!);
     // 390px의 성공 알림은 한 문장이다(SB-ERP-S18-390).
     expect(done.textContent).toContain("상품 목록에서 확인할 수 있습니다.");
     expect(done.textContent).not.toContain("재고는 입고");
+    // 하단 바에는 [닫기]만 남는다(머리의 X 아이콘 버튼과 따로).
+    const footerClose = within(sheet.querySelector(".bottom-bar") as HTMLElement).getByRole("button", { name: "닫기" });
+    expect(footerClose.className).toContain("bg-accent");
+  });
+
+  test("390px의 오류 요약은 한 줄을 줄여 「고친 파일을 다시 올려 주세요」를 뺀다", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false, onchange: null,
+    }));
+    const user = userEvent.setup();
+    route = () => ok(previewBody("products", { create_count: 0, error_count: 62, errors: errorRows(2) }));
+    mount();
+    await pick(user);
+    await waitFor(() => expect(document.querySelector("[data-slot=import-summary]")).toBeTruthy());
+    expect(document.querySelector("[data-slot=import-summary]")!.textContent).toBe("오류 62개 · 데이터 120행 · 아무것도 등록하지 않았습니다.");
   });
 });

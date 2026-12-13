@@ -130,6 +130,18 @@ def test_a_member_whose_declared_size_lies_cannot_unpack_more_than_declared():
     assert "읽을 수 없습니다" in rejected(forged)
 
 
+def test_a_corrupt_compressed_stream_is_a_400_not_a_500(admin):
+    data = base()
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    info = archive.getinfo(sheet_xml_name(data))
+    start = info.header_offset + 30 + len(info.filename.encode("utf-8")) + len(info.extra)
+    corrupt = bytearray(data)
+    for index in range(start, start + 12):
+        corrupt[index] ^= 0xFF
+
+    over_http(admin, bytes(corrupt))
+
+
 def test_encrypted_members_are_refused():
     forged = patch_central_directory(base(), 8, "<H", 0x1)
 

@@ -134,6 +134,14 @@ export class ApiClient {
     return (await expectOk(response, `${method.toUpperCase()} ${path}`)) as T;
   }
 
+  // 가져오기(2.0 I-9)의 multipart 업로드를 그대로 보낸다(경로는 조직 아래). 응답을 가공하지 않고 돌려줘 상태 코드를 시험이 본다.
+  async uploadFile(path: string, file: { name: string; mimeType: string; buffer: Buffer }, options: { key?: string } = {}): Promise<APIResponse> {
+    return this.context.post(this.orgPath(path), {
+      headers: { "X-CSRFToken": await this.csrfToken(), ...(options.key ? { "Idempotency-Key": options.key } : {}) },
+      multipart: { file },
+    });
+  }
+
   // ---- 읽기 ----
 
   // SKU 앞부분으로 좁힌 재고 잔고. 조직의 상품 수가 적으므로 한 쪽(최대 100행)만 읽는다.
