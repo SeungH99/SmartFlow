@@ -18,6 +18,14 @@ import {
   historyContent,
   historyKindLabel,
   parseUuidParam,
+  receiptFromPoHref,
+  remainingHelp,
+  exceedsRemainingMessage,
+  unitCostFilledHelp,
+  historyReceiptText,
+  poReceiptFlashKey,
+  savePoReceiptFlash,
+  takePoReceiptFlash,
 } from "../lib/purchasing.ts";
 
 const line = (key, quantityText, costText, sku = "A-1") => ({ key, productId: `p-${key}`, sku, name: `상품 ${key}`, quantityText, costText });
@@ -128,4 +136,51 @@ test("?from= 값은 UUID 모양일 때만 쓴다", () => {
   assert.equal(parseUuidParam("0F8FAD5B-D9CB-469F-A165-70867728950E"), "0f8fad5b-d9cb-469f-a165-70867728950e");
   assert.equal(parseUuidParam("x"), null);
   assert.equal(parseUuidParam(undefined), null);
+});
+
+// 2.0 I-7 (S04 발주에서 입고)
+test("S16의 [입고 등록]은 발주 id를 쿼리로 담아 S04를 연다", () => {
+  assert.equal(receiptFromPoHref("org 1", "po/1"), "/o/org%201/receipts/new?purchase_order=po%2F1");
+});
+
+test("S04의 칸 문장은 서버 값(잔량, 발주, 입고 누계, 단가)만 쓴다", () => {
+  assert.equal(remainingHelp({ quantity: 300, receivedQuantity: 150, remainingQuantity: 150 }), "이 품목의 발주 잔량은 150개입니다(발주 300 · 입고 누계 150).");
+  assert.equal(exceedsRemainingMessage(1500), "발주 잔량 1,500개를 넘을 수 없습니다");
+  assert.equal(unitCostFilledHelp(3500), "이 발주의 단가 3,500원이 채워졌습니다. 값을 바꿀 수 있고, 비우면 발주 단가를 씁니다.");
+});
+
+test("이력의 입고 행은 구분 「입고」이고 내용은 SKU와 수량이다", () => {
+  assert.equal(historyKindLabel("RECEIVED"), "입고");
+  assert.equal(historyReceiptText({ sku: "CNT-GLS-1L", quantity: 1500 }), "CNT-GLS-1L 1,500개");
+  assert.equal(historyContent({ kind: "RECEIVED", note: null, receipt: { sku: "A-1", quantity: 3 } }, { totalAmount: 0, lines: [] }), "A-1 3개");
+});
+
+function memoryStorage() {
+  const map = new Map();
+  return { getItem: (key) => (map.has(key) ? map.get(key) : null), setItem: (key, value) => map.set(key, value), removeItem: (key) => map.delete(key), map };
+}
+const flash = { userId: "u-1", orgId: "o-1", purchaseOrderId: "po-1", receiptNo: "RC-2026-000001", sku: "A-1", quantity: 5, remaining: 3, status: "PARTIALLY_RECEIVED", savedAt: 1_000_000 };
+const who = { userId: "u-1", orgId: "o-1", purchaseOrderId: "po-1", now: 1_001_000 };
+
+test("입고 성공 쪽지는 그 발주의 상세에서 한 번만 읽히고 지워진다", () => {
+  const storage = memoryStorage();
+  assert.equal(savePoReceiptFlash(storage, flash), true);
+  assert.deepEqual(takePoReceiptFlash(storage, who), flash);
+  assert.equal(storage.map.has(poReceiptFlashKey), false);
+  assert.equal(takePoReceiptFlash(storage, who), null);
+});
+
+test("다른 발주의 상세는 쪽지를 남겨 두고, 다른 사용자나 오래된 쪽지와 깨진 쪽지는 지운다", () => {
+  const storage = memoryStorage();
+  savePoReceiptFlash(storage, flash);
+  assert.equal(takePoReceiptFlash(storage, { ...who, purchaseOrderId: "po-2" }), null);
+  assert.equal(storage.map.has(poReceiptFlashKey), true);
+  assert.equal(takePoReceiptFlash(storage, { ...who, userId: "u-2" }), null);
+  assert.equal(storage.map.has(poReceiptFlashKey), false);
+  savePoReceiptFlash(storage, flash);
+  assert.equal(takePoReceiptFlash(storage, { ...who, now: flash.savedAt + 11 * 60 * 1000 }), null);
+  assert.equal(storage.map.has(poReceiptFlashKey), false);
+  storage.setItem(poReceiptFlashKey, "{broken");
+  assert.equal(takePoReceiptFlash(storage, who), null);
+  assert.equal(storage.map.has(poReceiptFlashKey), false);
 });

@@ -494,6 +494,13 @@ const table = [
     recheck: cell("business-conflict", true, false, true, "reread"),
   },
   {
+    // 2.0 I-7: a receipt linked to a purchase order line asked for more than the line had left. The check (a resend) gets the stored 409 back: nothing was received, so it is settled.
+    row: "409 PO_RECEIPT_EXCEEDS_REMAINING",
+    results: [problem(409, "PO_RECEIPT_EXCEEDS_REMAINING", { remaining: 90 })],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
     // 2.0 I-6: the stored 409 of a supplier name that was taken is replayed by the check like the first send: a refusal, nothing was saved, the form is free.
     row: "409 SUPPLIER_NAME_ALREADY_EXISTS",
     results: [problem(409, "SUPPLIER_NAME_ALREADY_EXISTS")],
@@ -785,5 +792,18 @@ test("a closed order reads when, by whom and the note of the close; the note may
   assert.equal(parseOrderDetail({ ...closed, close_note: null }).closeNote, null);
   for (const patch of [{ closed_at: "yesterday" }, { closed_by: { user_id: "u" } }, { close_note: 5 }]) {
     assert.equal(parseOrderDetail({ ...closed, ...patch }), null, JSON.stringify(patch));
+  }
+});
+
+// 2.0 I-7: a receipt linked to a purchase order line carries the order after it; one that is not linked has no such part.
+test("a linked receipt reads the purchase order part, an unlinked one has none, and an unreadable part is dropped without losing the receipt", () => {
+  assert.equal("purchaseOrder" in parseReceipt(receipt), false);
+  const purchaseOrder = { id: "po-1", po_no: "PO-2026-000035", status: "PARTIALLY_RECEIVED", version: 6, line: { id: "l-1", quantity: 300, received_quantity: 150, remaining_quantity: 150 } };
+  assert.deepEqual(parseReceipt({ ...receipt, purchase_order: purchaseOrder }).purchaseOrder, {
+    id: "po-1", poNo: "PO-2026-000035", status: "PARTIALLY_RECEIVED", version: 6, line: { id: "l-1", quantity: 300, receivedQuantity: 150, remainingQuantity: 150 },
+  });
+  for (const broken of [{ ...purchaseOrder, status: "NOPE" }, { ...purchaseOrder, line: { ...purchaseOrder.line, remaining_quantity: -1 } }, { ...purchaseOrder, line: null }, "po-1"]) {
+    const read = parseReceipt({ ...receipt, purchase_order: broken });
+    assert.ok(read && !("purchaseOrder" in read), JSON.stringify(broken));
   }
 });

@@ -29,6 +29,7 @@ export const problemCodes = [
   "CUSTOMER_NAME_ALREADY_EXISTS",
   "SUPPLIER_NAME_ALREADY_EXISTS",
   "PO_STATE_CONFLICT",
+  "PO_RECEIPT_EXCEEDS_REMAINING",
   "PRODUCT_HAS_RESERVATION",
   "PRODUCT_HAS_HISTORY",
   "PRODUCT_INACTIVE",
@@ -82,6 +83,9 @@ export type ShipRemaining = { lineId: string; remaining: number };
 // went over with the quantity that can still be returned now (the server's number).
 export type ReturnReturnable = { lineId: string; returnable: number };
 
+// 409 PO_RECEIPT_EXCEEDS_REMAINING (2.0 I-7): a receipt linked to a purchase order line asked for more than the line has left (someone received first). `remaining` is
+// the quantity the line has left now (the server's number).
+
 // ship-batch reports one StateConflict per order that did not match, in `conflicts`.
 export type BatchConflict = StateConflict & { id: string };
 
@@ -116,6 +120,7 @@ export type Problem =
   | (ProblemText & { code: "EXTERNAL_ORDER_NO_ALREADY_EXISTS"; existingOrder?: ExistingOrder })
   | (ProblemText & { code: "SHIP_QUANTITY_EXCEEDS_REMAINING"; shipRemaining?: ShipRemaining[] })
   | (ProblemText & { code: "RETURN_EXCEEDS_RETURNABLE"; returnReturnable?: ReturnReturnable[] })
+  | (ProblemText & { code: "PO_RECEIPT_EXCEEDS_REMAINING"; remaining?: number })
   | (ProblemText & {
       code: Exclude<
         ProblemCode,
@@ -130,6 +135,7 @@ export type Problem =
         | "EXTERNAL_ORDER_NO_ALREADY_EXISTS"
         | "SHIP_QUANTITY_EXCEEDS_REMAINING"
         | "RETURN_EXCEEDS_RETURNABLE"
+        | "PO_RECEIPT_EXCEEDS_REMAINING"
       >;
     });
 
@@ -339,6 +345,9 @@ export function parseProblem(status: number, body: unknown): Problem | null {
   if (body.code === "RETURN_EXCEEDS_RETURNABLE") {
     const returnReturnable = parseReturnReturnable(body.lines);
     return returnReturnable ? { code: body.code, ...text, returnReturnable } : { code: body.code, ...text };
+  }
+  if (body.code === "PO_RECEIPT_EXCEEDS_REMAINING") {
+    return isCount(body.remaining) ? { code: body.code, ...text, remaining: body.remaining } : { code: body.code, ...text };
   }
   if (body.code === "STOCK_CHANGED") {
     const stockChange = parseStockChange(body);

@@ -2,7 +2,7 @@
 // Pure and erasable TypeScript: node --test imports it directly (relative imports with the .ts extension, no enum).
 
 import { toApiQuery, type ListSchema, type ListState } from "./list-query.ts";
-import type { PurchaseOrderDetail, PurchaseOrderStatus, PurchaseOrderSummary, SupplierRow } from "./erp.ts";
+import type { PurchaseOrderDetail, PurchaseOrderEventKind, PurchaseOrderStatus, PurchaseOrderSummary, SupplierRow } from "./erp.ts";
 import { formatCount } from "./format.ts";
 import { parsePrice, parseRequiredPrice, priceMessages } from "./money.ts";
 import { parseQuantity } from "./quantity.ts";
@@ -297,15 +297,21 @@ export function poLeaveSummary(lineCount: number): string {
 }
 
 // 이력의 한 줄(SB-ERP-S16-1440-closed 7번): 구분, 내용. 숫자는 서버 값(합계, 잔량)이다.
-export function historyKindLabel(kind: "CREATED" | "ORDERED" | "CANCELLED" | "CLOSED"): string {
-  return { CREATED: "작성", ORDERED: "발주 확정", CANCELLED: "취소", CLOSED: "잔량 종료" }[kind];
+export function historyKindLabel(kind: PurchaseOrderEventKind): string {
+  return { CREATED: "작성", ORDERED: "발주 확정", RECEIVED: "입고", CANCELLED: "취소", CLOSED: "잔량 종료" }[kind];
+}
+
+// 입고 행의 내용은 입고 번호(링크로 그린다)가 앞에 오고 뒤는 「SKU n개」다(SB-ERP-S16-1440-partial 7번).
+export function historyReceiptText(receipt: { sku: string; quantity: number }): string {
+  return `${receipt.sku} ${formatCount(receipt.quantity)}개`;
 }
 
 export function historyContent(
-  event: { kind: "CREATED" | "ORDERED" | "CANCELLED" | "CLOSED"; note: string | null },
+  event: { kind: PurchaseOrderEventKind; note: string | null; receipt?: { sku: string; quantity: number } },
   detail: Pick<PurchaseOrderDetail, "totalAmount" | "lines">,
 ): string {
   if (event.kind === "CREATED") return "초안 저장";
+  if (event.kind === "RECEIVED") return event.receipt ? historyReceiptText(event.receipt) : "";
   if (event.kind === "ORDERED") return `합계 ${formatCount(detail.totalAmount)}원 (승인 불필요)`;
   if (event.kind === "CANCELLED") return event.note ?? "입고가 없어 발주를 취소했습니다";
   const remaining = detail.lines.reduce((sum, line) => sum + line.remainingQuantity, 0);
@@ -324,4 +330,104 @@ export function isEmptyText(value: string): boolean {
 // 주소의 id 값이 UUID 모양이면 그대로, 아니면 null(`?from=`이 엉뚱한 값이면 빈 초안으로 연다).
 export function parseUuidParam(value: string | undefined): string | null {
   return value !== undefined && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// ERP-S04 발주에서 입고 (2.0 I-7, SB-ERP-S04-1440-from-po, -from-po-states, -390-from-po)
+
+// S16의 [입고 등록]이 S04를 여는 주소(DR-3): 쿼리로 발주 id를 넘긴다. 발주 없이 열면 1.0 화면 그대로다(연결 없음, 1-B).
+export function receiptFromPoHref(orgId: string, purchaseOrderId: string): string {
+  return `/o/${encodeURIComponent(orgId)}/receipts/new?purchase_order=${encodeURIComponent(purchaseOrderId)}`;
+}
+
+// 칸 문장(SB-ERP-S04-1440-from-po 4번, -states 2번). 숫자는 서버 값(잔량)이다.
+export function remainingHelp(line: { quantity: number; receivedQuantity: number; remainingQuantity: number }): string {
+  return `이 품목의 발주 잔량은 ${formatCount(line.remainingQuantity)}개입니다(발주 ${formatCount(line.quantity)} · 입고 누계 ${formatCount(line.receivedQuantity)}).`;
+}
+
+export function exceedsRemainingMessage(remaining: number): string {
+  return `발주 잔량 ${formatCount(remaining)}개를 넘을 수 없습니다`;
+}
+
+export function unitCostFilledHelp(unitCost: number): string {
+  return `이 발주의 단가 ${formatCount(unitCost)}원이 채워졌습니다. 값을 바꿀 수 있고, 비우면 발주 단가를 씁니다.`;
+}
+
+// 저장 직후 발주 상세가 한 번 보이는 성공 알림(SB-ERP-S16 알림): 쓰기 결과와 서버가 준 잔량이다. 브라우저 sessionStorage에 한 번만 남긴다.
+export const poReceiptFlashKey = "smartflow:po-receipt-flash";
+export const poReceiptFlashTtlMs = 10 * 60 * 1000;
+
+export type PoReceiptFlash = {
+  userId: string;
+  orgId: string;
+  purchaseOrderId: string;
+  receiptNo: string | null;
+  sku: string;
+  quantity: number;
+  // 이 품목의 잔량과 입고 뒤 발주 상태(서버 값).
+  remaining: number;
+  status: "PARTIALLY_RECEIVED" | "RECEIVED";
+  savedAt: number;
+};
+
+type FlashStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export function savePoReceiptFlash(storage: FlashStorage, flash: PoReceiptFlash): boolean {
+  try {
+    storage.setItem(poReceiptFlashKey, JSON.stringify(flash));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parsePoReceiptFlash(raw: string): PoReceiptFlash | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const note = value as Record<string, unknown>;
+  const count = (item: unknown): item is number => typeof item === "number" && Number.isInteger(item) && item >= 0;
+  if (typeof note.userId !== "string" || typeof note.orgId !== "string" || typeof note.purchaseOrderId !== "string" || typeof note.sku !== "string" ||
+      !note.sku || !count(note.quantity) || !count(note.remaining) || typeof note.savedAt !== "number" ||
+      (note.status !== "PARTIALLY_RECEIVED" && note.status !== "RECEIVED") || (note.receiptNo !== null && typeof note.receiptNo !== "string")) {
+    return null;
+  }
+  return {
+    userId: note.userId, orgId: note.orgId, purchaseOrderId: note.purchaseOrderId, receiptNo: note.receiptNo, sku: note.sku,
+    quantity: note.quantity, remaining: note.remaining, status: note.status, savedAt: note.savedAt,
+  };
+}
+
+// 쪽지를 읽으며 지운다: 한 번의 도착을 위한 것이다. 다른 발주의 상세를 열었으면 쪽지가 쓰일 도착을 위해 남기고(기한까지), 사용자·조직이 다르거나 기한이 지났으면 지운다.
+export function takePoReceiptFlash(
+  storage: FlashStorage,
+  who: { userId: string; orgId: string; purchaseOrderId: string; now: number },
+): PoReceiptFlash | null {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(poReceiptFlashKey);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  const flash = parsePoReceiptFlash(raw);
+  const drop = () => {
+    try { storage.removeItem(poReceiptFlashKey); } catch { /* nothing to do */ }
+  };
+  if (flash === null) {
+    drop();
+    return null;
+  }
+  if (flash.purchaseOrderId !== who.purchaseOrderId) {
+    if (who.now - flash.savedAt > poReceiptFlashTtlMs) drop();
+    return null;
+  }
+  drop();
+  if (flash.userId !== who.userId || flash.orgId !== who.orgId) return null;
+  if (who.now - flash.savedAt > poReceiptFlashTtlMs || flash.savedAt > who.now + 60_000) return null;
+  return flash;
 }
