@@ -13,7 +13,7 @@ from django.test.utils import CaptureQueriesContext
 
 from catalog.models import Product
 from inventory.models import MovementType, Receipt, StockBalance, StockMovement
-from order_helpers import direct_receipt_no, make_order
+from order_helpers import direct_receipt_no, make_order, make_return
 from organizations.models import Membership, Organization, Role, User
 
 from test_auth import (  # noqa: F401
@@ -239,16 +239,16 @@ def test_rows_without_a_saved_price_are_left_out_and_counted(get, evidence):
 
     assert body["metrics"]["revenue"]["value"] == 10_000
     assert body["metrics"]["purchases"]["value"] == 5000
-    assert body["excluded"] == {"shipped": 2, "received": 1}
+    assert body["excluded"] == {"shipped": 2, "received": 1, "returned": 0}
     # 단가 없는 출고도 출고 주문 수에는 들어간다(수량 사실이다). 금액만 뺀다.
     assert body["metrics"]["shipped_orders"]["value"] == 3
-    evidence("A18", "단가가 없는 출고·입고는 합계에서 빼고 excluded로 센다", {"shipped": 2, "received": 1}, body["excluded"])
+    evidence("A18", "단가가 없는 출고·입고는 합계에서 빼고 excluded로 센다", {"shipped": 2, "received": 1, "returned": 0}, body["excluded"])
 
 
 def test_excluded_counts_only_the_current_period(get):
     ship(TWL, 1, None, kst(2026, 10, 1))  # 30일 구간 밖
-    assert get("admin-a", period="30").json()["excluded"] == {"shipped": 0, "received": 0}
-    assert get("admin-a", period="90").json()["excluded"] == {"shipped": 1, "received": 0}
+    assert get("admin-a", period="30").json()["excluded"] == {"shipped": 0, "received": 0, "returned": 0}
+    assert get("admin-a", period="90").json()["excluded"] == {"shipped": 1, "received": 0, "returned": 0}
 
 
 def test_total_matches_the_order_detail_total(get, browser):
@@ -296,7 +296,7 @@ def test_a_previous_period_with_unpriced_rows_has_no_percent_but_says_why(get, e
     assert body["metrics"]["purchases"] == {"value": 5000, "previous": 2000, "change_percent": 150, "previous_incomplete": False}
     assert body["metrics"]["shipped_orders"] == {"value": 1, "previous": 2, "change_percent": -50}
     # excluded는 현재 기간의 건수 그대로다.
-    assert body["excluded"] == {"shipped": 0, "received": 0}
+    assert body["excluded"] == {"shipped": 0, "received": 0, "returned": 0}
     evidence("A18", "직전 기간에 단가 없는 출고가 있으면 매출 비교 퍼센트는 null이고 previous_incomplete가 참이다", (None, True), (body["metrics"]["revenue"]["change_percent"], body["metrics"]["revenue"]["previous_incomplete"]))
 
 
@@ -468,7 +468,7 @@ def test_a_period_without_trades_is_all_zero_not_missing(get):
     assert body["metrics"]["revenue"] == {"value": 0, "previous": 0, "change_percent": None, "previous_incomplete": False}
     assert body["metrics"]["shipped_orders"] == {"value": 0, "previous": 0, "change_percent": None}
     assert body["top_products"] == []
-    assert body["excluded"] == {"shipped": 0, "received": 0}
+    assert body["excluded"] == {"shipped": 0, "received": 0, "returned": 0}
 
 
 # ---------- 할 일 영역 ----------
@@ -594,3 +594,129 @@ def test_query_count_does_not_grow_with_the_data(browser, seeded):
 
     assert len(large) == len(small)
     assert len(large) <= 31  # 세션, 사용자, 멤버십, 집계 6곳과 영역 격리용 SAVEPOINT 쌍(27건이었다. 재고 부족 영역이 쿼리 둘과 SAVEPOINT 쌍을 더해 31건이다)
+
+
+# ---------- 2.0 I-5 반품: 순매출(7-E, E2-12) ----------
+
+
+def test_a_return_is_taken_off_the_revenue_at_the_time_of_the_return_not_at_the_shipment(get, evidence):
+    shipped = ship(TWL, 10, 1000, kst(2026, 12, 3))
+    make_return(shipped, {TWL: 4}, at=kst(2026, 12, 6))
+
+    body = get("admin-a").json()
+
+    # 과거 기간 숫자는 나중에 바뀌지 않는다: 출고한 날은 그대로 +10,000이고 반품한 날이 -4,000이다.
+    assert bucket_of(body, "2026-12-03")["revenue"] == 10_000
+    assert bucket_of(body, "2026-12-06")["revenue"] == -4_000
+    assert body["metrics"]["revenue"]["value"] == 6_000
+    # 출고 주문 수는 SHIP 이동이 있는 주문 수라 반품에 영향을 받지 않는다.
+    assert body["metrics"]["shipped_orders"]["value"] == 1
+    evidence("I5f", "반품은 반품 시각에 음수 매출로 차감한다(출고한 날의 숫자는 그대로)", (10_000, -4_000, 6_000), (bucket_of(body, "2026-12-03")["revenue"], bucket_of(body, "2026-12-06")["revenue"], body["metrics"]["revenue"]["value"]))
+
+
+def test_a_bucket_can_be_negative_and_so_can_the_period_total(get, evidence):
+    # 직전 기간에 출고하고 이번 기간에 반품했다: 이번 기간의 순매출이 0 아래다.
+    old = ship(TWL, 10, 1000, kst(2026, 10, 20))
+    make_return(old, {TWL: 3}, at=kst(2026, 12, 4))
+
+    body = get("admin-a").json()
+
+    assert bucket_of(body, "2026-12-04")["revenue"] == -3_000
+    assert body["metrics"]["revenue"] == {"value": -3_000, "previous": 10_000, "change_percent": -130, "previous_incomplete": False}
+    evidence("I5g", "구간 순매출이 음수일 수 있고 기간 합도 음수일 수 있다", (-3_000, -3_000), (bucket_of(body, "2026-12-04")["revenue"], body["metrics"]["revenue"]["value"]))
+
+
+def test_change_percent_is_none_when_the_previous_net_revenue_is_not_above_zero(get, evidence):
+    # 직전 기간 순매출이 음수(직전의 반품이 그 전 기간의 출고보다 많다)와 0이면 비교하지 않는다.
+    very_old = ship(TWL, 10, 1000, kst(2026, 8, 1))
+    make_return(very_old, {TWL: 5}, at=kst(2026, 10, 20))
+    ship(MUG, 4, 1000, kst(2026, 12, 4))
+    metrics = get("admin-a").json()["metrics"]
+    assert metrics["revenue"] == {"value": 4_000, "previous": -5_000, "change_percent": None, "previous_incomplete": False}
+
+    zero = ship(PLW, 2, 1000, kst(2026, 10, 25))
+    make_return(zero, {PLW: 2}, at=kst(2026, 10, 26))
+    # 이제 직전 기간은 -5,000 + 2,000 - 2,000 = -5,000이다. 0이 되도록 출고를 더한다.
+    ship(BSK, 5, 1000, kst(2026, 10, 27))
+    metrics = get("admin-a").json()["metrics"]
+    assert metrics["revenue"]["previous"] == 0 and metrics["revenue"]["change_percent"] is None
+    evidence("I5h", "직전 기간 순매출이 0 이하이면 change_percent는 null이다", (None, None), (get("admin-a").json()["metrics"]["revenue"]["change_percent"], None))
+
+
+def test_percent_is_unchanged_when_the_previous_net_revenue_is_positive(get):
+    ship(TWL, 1, 3000, kst(2026, 12, 8))
+    old = ship(TWL, 1, 4500, kst(2026, 10, 20))
+    make_return(old, {TWL: 1}, at=kst(2026, 10, 21))
+    ship(PLW, 1, 4500, kst(2026, 10, 22))
+    # 직전 기간: 4500 - 4500 + 4500 = 4500. 이번 기간 3000 -> -33%.
+    assert get("admin-a").json()["metrics"]["revenue"]["change_percent"] == -33
+
+
+def test_trend_buckets_net_the_returns_of_each_week_in_the_90_day_view(get):
+    # 90일 구간은 오늘(12-10)에서 거꾸로 7일씩이다: [12-04, 12-10]과 [11-27, 12-03].
+    same_week = ship(TWL, 10, 1000, kst(2026, 12, 5))
+    make_return(same_week, {TWL: 10}, at=kst(2026, 12, 6))
+    other_week = ship(MUG, 4, 1000, kst(2026, 12, 3))
+    make_return(other_week, {MUG: 1}, at=kst(2026, 12, 4))
+    body = get("admin-a", period="90").json()
+    assert bucket_of(body, "2026-12-05")["revenue"] == 10_000 - 10_000 - 1_000
+    assert bucket_of(body, "2026-12-03")["revenue"] == 4_000
+    assert body["metrics"]["revenue"]["value"] == 3_000
+
+
+def test_top_products_rank_by_net_revenue_and_leave_out_products_whose_net_is_not_above_zero(get, evidence):
+    first = ship(TWL, 10, 1000, kst(2026, 12, 3))
+    second = ship(MUG, 6, 1000, kst(2026, 12, 3))
+    third = ship(PLW, 5, 1000, kst(2026, 12, 3))
+    make_return(first, {TWL: 7}, at=kst(2026, 12, 5))  # 순 3,000
+    make_return(second, {MUG: 1}, at=kst(2026, 12, 5))  # 순 5,000
+    make_return(third, {PLW: 5}, at=kst(2026, 12, 5))  # 순 0: 빠진다
+
+    rows = get("admin-a").json()["top_products"]
+
+    assert [(row["sku"], row["revenue"]) for row in rows] == [(MUG, 5_000), (TWL, 3_000)]
+    evidence("I5i", "상위 5는 상품별 순매출(출고 - 반품)이고 1 이상인 상품만 낸다", [(MUG, 5_000), (TWL, 3_000)], [(row["sku"], row["revenue"]) for row in rows])
+
+
+def test_top_products_net_a_return_of_an_earlier_shipment_against_the_period(get):
+    # 출고는 기간 앞이고 반품만 기간 안이다: 그 상품의 순매출은 음수라 목록에 없다.
+    old = ship(TWL, 10, 1000, kst(2026, 10, 20))
+    make_return(old, {TWL: 2}, at=kst(2026, 12, 2))
+    ship(MUG, 1, 1000, kst(2026, 12, 3))
+    assert [row["sku"] for row in get("admin-a").json()["top_products"]] == [MUG]
+
+
+def test_excluded_counts_the_returns_of_shipments_without_a_price_and_they_are_not_taken_off(get, evidence):
+    unpriced = ship(TWL, 5, None, kst(2026, 12, 3))
+    priced = ship(MUG, 5, 1000, kst(2026, 12, 3))
+    make_return(unpriced, {TWL: 2}, at=kst(2026, 12, 5))
+    make_return(unpriced, {TWL: 1}, at=kst(2026, 12, 6))
+    make_return(priced, {MUG: 1}, at=kst(2026, 12, 6))
+
+    body = get("admin-a").json()
+
+    assert body["excluded"] == {"shipped": 1, "received": 0, "returned": 2}  # 반품 건 둘(같은 단가 없는 품목)
+    assert body["metrics"]["revenue"]["value"] == 5_000 - 1_000
+    evidence("I5j", "단가 없는 출고분의 반품은 금액에서 빠지고 excluded.returned로 센다", (2, 4_000), (body["excluded"]["returned"], body["metrics"]["revenue"]["value"]))
+
+
+def test_an_unpriced_return_in_the_previous_period_holds_back_the_percent(get):
+    old = ship(TWL, 5, None, kst(2026, 10, 20))
+    make_return(old, {TWL: 1}, at=kst(2026, 10, 22))
+    ship(MUG, 5, 1000, kst(2026, 12, 3))
+    revenue = get("admin-a").json()["metrics"]["revenue"]
+    assert revenue["previous_incomplete"] is True and revenue["change_percent"] is None
+
+
+def test_warehouse_sees_physical_quantities_and_no_return_adjustment(get):
+    shipped = ship(TWL, 10, 1000, kst(2026, 12, 3))
+    make_return(shipped, {TWL: 4}, at=kst(2026, 12, 5))
+
+    body = get("warehouse-a").json()
+
+    # 작업량 지표는 물리적 출고 수량(SHIP)이다. 반품을 빼지 않고 금액 키는 없다.
+    assert body["metrics"]["shipped_quantity"]["value"] == 10
+    assert bucket_of(body, "2026-12-05")["shipped_quantity"] == 0 and bucket_of(body, "2026-12-03")["shipped_quantity"] == 10
+    assert body["top_products"][0]["shipped_quantity"] == 10
+    assert not {"revenue", "purchases", "excluded"} & set(walk(body))
+    assert set(body["trend"]["buckets"][0]) == {"start", "end", "shipped_quantity", "received_quantity"}

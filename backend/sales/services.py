@@ -13,6 +13,9 @@ OrderLine.shipped_quantity를 올린다. 출고 건 번호(SH-{연도}-{6자리}
 2.0 I-4: 단건 출고(ship_order)는 선택 품목별 수량으로 일부만 출고할 수 있다. 출고할 수 있는 상태는 CONFIRMED와 PARTIALLY_SHIPPED이고
 모든 품목이 나가면 SHIPPED, 아니면 PARTIALLY_SHIPPED다(남은 수량의 예약은 그대로). 잔량 취소(close_remaining)는 PARTIALLY_SHIPPED만
 받아 남은 예약을 RELEASE로 풀고 CLOSED로 끝낸다(번호가 없어 조직 행을 잠그지 않는다). 일괄 출고는 CONFIRMED만 전량 출고한다.
+
+2.0 I-5: 반품(return_order)은 SHIPPED, PARTIALLY_SHIPPED, CLOSED 주문에서 출고한 만큼(품목별 shipped_quantity - returned_quantity)을 실재고로 되돌린다.
+반품 번호(RT-{연도}-{6자리})를 만들어야 하므로 키 행 다음에 조직 행을 먼저 잠근다(같은 잠금 순서). 주문 상태는 바뀌지 않고 version만 오른다.
 """
 
 from django.db import IntegrityError, transaction
@@ -29,10 +32,11 @@ from customers import services as customer_services
 from idempotency.service import DeterministicConflict
 from inventory import services as inventory_services
 from organizations.models import Organization
-from sales.models import OrderLine, OrderStatus, SalesOrder, Shipment, ShipmentLine
+from sales.models import OrderLine, OrderReturn, OrderReturnLine, OrderStatus, SalesOrder, Shipment, ShipmentLine
 
 ORDER_NO_PREFIX = "SO"
 SHIPMENT_NO_PREFIX = "SH"
+RETURN_NO_PREFIX = "RT"
 
 # update_order의 customer_id와 external_order_no 기본값: 본문에 없으면 그대로 둔다(None은 거래처 없음, 원본 주문번호 없음으로 바꾼다).
 UNCHANGED = object()
@@ -583,3 +587,107 @@ def ship_orders(organization_id, membership, items):
         order.updated_at = shipped.now
         order.save(update_fields=["status", "version", "shipped_at", "shipped_by_user", "updated_at"])
     return orders
+
+
+# 반품할 수 있는 주문 상태(2.0 기능 7, E2-8): 출고한 적이 있는 주문이다. CLOSED(잔량 취소)도 이미 출고한 만큼은 반품할 수 있다.
+# 첫 상태가 ORDER_STATE_CONFLICT의 expected_status(문자열 하나)가 된다.
+RETURNABLE_STATUSES = (OrderStatus.SHIPPED, OrderStatus.PARTIALLY_SHIPPED, OrderStatus.CLOSED)
+
+
+def open_return(organization_id, membership, order, lines, quantities, reason, note):
+    """반품 건을 만드는 함수를 돌려준다. 재고 함수가 잠금을 모두 얻은 뒤 읽은 시각 now로 부른다.
+
+    lines는 이번에 반품하는 주문 품목, quantities는 {품목 id: 이번에 반품하는 수량}이다. 호출하는 쪽이 조직 행과 주문 행을 이미 잠갔어야 한다.
+    부르면 반품 건 한 개(번호는 MAX 조회 한 번으로 받는다, E2-6)와 품목마다 반품 품목 한 행을 만들고 품목의 returned_quantity를 이번 수량만큼 올린 뒤
+    반품 건 id를 돌려준다. RETURN 원장 행이 이 id를 가진다.
+    """
+
+    def create(now):
+        number = next_sequence_no(OrderReturn, "return_no", RETURN_NO_PREFIX, organization_id, now, label="return_no")
+        order_return = OrderReturn.objects.create(
+            org_id=organization_id,
+            return_no=number,
+            order_id=order.id,
+            reason=reason,
+            note=note,
+            created_by_user_id=membership.user_id,
+            created_at=now,
+        )
+        OrderReturnLine.objects.bulk_create(
+            [
+                OrderReturnLine(
+                    org_id=organization_id, order_return_id=order_return.id, order_line_id=line.id, quantity=quantities[line.id]
+                )
+                for line in lines
+            ]
+        )
+        OrderLine.objects.filter(org_id=organization_id, id__in=[line.id for line in lines]).update(
+            returned_quantity=Case(
+                *[When(id=line.id, then=F("returned_quantity") + quantities[line.id]) for line in lines],
+                output_field=IntegerField(),
+            )
+        )
+        return order_return.id
+
+    return create
+
+
+def resolve_return_quantities(lines, requested):
+    """이번 반품의 ({품목 id: 수량}, {품목 id: 요청 위치})를 정한다. lines는 주문의 모든 품목(position 순)이고 requested는 요청의 [(line_id, quantity)](요청 순서)다.
+
+    이 주문의 품목이 아닌 line_id는 400(/lines/n/line_id)이고, 반품 가능 수량(출고 누계 - 반품 누계)을 넘는 수량이 하나라도 있으면
+    저장되는 409 RETURN_EXCEEDS_RETURNABLE이다(확장 필드 lines는 넘은 품목마다 {line_id, returnable}, position 순).
+    같은 품목의 중복과 수량 1 미만은 뷰가 이미 400으로 걸렀다.
+    """
+    by_id = {line.id: line for line in lines}
+    unknown = [
+        {"field": f"/lines/{index}/line_id", "message": "이 주문의 품목이 아닙니다."}
+        for index, (line_id, _) in enumerate(requested)
+        if line_id not in by_id
+    ]
+    if unknown:
+        raise InvalidInput(unknown)
+    quantities = {line_id: quantity for line_id, quantity in requested}
+    indexes = {line_id: index for index, (line_id, _) in enumerate(requested)}
+    exceeding = [
+        {"line_id": str(line.id), "returnable": line.shipped_quantity - line.returned_quantity}
+        for line in lines
+        if line.id in quantities and quantities[line.id] > line.shipped_quantity - line.returned_quantity
+    ]
+    if exceeding:
+        raise DeterministicConflict("RETURN_EXCEEDS_RETURNABLE", extra={"lines": exceeding})
+    return quantities, indexes
+
+
+def return_locked_order(organization_id, membership, order, version, reason, note, requested):
+    """이미 잠근 출고된 주문(SHIPPED, PARTIALLY_SHIPPED, CLOSED)을 반품한다: 이번 수량만큼 RETURN 원장과 잔고(실재고만)에 반영하고 반품 건을 만든다.
+
+    주문 상태는 바뀌지 않고 version과 updated_at만 오른다(7-F). requested는 요청한 [(품목 id, 수량)](요청 순서)이고 reason, note는 이미 검증한 값이다.
+    호출하는 쪽이 조직 행을 먼저, 그 다음 주문 행을 잠가야 한다(반품 번호, E2-6). 상태와 버전이 맞지 않으면 ORDER_STATE_CONFLICT(기대 상태 SHIPPED,
+    PARTIALLY_SHIPPED, CLOSED)이고 이 확인이 품목 확인보다 먼저다. 시각은 재고 함수가 잠금을 모두 얻은 뒤 읽은 같은 값이다(R21).
+    """
+    ensure_order_state(order, RETURNABLE_STATUSES, version)
+
+    lines = list(OrderLine.objects.filter(org_id=organization_id, order=order).order_by("position", "id"))
+    quantities, indexes = resolve_return_quantities(lines, requested)
+    to_return = [line for line in lines if line.id in quantities]
+    returned = inventory_services.return_order_lines(
+        organization_id,
+        membership,
+        to_return,
+        quantities,
+        indexes,
+        open_return(organization_id, membership, order, to_return, quantities, reason, note),
+    )
+
+    order.version += 1
+    order.updated_at = returned.now
+    order.save(update_fields=["version", "updated_at"])
+    return order
+
+
+def return_order(organization_id, membership, order_id, version, reason, note, requested):
+    """조직 행과 주문 행을 잠그고 반품한다. 잠금 순서(E2-6): 조직 행 -> 주문 행 -> 잔고 행들(product_id 오름차순 한 쿼리)."""
+    lock_organization(organization_id)
+    order = lock_order(organization_id, order_id)
+    return return_locked_order(organization_id, membership, order, version, reason, note, requested)

@@ -65,12 +65,17 @@ class StockMovementSerializer(serializers.Serializer):
         if movement.order_line_id is not None:
             # 뷰가 order_line__order를 select_related로 읽어 오므로 행마다 쿼리가 늘지 않는다.
             line = movement.order_line
-            return {
+            source = {
                 "type": "SALES_ORDER",
                 "order_id": str(line.order_id),
                 "order_line_id": str(movement.order_line_id),
                 "order_no": line.order.order_no,
             }
+            if movement.type == MovementType.RETURN:
+                # 2.0 기능 7: 반품 행은 반품 건 번호를 더한다(뷰가 return_record를 select_related로 읽는다). 다른 유형의 본문은 바뀌지 않는다.
+                source["return_id"] = str(movement.return_record_id)
+                source["return_no"] = movement.return_record.return_no
+            return source
         if movement.type == MovementType.ADJUST:
             # 조정은 출처 문서가 없고 사유와 메모가 출처를 대신한다(stock_movement_adjust_detail이 사유를 보장한다).
             return {"type": "ADJUST", "reason": movement.adjust_reason, "note": movement.adjust_note}

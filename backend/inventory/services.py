@@ -1,6 +1,6 @@
 """재고 쓰기 서비스. 잔고와 원장은 이 모듈만 기록한다.
 
-receive, adjust_stock, reserve_order_lines, ship_order_lines, release_order_lines는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
+receive, adjust_stock, reserve_order_lines, ship_order_lines, release_order_lines, return_order_lines는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
 """
 
 import datetime
@@ -382,6 +382,78 @@ def release_order_lines(organization_id, membership, lines, quantities=None):
     for line in ordered:
         movements.append(record_release_movement(organization_id, membership, line, released[line.id], now))
         apply_released(organization_id, balances[line.product_id], released[line.id], now)
+    return ReserveResult(now=now, movements=movements)
+
+
+def record_return_movement(organization_id, membership, line, quantity, now, return_id):
+    """RETURN 원장 1행(on_hand_delta +수량, reserved_delta 0)을 쓴다. quantity는 이번 반품 수량이고 return_id는 이 반품이 속한 반품 건이다."""
+    return StockMovement.objects.create(
+        org_id=organization_id,
+        product_id=line.product_id,
+        type=MovementType.RETURN,
+        on_hand_delta=quantity,
+        reserved_delta=0,
+        actor_user_id=membership.user_id,
+        occurred_at=now,
+        order_line_id=line.id,
+        return_record_id=return_id,
+    )
+
+
+def apply_returned(organization_id, balance, quantity, now):
+    """잠근 잔고 행의 on_hand를 수량만큼 올린다(예약은 그대로). 행 잠금을 쥔 채이므로 읽어 둔 값에 더해도 안전하다."""
+    new_on_hand = balance.on_hand + quantity
+    StockBalance.objects.filter(org_id=organization_id, product_id=balance.product_id).update(
+        on_hand=new_on_hand, updated_at=now
+    )
+    balance.on_hand = new_on_hand
+    balance.updated_at = now
+
+
+def return_order_lines(organization_id, membership, lines, quantities, indexes, open_return):
+    """주문 품목을 이번 수량만큼 반품한다(2.0 기능 7): 출고한 만큼 실재고를 되돌린다. lines는 이번에 반품하는 id, order_id, product_id를 가진 주문 품목 목록이고
+    quantities는 {품목 id: 이번 반품 수량(1 이상, 반품 가능 수량 이하는 호출하는 쪽이 보장)}, indexes는 {품목 id: 요청 lines 배열의 위치}다.
+
+    - open_return(now)는 잠금을 모두 얻은 뒤 읽은 시각으로 반품 건과 반품 품목을 만들고 returned_quantity를 올린 뒤 반품 건 id를 돌려주는 함수다
+      (sales.services.open_return). RETURN 원장 행이 이 id를 가져야 하므로 원장보다 먼저 부른다. 시각은 원장, 잔고와 같은 값이다.
+    - 잔고 행을 product_id 오름차순 하나의 쿼리로 FOR UPDATE 잠근다(R19). 호출하는 쪽이 조직 행과 주문 행을 먼저 잠가야 한다(번호, E2-6).
+      돌려받은 행 수가 품목 수와 다르면 StorageIntegrityError(500)이고 0 잔고를 암묵적으로 만들지 않는다.
+    - 반품 뒤 실재고가 저장 상한을 넘으면 입고처럼 400 INVALID_INPUT(/lines/n/quantity)이고 아무것도 바꾸지 않는다(검사는 쓰기 전에 끝난다).
+    - 정상이면 product_id 오름차순으로 품목마다 RETURN 원장 1행과 잔고 on_hand 증가를 쓴다. 예약은 바뀌지 않는다(반품은 예약을 되살리지 않는다).
+    """
+    if membership.org_id != organization_id:
+        raise ValueError("멤버십이 요청한 조직과 다릅니다.")
+    ordered = sorted(lines, key=lambda line: line.product_id)
+    product_ids = [line.product_id for line in ordered]
+    if not ordered or len(set(product_ids)) != len(product_ids):
+        raise StorageIntegrityError(f"order_lines_invalid org={organization_id} lines={len(ordered)}")
+
+    locked = list(
+        StockBalance.objects.select_for_update()
+        .filter(org_id=organization_id, product_id__in=product_ids)
+        .order_by("product_id")
+    )
+    if len(locked) != len(ordered):
+        raise StorageIntegrityError(
+            f"stock_balance_missing org={organization_id} lines={len(ordered)} rows={len(locked)}"
+        )
+    balances = {balance.product_id: balance for balance in locked}
+
+    over = [
+        {"field": f"/lines/{indexes[line.id]}/quantity", "message": "반품 뒤 실재고가 허용 상한(2,147,483,647)을 넘습니다."}
+        for line in sorted(ordered, key=lambda line: indexes[line.id])
+        if balances[line.product_id].on_hand + quantities[line.id] > STOCK_LIMIT
+    ]
+    if over:
+        raise InvalidInput(over)
+
+    # 잠금을 얻은 뒤의 시각을 쓴다(R21).
+    now = timezone.now()
+    return_id = open_return(now)
+    movements = []
+    for line in ordered:
+        movements.append(record_return_movement(organization_id, membership, line, quantities[line.id], now, return_id))
+        apply_returned(organization_id, balances[line.product_id], quantities[line.id], now)
     return ReserveResult(now=now, movements=movements)
 
 

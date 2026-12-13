@@ -20,6 +20,7 @@ from test_data_model import (  # noqa: F401
     composite_foreign_keys,
     insert,
     make_order_line,
+    make_shipment,
     movement_columns,
     new_id,
     row_count,
@@ -51,6 +52,11 @@ NEW_FOREIGN_KEYS = {
     "shipment_org_shipped_by_membership_fk",
     "shipment_line_org_shipment_fk",
     "shipment_line_org_order_line_fk",
+    "stock_movement_org_return_record_fk",
+    "order_return_org_order_fk",
+    "order_return_org_created_by_membership_fk",
+    "order_return_line_org_return_fk",
+    "order_return_line_org_order_line_fk",
 }
 
 
@@ -154,7 +160,11 @@ def test_movement_rejects_unknown_order_line(world):
 def test_movement_accepts_reserve_and_ship_on_the_matching_line(world):
     line = make_order_line(world.org_a, world.product_a1, quantity=4)
     insert(MOVEMENT_TABLE, **movement_columns(world.org_a, world.product_a1, world.user_a, "RESERVE", 0, 4, order_line_id=line.id))
-    insert(MOVEMENT_TABLE, **movement_columns(world.org_a, world.product_a1, world.user_a, "SHIP", -4, -4, order_line_id=line.id))
+    shipment = make_shipment(world, line.id)
+    insert(
+        MOVEMENT_TABLE,
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "SHIP", -4, -4, order_line_id=line.id, shipment_id=shipment.id),
+    )
     assert row_count(MOVEMENT_TABLE) == 2
 
 
@@ -578,7 +588,14 @@ def indexes_before_shipments(indexes):
     return [
         item
         for item in indexes
-        if item[0] not in ("stock_movement_order_line_type_uniq", "stock_movement_ship_uniq", "stock_mv_org_shipment_idx")
+        if item[0]
+        not in (
+            "stock_movement_order_line_type_uniq",
+            "stock_movement_ship_uniq",
+            "stock_mv_org_shipment_idx",
+            "stock_movement_return_uniq",
+            "stock_mv_org_return_idx",
+        )
     ]
 
 
@@ -623,7 +640,7 @@ def ledger_columns(include_adjust=False):
         )
         columns = cursor.fetchall()
     return [
-        column for column in columns if include_adjust or column[0] not in ("adjust_reason", "adjust_note", "shipment_id")
+        column for column in columns if include_adjust or column[0] not in ("adjust_reason", "adjust_note", "shipment_id", "return_record_id")
     ]
 
 
@@ -667,6 +684,7 @@ def test_inventory_0002_reverse_removes_only_the_ledger_foreign_key():
         assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS) - {
             "stock_movement_org_product_order_line_fk",
             "stock_movement_org_shipment_fk",
+            "stock_movement_org_return_record_fk",
         }
         assert ledger_columns() == columns_before
         assert ledger_constraint_and_index_definitions() == definitions_without_release

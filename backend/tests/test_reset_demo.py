@@ -26,7 +26,7 @@ from inventory.models import MovementType, Receipt, StockBalance, StockMovement
 from order_helpers import make_order
 from organizations.management.commands import reset_demo
 from organizations.models import Membership, Organization, Role, User
-from sales.models import OrderLine, SalesOrder, Shipment, ShipmentLine
+from sales.models import OrderLine, OrderReturn, OrderReturnLine, SalesOrder, Shipment, ShipmentLine
 
 from test_auth import ORG_A_ID, ORG_B_ID, fast_password_hashing  # noqa: F401
 from test_order_confirm import assert_books_balance
@@ -39,16 +39,17 @@ PASSWORD = "LocalFixtureOnly-731!"
 BALANCES = {
     ORG_A_ID: {
         # 2.0 I-4: 일부 출고 주문(TWL 20 중 12 출고, PLW 10 예약)과 종결 주문(PLT 10 출고, PLW 3 출고, 잔량 5 해제)이 더해졌다.
-        "TWL-4080-GY": (118, 38),
+        # 2.0 I-5: 반품 둘이 더해졌다(PLW 1개: 종결한 주문의 출고분, TWL 2개: 출고 완료 주문). 반품은 실재고만 올리고 예약은 그대로다.
+        "TWL-4080-GY": (120, 38),
         "MUG-350-CR": (70, 25),
-        "PLW-5070-BG": (32, 10),
+        "PLW-5070-BG": (33, 10),
         "BSK-RTN-M": (10, 8),
         "PLT-26-WH": (38, 0),
         "RUG-120-NV": (0, 0),
     },
     ORG_B_ID: {
         "TWL-4080-GY": (50, 20),
-        "CUP-200-WH": (25, 0),
+        "CUP-200-WH": (28, 0),
         "MAT-6090-GR": (0, 0),
     },
 }
@@ -59,7 +60,8 @@ STATUS_COUNTS = {
     ORG_B_ID: {"SHIPPED": 31, "CONFIRMED": 1, "DRAFT": 1},
 }
 RECEIPT_COUNTS = {ORG_A_ID: 47, ORG_B_ID: 23}
-MOVEMENT_COUNTS = {ORG_A_ID: 306, ORG_B_ID: 148}
+MOVEMENT_COUNTS = {ORG_A_ID: 308, ORG_B_ID: 149}
+RETURN_COUNTS = {ORG_A_ID: 2, ORG_B_ID: 1}
 
 
 @pytest.fixture(autouse=True)
@@ -119,9 +121,21 @@ def fingerprint():
         )
         for s in Shipment.objects.select_related("order").order_by("org_id", "shipment_no")
     ]
+    returns = [
+        (
+            r.org_id,
+            r.return_no,
+            r.order.order_no,
+            r.reason,
+            r.note,
+            tuple(sorted((row.order_line.product.sku, row.quantity) for row in r.lines.select_related("order_line__product"))),
+        )
+        for r in OrderReturn.objects.select_related("order").order_by("org_id", "return_no")
+    ]
     return {
         "orders": orders,
         "shipments": shipments,
+        "returns": returns,
         "receipts": receipts,
         "default_prices": sorted(Product.objects.values_list("org_id", "sku", "default_price", "default_cost", "safety_stock")),
         "balances": {org_id: balances_of(org_id) for org_id in BALANCES},
@@ -167,6 +181,8 @@ def outsider_snapshot(org):
         "lines": rows(OrderLine.objects.filter(org=org)),
         "shipments": rows(Shipment.objects.filter(org=org)),
         "shipment_lines": rows(ShipmentLine.objects.filter(org=org)),
+        "returns": rows(OrderReturn.objects.filter(org=org)),
+        "return_lines": rows(OrderReturnLine.objects.filter(org=org)),
         "keys": rows(IdempotencyRecord.objects.filter(org=org)),
         "sessions": sorted(Session.objects.values_list("session_key", flat=True)),
     }
@@ -223,11 +239,11 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
     ]
 
     assert "Demo organizations reset to the fixed scenario." in output
-    assert "Org a: orders 68 (DRAFT 2, CONFIRMED 2, SHIPPED 62, CANCELLED 0, PARTIALLY_SHIPPED 1, CLOSED 1), receipts 47, movements 306, products 6 (1 out of stock)." in output
+    assert "Org a: orders 68 (DRAFT 2, CONFIRMED 2, SHIPPED 62, CANCELLED 0, PARTIALLY_SHIPPED 1, CLOSED 1), receipts 47, movements 308, products 6 (1 out of stock)." in output
     evidence(
         "A1",
         "reset_demo가 입고, 주문, 확정, 출고를 서비스로 쌓아도 상품별 원장 합계가 잔고와 같다",
-        "조직 a 68건(출고 62 확정 2 초안 2 일부 출고 1 종결 1) 잔고 6개, 조직 b 33건(31 1 1) 잔고 3개, 원장 306행과 148행, 장부 일치",
+        "조직 a 68건(출고 62 확정 2 초안 2 일부 출고 1 종결 1) 잔고 6개, 조직 b 33건(31 1 1) 잔고 3개, 원장 308행과 149행, 장부 일치",
         f"조직 a {SalesOrder.objects.filter(org_id=ORG_A_ID).count()}건"
         f"(출고 {STATUS_COUNTS[ORG_A_ID]['SHIPPED']} 확정 {STATUS_COUNTS[ORG_A_ID]['CONFIRMED']} "
         f"초안 {STATUS_COUNTS[ORG_A_ID]['DRAFT']} 일부 출고 {STATUS_COUNTS[ORG_A_ID]['PARTIALLY_SHIPPED']} "
@@ -237,6 +253,33 @@ def test_builds_the_fixed_scenario_with_balanced_books(evidence):
         f"{STATUS_COUNTS[ORG_B_ID]['DRAFT']}) 잔고 {len(balances_of(ORG_B_ID))}개, "
         f"원장 {StockMovement.objects.filter(org_id=ORG_A_ID).count()}행과 "
         f"{StockMovement.objects.filter(org_id=ORG_B_ID).count()}행, 장부 일치",
+    )
+
+
+def test_the_scenario_has_returns_made_by_the_service_including_one_on_the_closed_order(evidence):
+    """2.0 I-5(E2-24): 반품도 실제 서비스(return_order)가 만든다. 종결한 주문의 출고분 반품(기타 + 메모)이 있어 E2-8이 시연된다."""
+    reset()
+
+    for org_id, count in RETURN_COUNTS.items():
+        returns = OrderReturn.objects.filter(org_id=org_id).order_by("created_at", "return_no")
+        assert returns.count() == count
+        assert [r.return_no for r in returns] == expected_numbers("RT", [r.created_at for r in returns])
+        assert StockMovement.objects.filter(org_id=org_id, type=MovementType.RETURN).count() == OrderReturnLine.objects.filter(org_id=org_id).count()
+        for record in returns:
+            # 기타는 메모가 있다. 반품한 주문의 상태와 출고 수량은 그대로다(반품은 상태를 바꾸지 않는다).
+            assert (record.reason == "OTHER") == (record.note is not None)
+            assert record.order.status in ("SHIPPED", "CLOSED")
+    closed_return = OrderReturn.objects.get(order__status="CLOSED")
+    assert closed_return.reason == "OTHER" and closed_return.note
+    # 반품 가능 수량이 남아 있어 데모 방문자가 [반품 등록]을 바로 시연할 수 있다.
+    assert all(line.returned_quantity < line.shipped_quantity for line in OrderLine.objects.filter(order=closed_return.order, shipped_quantity__gt=0))
+    assert_books_balance()
+    evidence(
+        "I5m",
+        "reset_demo가 반품을 서비스로 만든다(종결한 주문의 반품 포함)",
+        "반품 건 3개(조직 a 2, b 1), RETURN 원장 3행, 종결 주문 반품 1, 장부 일치",
+        f"반품 건 {OrderReturn.objects.count()}개(조직 a {OrderReturn.objects.filter(org_id=ORG_A_ID).count()}, b {OrderReturn.objects.filter(org_id=ORG_B_ID).count()}), "
+        f"RETURN 원장 {StockMovement.objects.filter(type=MovementType.RETURN).count()}행, 종결 주문 반품 {OrderReturn.objects.filter(order__status='CLOSED').count()}, 장부 일치",
     )
 
 
@@ -357,7 +400,7 @@ def test_second_run_gives_the_same_counts_and_balances_and_removes_leftovers(evi
     evidence(
         "A1",
         "reset_demo를 두 번 실행하면 방문자가 남긴 주문, 입고, 멱등 키, 상품이 지워지고 같은 건수와 잔고가 된다",
-        "주문 101, 입고 70, 원장 454, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고",
+        "주문 101, 입고 70, 원장 457, 멱등 키 0, 첫 실행과 같은 번호, 상태, 잔고",
         f"주문 {SalesOrder.objects.count()}, 입고 {Receipt.objects.count()}, 원장 {StockMovement.objects.count()}, "
         f"멱등 키 {IdempotencyRecord.objects.count()}, "
         f"{'첫 실행과 같은 번호, 상태, 잔고' if fingerprint() == first else '첫 실행과 다름'}",
@@ -743,7 +786,7 @@ def test_scenario_has_a_partially_shipped_order_and_a_closed_one_made_by_the_rea
     assert by_sku(partial) == {"TWL-4080-GY": (20, 12), "PLW-5070-BG": (10, 0)}
     assert by_sku(closed) == {"PLT-26-WH": (10, 10), "PLW-5070-BG": (8, 3)}
     assert partial.shipped_at is None and partial.closed_at is None and partial.version == 3
-    assert closed.shipped_at is None and closed.closed_at is not None and closed.closed_by_user_id and closed.version == 4
+    assert closed.shipped_at is None and closed.closed_at is not None and closed.closed_by_user_id and closed.version == 5  # 종결 뒤 반품 하나가 version을 올렸다(3 확정 -> 출고 -> 잔량 취소 -> 반품)
     # 잔량이 있는 품목에만 RELEASE가 있고 그 수량은 잔량(8 - 3)이다.
     releases = StockMovement.objects.filter(type=MovementType.RELEASE, order_line__order=closed)
     assert [(m.order_line.product.sku, m.reserved_delta) for m in releases] == [("PLW-5070-BG", -5)]

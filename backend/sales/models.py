@@ -28,6 +28,17 @@ class OrderStatus(models.TextChoices):
 # 확정 취소와 잔량 취소의 사유 메모의 상한(글자 수).
 MAX_CANCEL_NOTE = 200
 MAX_CLOSE_NOTE = 200
+# 2.0 기능 7: 반품 사유 메모의 상한(글자 수, 재고 조정 메모와 같다).
+MAX_RETURN_NOTE = 200
+
+
+class ReturnReason(models.TextChoices):
+    """반품 사유(2.0 계획 7-C의 필수 선택 4가지). 화면 문구는 고객 변심, 불량·파손, 오배송, 기타다. 기타는 메모가 꼭 있다."""
+
+    CHANGE_OF_MIND = "CHANGE_OF_MIND"
+    DEFECT_DAMAGE = "DEFECT_DAMAGE"
+    WRONG_DELIVERY = "WRONG_DELIVERY"
+    OTHER = "OTHER"
 
 # 2.0 기능 5: 원본 주문번호의 상한(글자 수, 2.0 계획 E2-19).
 MAX_EXTERNAL_ORDER_NO = 64
@@ -192,6 +203,9 @@ class OrderLine(models.Model):
     # 2.0 기능 6: 지금까지 출고한 수량. 출고 건 쓰기(주문 행 잠금 아래)만 올린다. 잔량은 quantity - shipped_quantity다.
     # 열 기본값(db_default)이 있어야 배포 창에 새 열을 모르는 옛 코드가 품목을 써도 실패하지 않는다(2.0 계획 E2-3).
     shipped_quantity = models.IntegerField(default=0, db_default=0)
+    # 2.0 기능 7: 지금까지 반품한 수량. 반품 건 쓰기(주문 행 잠금 아래)만 올린다. 반품 가능 수량은 shipped_quantity - returned_quantity다.
+    # 열 기본값(db_default)이 있어 배포 창에 새 열을 모르는 옛 코드가 품목을 써도 실패하지 않는다.
+    returned_quantity = models.IntegerField(default=0, db_default=0)
 
     class Meta:
         constraints = [
@@ -204,6 +218,10 @@ class OrderLine(models.Model):
                 name="order_line_shipped_quantity_range",
             ),
             models.CheckConstraint(
+                condition=models.Q(returned_quantity__gte=0) & models.Q(returned_quantity__lte=models.F("shipped_quantity")),
+                name="order_line_returned_quantity_range",
+            ),
+            models.CheckConstraint(
                 condition=models.Q(quantity__gte=1) & models.Q(quantity__lte=MAX_LINE_QUANTITY),
                 name="order_line_quantity_range",
             ),
@@ -214,7 +232,7 @@ class OrderLine(models.Model):
             models.UniqueConstraint(fields=["org", "order", "product"], name="order_line_order_product_uniq"),
             # StockMovement의 (org_id, product_id, order_line_id) 복합 FK가 참조한다.
             models.UniqueConstraint(fields=["org", "product", "id"], name="order_line_org_product_id_uniq"),
-            # ShipmentLine의 (org_id, order_line_id) 복합 FK가 참조한다.
+            # ShipmentLine과 OrderReturnLine의 (org_id, order_line_id) 복합 FK가 참조한다.
             models.UniqueConstraint(fields=["org", "id"], name="order_line_org_id_uniq"),
         ]
 
@@ -257,4 +275,57 @@ class ShipmentLine(models.Model):
         constraints = [
             models.CheckConstraint(condition=models.Q(quantity__gte=1), name="shipment_line_quantity_positive"),
             models.UniqueConstraint(fields=["shipment", "order_line"], name="shipment_line_shipment_order_line_uniq"),
+        ]
+
+
+class OrderReturn(models.Model):
+    """반품 건(2.0 기능 7). 출고된 주문의 반품 한 번이다. 등록한 반품은 취소하지 않는다(7-G, 잘못 올린 재고는 재고 조정).
+
+    번호는 RT-{UTC 연도}-{6자리}이고 조직별, 해마다 1부터다(config.numbering). 번호를 만드는 쓰기는 조직 행을 먼저 잠근다.
+    (org_id, order_id) -> sales_salesorder (org_id, id), (org_id, created_by_user_id) -> Membership 복합 FK는 마이그레이션의 RunSQL이 건다.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    org = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    return_no = models.CharField(max_length=32)
+    order = models.ForeignKey(SalesOrder, on_delete=models.PROTECT, related_name="returns")
+    reason = models.CharField(max_length=16, choices=ReturnReason.choices)
+    note = models.CharField(max_length=MAX_RETURN_NOTE, null=True)
+    created_by_user = models.ForeignKey(User, on_delete=models.PROTECT, related_name="+")
+    created_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["org", "return_no"], name="order_return_org_return_no_uniq"),
+            # OrderReturnLine과 StockMovement의 복합 FK가 참조한다.
+            models.UniqueConstraint(fields=["org", "id"], name="order_return_org_id_uniq"),
+            models.CheckConstraint(condition=models.Q(reason__in=ReturnReason.values), name="order_return_reason_valid"),
+            # 사유 「기타」는 메모가 있다. 메모는 있다면 1자 이상이다(빈 메모는 NULL로 저장한다).
+            models.CheckConstraint(
+                condition=(models.Q(reason="OTHER", note__isnull=False) | ~models.Q(reason="OTHER"))
+                & (models.Q(note__isnull=True) | models.Q(GreaterThanOrEqual(Length("note"), 1))),
+                name="order_return_note_rules",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["org", "order", "created_at"], name="order_return_org_order_idx"),
+        ]
+
+
+class OrderReturnLine(models.Model):
+    """반품 품목: 반품 건 하나가 주문 품목 하나에서 되돌린 수량(1 이상). 한 반품 건에 같은 주문 품목은 한 번이다.
+
+    반품 품목이 반품 건과 같은 주문의 품목이라는 것은 서비스와 원장 불변식 테스트(assert_books_balance)가 지킨다(출고 품목과 같다).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    org = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    order_return = models.ForeignKey(OrderReturn, on_delete=models.PROTECT, related_name="lines")
+    order_line = models.ForeignKey(OrderLine, on_delete=models.PROTECT, related_name="return_lines")
+    quantity = models.IntegerField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(quantity__gte=1), name="order_return_line_quantity_positive"),
+            models.UniqueConstraint(fields=["order_return", "order_line"], name="order_return_line_return_order_line_uniq"),
         ]

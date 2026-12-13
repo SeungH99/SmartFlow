@@ -7,7 +7,7 @@ from config.money import line_amount
 from config.serializer_fields import UtcDateTimeField
 from customers.serializers import CustomerRefSerializer
 from inventory.serializers import ActorSerializer
-from sales.models import OrderLine, SalesOrder, Shipment, ShipmentLine
+from sales.models import OrderLine, OrderReturn, OrderReturnLine, SalesOrder, Shipment, ShipmentLine
 
 
 def annotate_order_summary(queryset):
@@ -37,9 +37,15 @@ def order_detail_queryset(queryset=None):
     shipments = Shipment.objects.select_related("shipped_by_user").prefetch_related(
         Prefetch("lines", queryset=shipment_lines)
     ).order_by("shipped_at", "shipment_no")
+    # 반품 건과 그 품목도 같다(2.0 기능 7).
+    return_lines = OrderReturnLine.objects.select_related("order_line__product").order_by("order_line__position", "order_line_id")
+    returns = OrderReturn.objects.select_related("created_by_user").prefetch_related(
+        Prefetch("lines", queryset=return_lines)
+    ).order_by("created_at", "return_no")
     return queryset.select_related("cancelled_by_user", "closed_by_user", "customer").prefetch_related(
         Prefetch("lines", queryset=OrderLine.objects.select_related("product").order_by("position", "id")),
         Prefetch("shipments", queryset=shipments),
+        Prefetch("returns", queryset=returns),
     )
 
 
@@ -74,6 +80,8 @@ class OrderLineSerializer(serializers.Serializer):
     quantity = serializers.IntegerField(read_only=True)
     # 2.0 기능 6: 지금까지 출고한 수량(0 이상, 수량 이하). 잔량은 quantity - shipped_quantity이고 화면이 계산한다.
     shipped_quantity = serializers.IntegerField(read_only=True)
+    # 2.0 기능 7: 지금까지 반품한 수량(0 이상, 출고한 수량 이하). 반품 가능 수량은 shipped_quantity - returned_quantity이고 화면이 계산한다.
+    returned_quantity = serializers.IntegerField(read_only=True)
     # 1.0 기능 7: 판매 단가(정수 원, 없으면 null)와 서버가 계산한 품목 금액(수량 x 단가, 단가가 없으면 null).
     unit_price = serializers.IntegerField(read_only=True, allow_null=True)
     line_amount = serializers.SerializerMethodField()
@@ -100,8 +108,28 @@ class ShipmentSerializer(serializers.Serializer):
     lines = ShipmentLineSerializer(many=True, read_only=True)
 
 
+class OrderReturnLineSerializer(serializers.Serializer):
+    """반품 건의 품목: 어느 주문 품목에서 몇 개를 되돌렸는지. line_id는 주문 상세의 lines[].id와 같다."""
+
+    line_id = serializers.UUIDField(source="order_line_id", read_only=True)
+    product = ProductSerializer(source="order_line.product", read_only=True)
+    quantity = serializers.IntegerField(read_only=True)
+
+
+class OrderReturnSerializer(serializers.Serializer):
+    """주문 상세의 반품 건(2.0 기능 7): 번호, 시각, 사유, 메모, 등록자, 품목과 수량. 등록자는 원장 행위자와 같은 모양이다."""
+
+    id = serializers.UUIDField(read_only=True)
+    return_no = serializers.CharField(read_only=True)
+    created_at = UtcDateTimeField(read_only=True)
+    reason = serializers.CharField(read_only=True)
+    note = serializers.CharField(read_only=True, allow_null=True)
+    created_by = ActorSerializer(source="created_by_user", read_only=True)
+    lines = OrderReturnLineSerializer(many=True, read_only=True)
+
+
 class OrderDetailSerializer(serializers.Serializer):
-    """주문 상세(R22). GET orders/{id}/와 쓰기 응답(생성, 수정, 확정, 출고, 잔량 취소)이 같은 모양을 쓴다.
+    """주문 상세(R22). GET orders/{id}/와 쓰기 응답(생성, 수정, 확정, 출고, 잔량 취소, 반품)이 같은 모양을 쓴다.
 
     입력은 order_detail_queryset으로 읽은 SalesOrder다. position은 응답에 넣지 않는다.
     """
@@ -130,6 +158,8 @@ class OrderDetailSerializer(serializers.Serializer):
     close_note = serializers.CharField(read_only=True, allow_null=True)
     # 2.0 기능 6: 출고 건 목록(출고 시각 오름차순). 출고한 적이 없는 주문은 빈 배열이다.
     shipments = ShipmentSerializer(many=True, read_only=True)
+    # 2.0 기능 7: 반품 건 목록(등록 시각 오름차순). 반품한 적이 없는 주문은 빈 배열이다.
+    returns = OrderReturnSerializer(many=True, read_only=True)
     movements_url = serializers.SerializerMethodField()
 
     def get_order_total(self, order):
