@@ -28,6 +28,7 @@ export const problemCodes = [
   "EXTERNAL_ORDER_NO_ALREADY_EXISTS",
   "CUSTOMER_NAME_ALREADY_EXISTS",
   "SUPPLIER_NAME_ALREADY_EXISTS",
+  "IMPORT_CONFLICT",
   "PO_STATE_CONFLICT",
   "PO_RECEIPT_EXCEEDS_REMAINING",
   "PRODUCT_HAS_RESERVATION",
@@ -103,7 +104,9 @@ type ProblemText = {
 // field with a wrong shape is dropped as a whole and the problem itself is kept.
 export type Problem =
   // `reservedQuantity`: the 400 BELOW_RESERVED of a stock adjustment says how many confirmed orders reserve (the server's number).
-  | (ProblemText & { code: "INVALID_INPUT"; errors: FieldError[]; reservedQuantity?: number })
+  // `errorCount` and `rowCount`: the 400 of an excel import with row errors (2.0 I-9) lists at most 50 of them in `errors` and says how many there are in all and how
+  // many data rows the file had (the server's numbers).
+  | (ProblemText & { code: "INVALID_INPUT"; errors: FieldError[]; reservedQuantity?: number; errorCount?: number; rowCount?: number })
   | (ProblemText & { code: "INSUFFICIENT_STOCK"; shortages?: Shortage[] })
   | (ProblemText & {
       code: "ORDER_STATE_CONFLICT";
@@ -162,12 +165,14 @@ type RequestOptions = {
   signal?: AbortSignal;
 };
 
-export type FetchOptions = RequestOptions & { method?: string; body?: string };
+export type FetchOptions = RequestOptions & { method?: string; body?: string | FormData; timeoutMs?: number };
 // method is POST unless the caller asks for PATCH (a draft save) or DELETE (a draft delete).
 export type WriteOptions = RequestOptions & { method?: "POST" | "PATCH" | "DELETE"; body?: unknown; idempotencyKey?: string };
 
 // Applies to each request on its own: apiWrite makes two requests, so it can take up to twice this.
 const timeLimitMs = 8000;
+// An upload carries a file of up to 2 MB and the server reads it before it answers, so it gets longer (the server's own limit is 30 seconds).
+const uploadLimitMs = 30000;
 const csrfPath = "/api/v1/auth/csrf/";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -301,6 +306,8 @@ export function parseProblem(status: number, body: unknown): Problem | null {
       ...text,
       errors: parsed,
       ...(isCount(body.reserved_quantity) ? { reservedQuantity: body.reserved_quantity } : {}),
+      ...(isCount(body.error_count) ? { errorCount: body.error_count } : {}),
+      ...(isCount(body.row_count) ? { rowCount: body.row_count } : {}),
     };
   }
   if (body.code === "INSUFFICIENT_STOCK") {
@@ -398,9 +405,9 @@ export async function apiFetch(path: string, options: FetchOptions = {}): Promis
 }
 
 async function fetchOnce(path: string, options: FetchOptions): Promise<ApiResult> {
-  const { origin, headers, signal, method, body } = options;
-  // Every request gets its own eight-second limit. A caller's signal cancels in addition to it.
-  const limit = AbortSignal.timeout(timeLimitMs);
+  const { origin, headers, signal, method, body, timeoutMs = timeLimitMs } = options;
+  // Every request gets its own eight-second limit (an upload more). A caller's signal cancels in addition to it.
+  const limit = AbortSignal.timeout(timeoutMs);
   try {
     const response = await fetch(origin ? new URL(path, origin) : path, {
       method,
@@ -458,6 +465,45 @@ export async function apiWrite(path: string, options: WriteOptions = {}): Promis
 
   if (signal?.aborted) return { kind: "aborted" };
   const result = await apiFetch(path, { origin, signal, method, headers: writeHeaders, body: json });
+  // The POST may have reached the server before the caller cancelled it.
+  return result.kind === "aborted" ? { kind: "unavailable" } : result;
+}
+
+export type UploadOptions = RequestOptions & {
+  file: Blob;
+  // The name the server sees (it never trusts or echoes it).
+  fileName?: string;
+  // Absent for the check (?dry_run=1), which writes nothing and needs no key. The apply needs one, and the same key goes with the same file when it is sent again.
+  idempotencyKey?: string;
+};
+
+// Sends one file as multipart/form-data (the two excel import paths only, 2.0 I-9). Like apiWrite it fetches a fresh CSRF token first and returns "not-sent" when
+// the POST never went out. The Content-Type is left to the browser so it writes the boundary. The upload has its own, longer time limit.
+export async function apiUpload(path: string, options: UploadOptions): Promise<ApiResult> {
+  const { origin, headers, signal, file, fileName, idempotencyKey } = options;
+
+  const csrf = await apiFetch(csrfPath, { origin, signal });
+  if (csrf.kind === "aborted") return csrf;
+  if (csrf.kind !== "success" || !isRecord(csrf.data) ||
+      typeof csrf.data.csrf_token !== "string" || !csrf.data.csrf_token) {
+    return { kind: "not-sent" };
+  }
+
+  let uploadHeaders: Headers;
+  let form: FormData;
+  try {
+    uploadHeaders = new Headers(headers);
+    uploadHeaders.set("X-CSRFToken", csrf.data.csrf_token);
+    if (idempotencyKey) uploadHeaders.set("Idempotency-Key", idempotencyKey);
+    form = new FormData();
+    if (fileName === undefined) form.append("file", file);
+    else form.append("file", file, fileName);
+  } catch {
+    return { kind: "not-sent" };
+  }
+
+  if (signal?.aborted) return { kind: "aborted" };
+  const result = await apiFetch(path, { origin, signal, method: "POST", headers: uploadHeaders, body: form, timeoutMs: uploadLimitMs });
   // The POST may have reached the server before the caller cancelled it.
   return result.kind === "aborted" ? { kind: "unavailable" } : result;
 }

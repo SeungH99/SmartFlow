@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const api = vi.hoisted(() => ({ apiFetch: vi.fn(), apiWrite: vi.fn() }));
+const api = vi.hoisted(() => ({ apiFetch: vi.fn(), apiWrite: vi.fn(), apiUpload: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
 
 import { ShellContext } from "@/components/app-shell/shell-context";
@@ -71,6 +71,7 @@ beforeEach(() => {
   sessionStorage.clear();
   api.apiFetch.mockReset();
   api.apiWrite.mockReset();
+  api.apiUpload.mockReset();
   listRoute = () => ok(rawPage(pageOf(rows)));
   api.apiFetch.mockImplementation(async (path: string) => (path.includes("/customers/") ? listRoute(path) : problem(404, "NOT_FOUND")));
 });
@@ -485,5 +486,47 @@ describe("390px", () => {
     const sheet = await screen.findByRole("dialog", { name: "거래처 수정" });
     expect(document.activeElement).toBe(nameBox());
     expect(within(sheet).getByRole("checkbox", { name: "사용 중" })).toBeTruthy();
+  });
+});
+
+// ---- excel import (ERP-S18, 2.0 I-9) ----------------------------------------------------------------------------
+describe("excel import", () => {
+  const importDialog = () => screen.getByRole("dialog", { name: "거래처 일괄 등록" });
+
+  test("[엑셀로 등록] sits before the create button in the page head and opens the import dialog", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    const head = document.querySelector("[data-slot=page-head]")!;
+    const names = [...head.querySelectorAll("button")].map((node) => node.textContent);
+    expect(names.slice(0, 2)).toEqual(["엑셀로 등록", "거래처 등록"]);
+    // 같은 이름의 버튼이 390px용으로 하나 더 있어도(CSS가 폭에 맞춰 하나만 보인다) 눌러서 연다.
+    await user.click(screen.getAllByRole("button", { name: "엑셀로 등록" })[0]);
+    await screen.findByRole("dialog", { name: "거래처 일괄 등록" });
+    expect(within(importDialog()).getByText("1 / 3 · 파일 선택")).toBeTruthy();
+  });
+
+  test("after an import, closing reads the list again from the first page and the focus returns to the opener", async () => {
+    const user = userEvent.setup();
+    screenFor();
+    api.apiUpload.mockImplementation(async (path: string) =>
+      path.includes("dry_run=1")
+        ? ok({ kind: "customers", dry_run: true, row_count: 3, create_count: 3, error_count: 0, errors: [] })
+        : ok({ kind: "customers", created_count: 3 }, 201),
+    );
+    const opener = screen.getAllByRole("button", { name: "엑셀로 등록" })[0];
+    await user.click(opener);
+    await screen.findByRole("dialog", { name: "거래처 일괄 등록" });
+    await user.upload(document.querySelector<HTMLInputElement>("input[type=file]")!, new File(["x"], "목록.xlsx"));
+    await waitFor(() => expect(within(importDialog()).getByText("2 / 3 · 검증 결과")).toBeTruthy());
+    await user.click(within(importDialog()).getByRole("button", { name: "등록" }));
+    expect(await within(importDialog()).findByText("거래처 3곳을 등록했습니다")).toBeTruthy();
+    const before = listPaths().length;
+
+    await user.click(within(importDialog()).getByRole("button", { name: "닫기" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(listPaths().length).toBeGreaterThan(before));
+    expect(api.apiWrite).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(opener);
   });
 });

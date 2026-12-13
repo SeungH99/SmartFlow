@@ -106,7 +106,7 @@ export type UseWrite = {
   dismissMarker: () => void;
 };
 
-function newKey(): string {
+export function newKey(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
   // randomUUID exists only in secure contexts. A UUIDv4 from getRandomValues is the same thing.
   const bytes = crypto.getRandomValues(new Uint8Array(16));

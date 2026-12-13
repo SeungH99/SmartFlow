@@ -4,6 +4,8 @@ import {
   classifyWrite,
   isOrderStatus,
   parseCustomerPage,
+  parseImportPreview,
+  parseImportResult,
   parseOrderDetail,
   parseOrderPage,
   parseProductPage,
@@ -501,6 +503,13 @@ const table = [
     recheck: cell("business-conflict", true, false, true, "reread"),
   },
   {
+    // 2.0 I-9: the stored 409 of an excel import whose rows were taken between the check and the apply. The check (a resend of the same key and file) gets it back: nothing was written, so it is settled.
+    row: "409 IMPORT_CONFLICT",
+    results: [problem(409, "IMPORT_CONFLICT")],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
     // 2.0 I-6: the stored 409 of a supplier name that was taken is replayed by the check like the first send: a refusal, nothing was saved, the form is free.
     row: "409 SUPPLIER_NAME_ALREADY_EXISTS",
     results: [problem(409, "SUPPLIER_NAME_ALREADY_EXISTS")],
@@ -637,6 +646,8 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "member-create": ["구성원 추가", "POST", "members/", "resend", false, "members"],
     "member-update": ["구성원 변경", "PATCH", "members/o-1/", "resend", false, "members"],
     "member-reset-password": ["비밀번호 재설정", "POST", "members/o-1/reset-password/", "resend", false, "members"],
+    "product-import": ["일괄 등록", "POST", "products/import/", "resend", false, "products"],
+    "customer-import": ["일괄 등록", "POST", "customers/import/", "resend", false, "customers"],
   });
   // D18: confirm is done at CONFIRMED or beyond. An edit is never read.
   // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect; so did a partly shipped, a shipped and a closed one.
@@ -811,4 +822,42 @@ test("a linked receipt reads the purchase order part, an unlinked one has none, 
     const read = parseReceipt({ ...receipt, purchase_order: broken });
     assert.ok(read && !("purchaseOrder" in read), JSON.stringify(broken));
   }
+});
+
+// Value: protects=the import dialog reads the server's check result and apply result as the backend sends them (backend config/importexport.py);
+// fails_when=a count or an error row is read from another name, or a body that is not the documented shape is accepted.
+test("parseImportPreview reads the dry_run body and rejects other shapes", () => {
+  const body = {
+    kind: "products", dry_run: true, row_count: 120, create_count: 0, error_count: 62,
+    errors: [{ row: 7, column: "SKU", field: "7행 SKU", message: "이미 등록된 SKU입니다(TWL-4080-GY)" }, { row: 9, column: "", field: "9행", message: "양식에 없는 열에 값이 있습니다." }],
+  };
+  assert.deepEqual(parseImportPreview(body), {
+    kind: "products", rowCount: 120, createCount: 0, errorCount: 62,
+    errors: [{ row: 7, column: "SKU", message: "이미 등록된 SKU입니다(TWL-4080-GY)" }, { row: 9, column: "", message: "양식에 없는 열에 값이 있습니다." }],
+  });
+  assert.equal(parseImportPreview({ ...body, dry_run: false }), null);
+  assert.equal(parseImportPreview({ ...body, kind: "orders" }), null);
+  assert.equal(parseImportPreview({ ...body, error_count: "62" }), null);
+  assert.equal(parseImportPreview({ ...body, errors: [{ row: 1 }] }), null);
+  assert.equal(parseImportPreview(null), null);
+});
+
+test("parseImportResult reads the 201 body", () => {
+  assert.deepEqual(parseImportResult({ kind: "customers", created_count: 23 }), { kind: "customers", createdCount: 23 });
+  assert.equal(parseImportResult({ kind: "customers", created_count: -1 }), null);
+  assert.equal(parseImportResult({ created_count: 3 }), null);
+});
+
+// Value: protects=the two import writes are in the write table with the paths the backend serves and the same resend check as the other creations;
+// fails_when=a path or a label drifts from backend products/import/ and customers/import/.
+test("the import writes are in the write table", () => {
+  assert.equal(writeActions["product-import"].path("collection"), "products/import/");
+  assert.equal(writeActions["customer-import"].path("collection"), "customers/import/");
+  for (const name of ["product-import", "customer-import"]) {
+    assert.equal(writeActions[name].method, "POST");
+    assert.equal(writeActions[name].recheck, "resend");
+    assert.equal(writeActions[name].leaveMarker, false);
+  }
+  assert.equal(writeActions["product-import"].conflictDestination, "products");
+  assert.equal(writeActions["customer-import"].conflictDestination, "customers");
 });
