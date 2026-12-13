@@ -125,9 +125,11 @@ DEMO_SUPPLIERS = {
         ("신우상사(가상)", "남도윤", "", True),
     ),
 }
-# 발주: (상태, 공급처 이름, 품목 [(SKU, 수량)], 작성, 확정, 취소, 입고 [(SKU, 수량, 몇 시간 전)]). 시각은 몇 시간 전이고 확정, 취소가 없으면 None, 입고가 없으면 빈 튜플이다. 단가는 DEMO_PRICES의 기본 매입가다.
+# 데모 조직의 발주 승인 기준 금액(2.0 I-8, 원). 합계가 이 금액을 넘는 발주는 승인이 필요하다. reset_demo가 방문자가 바꿔 둔 값을 이 값으로 되돌린다(seed_demo는 값을 채우지 않는다).
+DEMO_APPROVAL_THRESHOLD = 5_000_000
+# 발주: (상태, 공급처 이름, 품목 [(SKU, 수량)], 작성, 확정, 취소, 입고 [(SKU, 수량, 몇 시간 전)]). 시각은 몇 시간 전이고 확정, 취소가 없으면 None, 입고가 없으면 빈 튜플이다. 승인 대기(PENDING_APPROVAL)는 확정 자리가 승인 요청 시각이다. 단가는 DEMO_PRICES의 기본 매입가다.
 # 발주 번호가 시각 순서를 따르도록 작성이 이른 것(몇 시간 전이 큰 것)부터 적는다. 실제 서비스(create_purchase_order, submit_purchase_order, cancel_purchase_order, 연결 입고 receive)로 만든다.
-# 입고가 있는 발주는 연결 입고(I-7)로 받고 상태는 서비스가 PARTIALLY_RECEIVED로 바꾼다. 승인 대기 발주는 I-8이 더한다. 조직 a의 재고 부족 영역(BSK, MUG)을 채우는 발주를 보인다.
+# 입고가 있는 발주는 연결 입고(I-7)로 받고 상태는 서비스가 PARTIALLY_RECEIVED로 바꾼다. 승인 대기 발주(I-8)는 합계가 기준 금액(DEMO_APPROVAL_THRESHOLD, 5,000,000원)을 넘게 잡았다: 조직 a는 7,270,000원, 조직 b는 5,600,000원이다. 조직 a의 재고 부족 영역(BSK, MUG)을 채우는 발주를 보인다.
 # 조직 a의 다온패브릭 발주가 부분 입고 시나리오다: PLW는 발주 수량 전부, TWL은 100개 중 40개를 받아 "1/2 품목 입고", 잔량 60개가 남는다(두 상품 모두 안전재고보다 충분해 재고 부족 영역은 그대로다).
 PURCHASE_ORDERS = {
     "a": (
@@ -142,10 +144,12 @@ PURCHASE_ORDERS = {
             (("PLW-5070-BG", 50, 30), ("TWL-4080-GY", 40, 20)),
         ),
         (PurchaseOrderStatus.ORDERED, "한결도매(가상)", (("MUG-350-CR", 60), ("BSK-RTN-M", 20)), 40, 39, None, ()),
+        (PurchaseOrderStatus.PENDING_APPROVAL, "새벽물산(가상)", (("PLW-5070-BG", 300), ("TWL-4080-GY", 200)), 30, 29, None, ()),
         (PurchaseOrderStatus.DRAFT, "청명주방(가상)", (("MUG-350-CR", 80), ("BSK-RTN-M", 20)), 8, None, None, ()),
     ),
     "b": (
         (PurchaseOrderStatus.ORDERED, "동원리빙(가상)", (("TWL-4080-GY", 60),), 50, 49, None, ()),
+        (PurchaseOrderStatus.PENDING_APPROVAL, "신우상사(가상)", (("TWL-4080-GY", 1000),), 20, 19, None, ()),
         (PurchaseOrderStatus.DRAFT, "신우상사(가상)", (("CUP-200-WH", 30),), 5, None, None, ()),
     ),
 }
@@ -307,10 +311,11 @@ class Command(BaseCommand):
         return orphans
 
     def restore_catalog(self, org_ids):
-        """조직 이름, 상품 목록과 이름·기본 판매가·기본 매입가·안전재고·사용 여부, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
+        """조직 이름과 발주 승인 기준 금액, 상품 목록과 이름·기본 판매가·기본 매입가·안전재고·사용 여부, 잔고, 거래처 목록과 내용을 시드 상태로 되돌린다(잔고 0, 예약 0)."""
         scenario_start = timezone.now() - datetime.timedelta(hours=HISTORY_FIRST_HOURS + HISTORY_RECEIPT_LEAD)
         for key, (org_id, name) in DEMO_ORGANIZATIONS.items():
-            Organization.objects.filter(pk=org_id).update(name=name)
+            # 승인 기준 금액도 되돌린다(방문자가 바꿔 두면 승인 대기 시나리오가 달라지고 아래 발주의 승인 요청이 바로 확정돼 버린다).
+            Organization.objects.filter(pk=org_id).update(name=name, purchase_approval_threshold=DEMO_APPROVAL_THRESHOLD)
             skus = [normalize_sku(sku) for sku, _ in DEMO_PRODUCTS[key]]
             # 시드에 없는 상품은 지운다. 잔고가 상품을 참조하므로 잔고부터 지운다.
             StockBalance.objects.filter(org_id=org_id).exclude(product__sku__in=skus).delete()
@@ -454,6 +459,10 @@ class Command(BaseCommand):
                 continue
             with clock(ago(ordered)):
                 purchase_order = purchasing_services.submit_purchase_order(org_id, stock, purchase_order.id, purchase_order.version)
+            if status == PurchaseOrderStatus.PENDING_APPROVAL:
+                # 서버가 합계를 기준 금액과 견줘 보낸다. 시나리오의 합계가 기준을 넘지 않으면 바로 확정돼 버리므로 여기서 잡는다.
+                assert purchase_order.status == PurchaseOrderStatus.PENDING_APPROVAL, purchase_order.po_no
+                continue
             if status == PurchaseOrderStatus.CANCELLED:
                 with clock(ago(cancelled)):
                     purchasing_services.cancel_purchase_order(org_id, stock, purchase_order.id, purchase_order.version, None)

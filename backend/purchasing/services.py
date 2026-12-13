@@ -1,10 +1,11 @@
 """공급처와 발주 쓰기 서비스(2.0 기능 1, I-6). 모든 함수는 호출한 쪽이 연 트랜잭션 안에서 실행한다(idempotency.service.run_idempotent의 work).
 
-이 모듈은 작성, 수정, 삭제, 확정(submit), 취소, 잔량 종료를 다룬다. 승인(I-8)은 없고 확정(submit)은 바로 ORDERED로 간다.
+이 모듈은 작성, 수정, 삭제, 확정·승인 요청(submit), 승인, 반려, 철회, 취소, 잔량 종료를 다룬다. submit은 서버가 합계를 기준 금액과 견줘 ORDERED나 PENDING_APPROVAL로 보낸다(I-8).
 재고와 잔고, 원장은 건드리지 않는다. 연결 입고(I-7)가 만드는 PARTIALLY_RECEIVED, RECEIVED 전이는 purchasing.receiving이 inventory.services.receive 안에서 한다.
 
 상태 전이(2.0 계획 E2-13, 허용되지 않은 전이는 저장되는 409 PO_STATE_CONFLICT):
-    DRAFT -> ORDERED(submit) | (삭제)
+    DRAFT -> ORDERED(submit, 합계가 기준 금액 이하이거나 기준이 없을 때) | PENDING_APPROVAL(submit, 합계가 기준 금액 초과) | (삭제)
+    PENDING_APPROVAL -> ORDERED(approve, ADMIN) | REJECTED(reject, ADMIN, 사유 필수) | DRAFT(withdraw, 철회)
     ORDERED -> CANCELLED(cancel, 입고가 하나도 없을 때)
     PARTIALLY_RECEIVED -> CLOSED(close, 잔량 종료)
     ORDERED -> PARTIALLY_RECEIVED | RECEIVED, PARTIALLY_RECEIVED -> RECEIVED 는 연결 입고(I-7, purchasing.receiving)가 한다.
@@ -12,6 +13,8 @@ ORDERED에서 잔량 종료는 입고가 없으므로 취소만 된다.
 
 잠금 순서(2.0 계획 1절, E2-6): 키 행 -> 조직 행(번호를 만들거나 공급처 이름을 바꿀 때만) -> 발주 행(FOR UPDATE) -> 공급처 행 -> 상품 행(id 오름차순).
 발주를 만드는 쓰기는 조직 행 -> 공급처 행 -> 상품 행이고, 발주 행을 잡는 쓰기는 발주 행 -> 공급처 행 -> 상품 행이다. 거꾸로 잡는 경로는 없다.
+submit은 발주 행을 잠근 뒤 같은 트랜잭션에서 조직의 기준 금액을 잠그지 않고 읽는다(E2-14: 기준을 바꾸는 쓰기와 겹치면 커밋된 쪽 값이고 저장된 requires_approval이 이후를 고정한다).
+기준 금액을 바꾸는 쓰기(update_approval_threshold)는 조직 행만 잠그고 발주 행은 잡지 않는다. 승인, 반려, 철회는 발주 행만 잠그므로 서로 직렬화되고 진 쪽은 저장되는 409 PO_STATE_CONFLICT다.
 연결 입고는 조직 행 -> 발주 행 -> 발주 품목 행 -> 상품 행 -> 잔고 행이다. 취소와 잔량 종료도 발주 행을 잠그므로 입고와 겹치면 발주 행 잠금이 직렬화한다.
 """
 
@@ -20,6 +23,7 @@ from django.utils import timezone
 from rest_framework.exceptions import NotFound
 
 from config.api_exceptions import InvalidInput
+from config.money import line_amount
 from config.numbering import next_sequence_no
 from idempotency.service import DeterministicConflict
 from organizations.models import Organization
@@ -259,17 +263,123 @@ def delete_purchase_order(organization_id, purchase_order_id, version):
     return deleted
 
 
+def purchase_order_total(organization_id, purchase_order):
+    """발주 합계(Σ 수량 x 단가, 정수 원). 서버가 계산한다."""
+    return sum(
+        line_amount(line.quantity, line.unit_cost)
+        for line in PurchaseOrderLine.objects.filter(org_id=organization_id, purchase_order=purchase_order)
+    )
+
+
+def approval_required(total, threshold):
+    """승인이 필요한가: 기준 금액이 있고 합계가 기준을 넘을 때만이다(초과, 같으면 필요 없다. 계획 2-B). 기준이 없으면(NULL) 승인 없음이다(2-A)."""
+    return threshold is not None and total > threshold
+
+
+def read_approval_threshold(organization_id):
+    """조직의 승인 기준 금액(없으면 None). 조직 행을 잠그지 않는 일반 읽기다(E2-14)."""
+    return (
+        Organization.objects.filter(id=organization_id).values_list("purchase_approval_threshold", flat=True).first()
+    )
+
+
+def update_approval_threshold(organization_id, threshold):
+    """조직의 승인 기준 금액을 바꾼다(None은 승인 없음). 조직 행을 FOR NO KEY UPDATE로 잠그고 쓴다. 이미 요청한 발주는 바뀌지 않는다(저장된 requires_approval)."""
+    organization = Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+    organization.purchase_approval_threshold = threshold
+    organization.save(update_fields=["purchase_approval_threshold"])
+    return organization.purchase_approval_threshold
+
+
 def submit_purchase_order(organization_id, membership, purchase_order_id, version):
-    """DRAFT 발주를 확정한다(I-6: 승인이 없으므로 바로 ORDERED). 품목이 하나도 없는 초안은 만들 수 없으므로 따로 검사하지 않는다."""
+    """DRAFT 발주를 확정하거나 승인을 요청한다. 서버가 합계를 계산해 조직의 기준 금액과 견주고(클라이언트는 필요 여부를 정하지 않는다) 결과를 발주에 저장한다.
+
+    합계가 기준을 초과하면 PENDING_APPROVAL, 아니면 바로 ORDERED다. requires_approval과 그 때의 기준 금액(approval_threshold)을 저장하므로
+    이후 기준을 바꿔도 이미 낸 요청은 바뀌지 않는다. 품목이 하나도 없는 초안은 만들 수 없으므로 따로 검사하지 않는다.
+    """
     purchase_order = lock_purchase_order(organization_id, purchase_order_id)
     ensure_po_state(purchase_order, PurchaseOrderStatus.DRAFT, version)
+    threshold = read_approval_threshold(organization_id)
+    needs_approval = approval_required(purchase_order_total(organization_id, purchase_order), threshold)
+    now = timezone.now()
+    purchase_order.requires_approval = needs_approval
+    purchase_order.approval_threshold = threshold
+    purchase_order.submitted_at = now
+    purchase_order.submitted_by_user_id = membership.user_id
+    update_fields = [
+        "status", "version", "requires_approval", "approval_threshold", "submitted_at", "submitted_by_user", "updated_at"
+    ]
+    if needs_approval:
+        purchase_order.status = PurchaseOrderStatus.PENDING_APPROVAL
+    else:
+        purchase_order.status = PurchaseOrderStatus.ORDERED
+        purchase_order.ordered_at = now
+        purchase_order.ordered_by_user_id = membership.user_id
+        update_fields += ["ordered_at", "ordered_by_user"]
+    purchase_order.version += 1
+    purchase_order.updated_at = now
+    purchase_order.save(update_fields=update_fields)
+    return purchase_order
+
+
+def approve_purchase_order(organization_id, membership, purchase_order_id, version):
+    """승인 대기 발주를 승인한다(ADMIN은 뷰가 확인한다). 승인 = 확정이라 바로 ORDERED가 되고 승인 시각과 사람이 확정 시각과 사람이기도 하다.
+
+    요청한 사람이 승인해도 막지 않는다(계획 2-C). 이력과 응답의 self_approved가 알린다.
+    """
+    purchase_order = lock_purchase_order(organization_id, purchase_order_id)
+    ensure_po_state(purchase_order, PurchaseOrderStatus.PENDING_APPROVAL, version)
     now = timezone.now()
     purchase_order.status = PurchaseOrderStatus.ORDERED
     purchase_order.version += 1
+    purchase_order.approved_at = now
+    purchase_order.approved_by_user_id = membership.user_id
     purchase_order.ordered_at = now
     purchase_order.ordered_by_user_id = membership.user_id
     purchase_order.updated_at = now
-    purchase_order.save(update_fields=["status", "version", "ordered_at", "ordered_by_user", "updated_at"])
+    purchase_order.save(
+        update_fields=["status", "version", "approved_at", "approved_by_user", "ordered_at", "ordered_by_user", "updated_at"]
+    )
+    return purchase_order
+
+
+def reject_purchase_order(organization_id, membership, purchase_order_id, version, note):
+    """승인 대기 발주를 반려한다(사유는 필수이고 뷰가 확인한다). REJECTED는 종결이다(2-D): 고치지 않고 [다시 작성]으로 새 초안을 만든다."""
+    purchase_order = lock_purchase_order(organization_id, purchase_order_id)
+    ensure_po_state(purchase_order, PurchaseOrderStatus.PENDING_APPROVAL, version)
+    now = timezone.now()
+    purchase_order.status = PurchaseOrderStatus.REJECTED
+    purchase_order.version += 1
+    purchase_order.rejected_at = now
+    purchase_order.rejected_by_user_id = membership.user_id
+    purchase_order.reject_note = note
+    purchase_order.updated_at = now
+    purchase_order.save(
+        update_fields=["status", "version", "rejected_at", "rejected_by_user", "reject_note", "updated_at"]
+    )
+    return purchase_order
+
+
+def withdraw_purchase_order(organization_id, purchase_order_id, version):
+    """승인 대기 발주를 초안으로 되돌린다(2-E 철회, E2-14). 요청 열(요청 시각과 사람, 필요 여부, 그 때의 기준 금액)을 비워 처음 초안과 같은 모양으로 돌려놓는다.
+
+    승인과 철회가 겹치면 발주 행 잠금이 직렬화하고 진 쪽은 저장되는 409 PO_STATE_CONFLICT다.
+    """
+    purchase_order = lock_purchase_order(organization_id, purchase_order_id)
+    ensure_po_state(purchase_order, PurchaseOrderStatus.PENDING_APPROVAL, version)
+    now = timezone.now()
+    purchase_order.status = PurchaseOrderStatus.DRAFT
+    purchase_order.version += 1
+    purchase_order.requires_approval = None
+    purchase_order.approval_threshold = None
+    purchase_order.submitted_at = None
+    purchase_order.submitted_by_user_id = None
+    purchase_order.updated_at = now
+    purchase_order.save(
+        update_fields=[
+            "status", "version", "requires_approval", "approval_threshold", "submitted_at", "submitted_by_user", "updated_at"
+        ]
+    )
     return purchase_order
 
 

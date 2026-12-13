@@ -626,6 +626,9 @@ EXPECTED_FOREIGN_KEYS = {
     "po_org_ordered_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, ordered_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "po_org_cancelled_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, cancelled_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "po_org_closed_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, closed_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_submitted_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, submitted_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_approved_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, approved_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_rejected_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, rejected_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "po_line_org_po_fk": ("purchasing_purchaseorderline", "FOREIGN KEY (org_id, purchase_order_id) REFERENCES purchasing_purchaseorder(org_id, id)"),
     "po_line_org_product_fk": ("purchasing_purchaseorderline", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
 }

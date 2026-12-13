@@ -1,4 +1,4 @@
-"""2.0 I-6 데이터 모델 검증: purchasing 앱의 공급처, 발주, 발주 품목 DB 제약과 조직 복합 FK.
+"""2.0 I-6, I-8 데이터 모델 검증: purchasing 앱의 공급처, 발주, 발주 품목 DB 제약과 조직 복합 FK.
 
 거절 테스트는 모델 검증을 거치지 않는 raw SQL로 PostgreSQL에 직접 쓴다(test_order_model과 같은 방식).
 각 실패 문장은 transaction.atomic 안에서 실행하고, 위반한 제약 이름과 행 수가 그대로인지를 함께 확인한다.
@@ -54,13 +54,39 @@ def po_columns(org, supplier_id, user, status="DRAFT", **overrides):
         closed_at=None,
         closed_by_user_id=None,
         close_note=None,
+        requires_approval=None,
+        approval_threshold=None,
+        submitted_at=None,
+        submitted_by_user_id=None,
+        approved_at=None,
+        approved_by_user_id=None,
+        rejected_at=None,
+        rejected_by_user_id=None,
+        reject_note=None,
     )
     columns.update(overrides)
     return columns
 
 
+def submitted(user, requires_approval=False, **overrides):
+    """승인 요청 열(I-8): 요청 시각과 사람, 승인 필요 여부."""
+    return dict(requires_approval=requires_approval, submitted_at=AT, submitted_by_user_id=user.id, **overrides)
+
+
 def ordered(user, **overrides):
-    return dict(ordered_at=AT, ordered_by_user_id=user.id, **overrides)
+    """승인 없이 바로 확정된 발주의 열(요청 열 + 확정 열)."""
+    return dict(ordered_at=AT, ordered_by_user_id=user.id, **submitted(user), **overrides)
+
+
+def approved(user, **overrides):
+    """승인으로 확정된 발주의 열(승인 = 확정이라 확정 시각과 사람이 승인 시각과 사람이다)."""
+    return dict(
+        ordered_at=AT, ordered_by_user_id=user.id, approved_at=AT, approved_by_user_id=user.id, **submitted(user, True), **overrides
+    )
+
+
+def rejected(user, **overrides):
+    return dict(rejected_at=AT, rejected_by_user_id=user.id, reject_note="단가 확인", **submitted(user, True), **overrides)
 
 
 def line_columns(org, po_id, product, **overrides):
@@ -107,13 +133,22 @@ def test_po_rejects_a_supplier_of_another_organization(world):
         ("po_org_ordered_by_membership_fk", "ORDERED", lambda user: {"ordered_by_user_id": user.id}),
         ("po_org_cancelled_by_membership_fk", "CANCELLED", lambda user: {"cancelled_by_user_id": user.id}),
         ("po_org_closed_by_membership_fk", "CLOSED", lambda user: {"closed_by_user_id": user.id}),
+        ("po_org_submitted_by_membership_fk", "ORDERED", lambda user: {"submitted_by_user_id": user.id}),
+        ("po_org_approved_by_membership_fk", "APPROVED", lambda user: {"approved_by_user_id": user.id}),
+        ("po_org_rejected_by_membership_fk", "REJECTED", lambda user: {"rejected_by_user_id": user.id}),
     ],
 )
 def test_po_rejects_actors_who_are_not_members_of_its_organization(world, constraint, status, build):
     supplier = make_supplier(world.org_a)
-    columns = po_columns(world.org_a, supplier.id, world.user_a, status)
+    # 승인으로 확정된 발주는 상태가 ORDERED이고 승인 열이 있다("APPROVED"는 이 시험 안의 이름이다).
+    columns = po_columns(world.org_a, supplier.id, world.user_a, "ORDERED" if status == "APPROVED" else status)
     # 나머지 행위자 열은 같은 조직의 구성원으로 두고, 시험하는 열만 다른 조직의 사용자(user_b)로 바꾼다.
-    columns.update(ordered(world.user_a) if status != "DRAFT" else {})
+    if status == "REJECTED":
+        columns.update(rejected(world.user_a))
+    elif status == "APPROVED":
+        columns.update(approved(world.user_a))
+    elif status != "DRAFT":
+        columns.update(ordered(world.user_a))
     if status == "CANCELLED":
         columns.update(cancelled_at=AT, cancelled_by_user_id=world.user_a.id)
     if status == "CLOSED":
@@ -138,8 +173,8 @@ def test_status_must_be_one_of_the_known_values(world):
     supplier = make_supplier(world.org_a)
     # 모르는 값은 값 목록 CHECK와 상태 열 조합 CHECK가 함께 거절한다(PostgreSQL이 먼저 평가하는 쪽은 정해져 있지 않다).
     both = {"purchase_order_status_valid", "purchase_order_state_columns"}
-    assert_rejected_by_any(PO_TABLE, both, **po_columns(world.org_a, supplier.id, world.user_a, "PENDING_APPROVAL"))
     assert_rejected_by_any(PO_TABLE, both, **po_columns(world.org_a, supplier.id, world.user_a, "SHIPPED"))
+    assert_rejected_by_any(PO_TABLE, both, **po_columns(world.org_a, supplier.id, world.user_a, "pending_approval"))
 
 
 @pytest.mark.parametrize(
@@ -167,6 +202,38 @@ def test_status_must_be_one_of_the_known_values(world):
         ("CANCELLED", lambda user: {**ordered(user), "cancelled_at": AT, "cancelled_by_user_id": user.id, "close_note": "x"}),
         # 취소는 확정된 발주에서만 한다(초안 삭제는 행을 지운다).
         ("CANCELLED", lambda user: {"cancelled_at": AT, "cancelled_by_user_id": user.id}),
+        # I-8: 초안은 요청한 적이 없다(철회하면 요청 열을 비운다).
+        ("DRAFT", lambda user: submitted(user)),
+        ("DRAFT", lambda user: {"approval_threshold": 100}),
+        ("DRAFT", lambda user: {"approved_at": AT, "approved_by_user_id": user.id}),
+        ("DRAFT", lambda user: rejected(user)),
+        # 승인 대기는 요청했고 승인이 필요했다. 확정, 승인, 반려 열이 없다.
+        ("PENDING_APPROVAL", lambda user: {}),
+        ("PENDING_APPROVAL", lambda user: submitted(user, False)),
+        ("PENDING_APPROVAL", lambda user: {"requires_approval": True, "submitted_at": AT}),
+        ("PENDING_APPROVAL", lambda user: {"requires_approval": True, "submitted_by_user_id": user.id}),
+        ("PENDING_APPROVAL", lambda user: submitted(user, True, ordered_at=AT, ordered_by_user_id=user.id)),
+        ("PENDING_APPROVAL", lambda user: submitted(user, True, approved_at=AT, approved_by_user_id=user.id)),
+        ("PENDING_APPROVAL", lambda user: rejected(user)),
+        # 반려는 사유까지 있고 확정과 승인 열이 없다. 승인이 필요했던 발주만 반려된다.
+        ("REJECTED", lambda user: submitted(user, True)),
+        ("REJECTED", lambda user: {**rejected(user), "reject_note": None}),
+        ("REJECTED", lambda user: {**rejected(user), "rejected_at": None}),
+        ("REJECTED", lambda user: {**rejected(user), "rejected_by_user_id": None}),
+        ("REJECTED", lambda user: {**rejected(user), "requires_approval": False}),
+        ("REJECTED", lambda user: {**rejected(user), **ordered(user)}),
+        ("REJECTED", lambda user: {**rejected(user), "approved_at": AT, "approved_by_user_id": user.id}),
+        # 확정된 발주: 요청 열이 있고 requires_approval이 NULL이 아니다. 승인이 필요했으면 승인 열이 있고 필요 없었으면 없다. 반려 열은 없다.
+        ("ORDERED", lambda user: {"ordered_at": AT, "ordered_by_user_id": user.id}),
+        ("ORDERED", lambda user: {**ordered(user), "requires_approval": None}),
+        ("ORDERED", lambda user: {**ordered(user), "submitted_at": None}),
+        ("ORDERED", lambda user: {**ordered(user), "submitted_by_user_id": None}),
+        ("ORDERED", lambda user: {**ordered(user), "requires_approval": True}),
+        ("ORDERED", lambda user: {**approved(user), "requires_approval": False}),
+        ("ORDERED", lambda user: {**approved(user), "approved_at": None}),
+        ("ORDERED", lambda user: {**approved(user), "approved_by_user_id": None}),
+        ("ORDERED", lambda user: {**ordered(user), **rejected(user)}),
+        ("CLOSED", lambda user: {**approved(user), "closed_at": AT, "closed_by_user_id": user.id, "requires_approval": False}),
     ],
 )
 def test_state_columns_check_rejects_impossible_combinations(world, status, overrides):
@@ -185,10 +252,25 @@ def test_state_columns_check_accepts_every_valid_shape(world):
         "RECEIVED": ordered(user),
         "CLOSED": {**ordered(user), "closed_at": AT, "closed_by_user_id": user.id, "close_note": "남은 수량 종료"},
         "CANCELLED": {**ordered(user), "cancelled_at": AT, "cancelled_by_user_id": user.id, "cancel_note": "취소"},
+        # I-8: 승인 대기, 반려, 승인으로 확정된 뒤의 각 상태.
+        "PENDING_APPROVAL": submitted(user, True, approval_threshold=5000000),
+        "REJECTED": rejected(user, approval_threshold=5000000),
     }
     for status, overrides in shapes.items():
         insert(PO_TABLE, **po_columns(world.org_a, supplier.id, user, status, **overrides))
-    assert PurchaseOrder.objects.count() == len(shapes)
+    # 승인으로 확정된 발주는 확정 이후 상태 어디에서나 승인 열이 남아 있다. 승인 없이 확정된 발주는 기준 금액만 남을 수 있다.
+    for status in ("ORDERED", "PARTIALLY_RECEIVED", "RECEIVED"):
+        insert(PO_TABLE, **po_columns(world.org_a, supplier.id, user, status, **approved(user, approval_threshold=100)))
+    insert(PO_TABLE, **po_columns(world.org_a, supplier.id, user, "ORDERED", **ordered(user, approval_threshold=100)))
+    insert(
+        PO_TABLE,
+        **po_columns(world.org_a, supplier.id, user, "CLOSED", **approved(user), closed_at=AT, closed_by_user_id=user.id),
+    )
+    insert(
+        PO_TABLE,
+        **po_columns(world.org_a, supplier.id, user, "CANCELLED", **approved(user), cancelled_at=AT, cancelled_by_user_id=user.id),
+    )
+    assert PurchaseOrder.objects.count() == len(shapes) + 6
 
 
 def test_version_po_number_and_note_rules(world):

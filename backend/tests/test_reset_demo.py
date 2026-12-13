@@ -66,12 +66,13 @@ STATUS_COUNTS = {
 RECEIPT_COUNTS = {ORG_A_ID: 49, ORG_B_ID: 23}
 MOVEMENT_COUNTS = {ORG_A_ID: 310, ORG_B_ID: 149}
 RETURN_COUNTS = {ORG_A_ID: 2, ORG_B_ID: 1}
-# 2.0 I-6, I-7: 공급처 수와 발주 상태별 수(승인 대기 발주는 I-8이 더한다).
+# 2.0 I-6, I-7, I-8: 공급처 수와 발주 상태별 수(승인 대기는 합계가 기준 금액 5,000,000원을 넘는 발주다).
 SUPPLIER_COUNTS = {ORG_A_ID: 6, ORG_B_ID: 2}
 PURCHASE_ORDER_COUNTS = {
-    ORG_A_ID: {"ORDERED": 1, "PARTIALLY_RECEIVED": 1, "CANCELLED": 1, "DRAFT": 1},
-    ORG_B_ID: {"ORDERED": 1, "DRAFT": 1},
+    ORG_A_ID: {"ORDERED": 1, "PARTIALLY_RECEIVED": 1, "CANCELLED": 1, "PENDING_APPROVAL": 1, "DRAFT": 1},
+    ORG_B_ID: {"ORDERED": 1, "PENDING_APPROVAL": 1, "DRAFT": 1},
 }
+APPROVAL_THRESHOLD = 5_000_000
 
 
 @pytest.fixture(autouse=True)
@@ -159,6 +160,7 @@ def fingerprint():
             )
             for po in PurchaseOrder.objects.select_related("supplier").order_by("org_id", "po_no")
         ],
+        "approval_thresholds": sorted(Organization.objects.filter(id__in=BALANCES).values_list("id", "purchase_approval_threshold")),
         "default_prices": sorted(Product.objects.values_list("org_id", "sku", "default_price", "default_cost", "safety_stock")),
         "balances": {org_id: balances_of(org_id) for org_id in BALANCES},
         "movement_types": sorted(
@@ -849,11 +851,43 @@ def test_scenario_has_suppliers_and_purchase_orders_made_by_the_real_services(ev
     evidence(
         "I6o",
         "reset_demo가 공급처와 발주(초안, 발주됨, 취소됨, 일부 입고)를 서비스로 만들고 번호와 시각 순서가 맞다",
-        "공급처 8곳, 발주 6건(발주됨 2, 일부 입고 1, 취소됨 1, 초안 2), 잔고는 고정 시나리오와 같음",
+        "공급처 8곳, 발주 8건(발주됨 2, 일부 입고 1, 승인 대기 2, 취소됨 1, 초안 2), 잔고는 고정 시나리오와 같음",
         f"공급처 {Supplier.objects.count()}곳, 발주 {PurchaseOrder.objects.count()}건"
         f"(발주됨 {PurchaseOrder.objects.filter(status='ORDERED').count()}, 일부 입고 {PurchaseOrder.objects.filter(status='PARTIALLY_RECEIVED').count()}, "
+        f"승인 대기 {PurchaseOrder.objects.filter(status='PENDING_APPROVAL').count()}, "
         f"취소됨 {PurchaseOrder.objects.filter(status='CANCELLED').count()}, 초안 {PurchaseOrder.objects.filter(status='DRAFT').count()}), "
         f"잔고는 고정 시나리오와 {'같음' if {org_id: balances_of(org_id) for org_id in BALANCES} == BALANCES else '다름'}",
+    )
+
+
+def test_scenario_has_pending_approval_requests_over_the_restored_threshold_and_they_wait_for_the_admin(evidence):
+    """2.0 I-8: 방문자가 바꿔 둔 승인 기준 금액을 시드 값(5,000,000원)으로 되돌리고, 그 기준을 넘는 승인 대기 발주가 실제 submit 서비스로 만들어진다."""
+    Organization.objects.filter(id=ORG_A_ID).update(purchase_approval_threshold=1)
+    Organization.objects.filter(id=ORG_B_ID).update(purchase_approval_threshold=None)
+    reset()
+
+    assert {str(org_id): value for org_id, value in Organization.objects.filter(id__in=(ORG_A_ID, ORG_B_ID)).values_list("id", "purchase_approval_threshold")} == {
+        ORG_A_ID: APPROVAL_THRESHOLD,
+        ORG_B_ID: APPROVAL_THRESHOLD,
+    }
+    pending = list(PurchaseOrder.objects.filter(status="PENDING_APPROVAL").select_related("submitted_by_user").order_by("org_id"))
+    assert len(pending) == 2
+    for po in pending:
+        total = sum(line.quantity * line.unit_cost for line in po.lines.all())
+        assert total > APPROVAL_THRESHOLD
+        assert (po.requires_approval, po.approval_threshold, po.version) == (True, APPROVAL_THRESHOLD, 2)
+        assert po.created_at < po.submitted_at < timezone.now()
+        assert po.ordered_at is None and po.approved_at is None and po.rejected_at is None
+    assert [(str(po.org_id), po.submitted_by_user.username) for po in pending] == [(str(ORG_A_ID), "warehouse-a"), (str(ORG_B_ID), "multi")]
+    # 승인 대기 발주는 확정된 것이 아니라 입고도 재고도 건드리지 않는다. 확정된 발주(기준 이하)는 승인 없이 바로 확정됐다.
+    assert all(po.requires_approval is False and po.approved_at is None for po in PurchaseOrder.objects.filter(status__in=("ORDERED", "PARTIALLY_RECEIVED", "CANCELLED")))
+    assert_books_balance()
+    evidence(
+        "I8o",
+        "reset_demo가 방문자가 바꾼 승인 기준을 5,000,000원으로 되돌리고 기준을 넘는 승인 대기 발주를 조직마다 한 건씩 서비스로 만든다",
+        "기준 5,000,000원 · 5,000,000원, 승인 대기 2건(합계가 기준 초과)",
+        f"기준 {' · '.join(f'{v:,}원' for _, v in sorted(Organization.objects.filter(id__in=(ORG_A_ID, ORG_B_ID)).values_list('id', 'purchase_approval_threshold')))}, "
+        f"승인 대기 {len(pending)}건(합계가 기준 {'초과' if all(sum(l.quantity * l.unit_cost for l in po.lines.all()) > APPROVAL_THRESHOLD for po in pending) else '이하'})",
     )
 
 
