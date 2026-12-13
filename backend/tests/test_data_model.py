@@ -620,6 +620,13 @@ EXPECTED_FOREIGN_KEYS = {
     "shipment_line_org_shipment_fk": ("sales_shipmentline", "FOREIGN KEY (org_id, shipment_id) REFERENCES sales_shipment(org_id, id)"),
     "shipment_line_org_order_line_fk": ("sales_shipmentline", "FOREIGN KEY (org_id, order_line_id) REFERENCES sales_orderline(org_id, id)"),
     "idempotency_org_user_membership_fk": ("idempotency_idempotencyrecord", "FOREIGN KEY (org_id, user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_supplier_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, supplier_id) REFERENCES purchasing_supplier(org_id, id)"),
+    "po_org_created_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, created_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_ordered_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, ordered_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_cancelled_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, cancelled_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_closed_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, closed_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_line_org_po_fk": ("purchasing_purchaseorderline", "FOREIGN KEY (org_id, purchase_order_id) REFERENCES purchasing_purchaseorder(org_id, id)"),
+    "po_line_org_product_fk": ("purchasing_purchaseorderline", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
 }
 
 
@@ -673,7 +680,7 @@ def test_new_app_migrations_reverse_and_reapply():
             return {
                 name
                 for name in connection.introspection.table_names(cursor)
-                if name.startswith(("catalog_", "inventory_", "idempotency_", "sales_"))
+                if name.startswith(("catalog_", "inventory_", "idempotency_", "sales_", "purchasing_"))
             }
 
     all_tables = {
@@ -688,6 +695,9 @@ def test_new_app_migrations_reverse_and_reapply():
         "sales_shipmentline",
         "sales_orderreturn",
         "sales_orderreturnline",
+        "purchasing_supplier",
+        "purchasing_purchaseorder",
+        "purchasing_purchaseorderline",
     }
     assert tables() == all_tables
     try:

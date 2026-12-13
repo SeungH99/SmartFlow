@@ -29,6 +29,7 @@ COPY customers ./customers
 COPY members ./members
 COPY inventory ./inventory
 COPY sales ./sales
+COPY purchasing ./purchasing
 COPY dashboard ./dashboard
 COPY idempotency ./idempotency
 USER app

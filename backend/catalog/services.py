@@ -14,6 +14,7 @@ from config.api_exceptions import InvalidInput, StorageIntegrityError
 from idempotency.service import DeterministicConflict
 from inventory.models import Receipt, StockBalance, StockMovement
 from organizations.models import Organization
+from purchasing.models import PurchaseOrderLine
 from sales.models import OrderLine
 
 SKU_LOCKED_MESSAGE = "입고·주문 이력이 있어 SKU를 바꿀 수 없습니다."
@@ -25,6 +26,7 @@ def history_exists(product_ref, org_ref):
     return (
         Q(Exists(Receipt.objects.filter(org_id=org_ref, product_id=product_ref)))
         | Q(Exists(OrderLine.objects.filter(org_id=org_ref, product_id=product_ref)))
+        | Q(Exists(PurchaseOrderLine.objects.filter(org_id=org_ref, product_id=product_ref)))
         | Q(Exists(StockMovement.objects.filter(org_id=org_ref, product_id=product_ref)))
     )
 
@@ -40,6 +42,7 @@ def has_history(product):
     return (
         Receipt.objects.filter(org_id=product.org_id, product_id=product.id).exists()
         or OrderLine.objects.filter(org_id=product.org_id, product_id=product.id).exists()
+        or PurchaseOrderLine.objects.filter(org_id=product.org_id, product_id=product.id).exists()
         or StockMovement.objects.filter(org_id=product.org_id, product_id=product.id).exists()
     )
 
