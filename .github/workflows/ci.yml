@@ -20,8 +20,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # PR에서 바뀐 경로를 보고 작업 단위로 건너뛴다(테스트를 골라 돌리지 않는다: 도는 작업은 늘 전체를 돈다).
+  # 건너뛴 작업은 "skipped"로 끝나 브랜치 보호의 필수 체크(백엔드와 Compose 스택, 프런트엔드)를 통과시킨다.
+  # push(main, develop)와 수동 실행은 경로와 관계없이 모든 작업을 돈다(배포 신호와 통합 브랜치 검사).
+  # 이 작업이 실패하거나 결과를 내지 못하면 아래 작업들은 건너뛰지 않고 모두 돈다(필수 체크가 조용히 통과되지 않게).
+  changes:
+    name: 바뀐 경로
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      onboarding: ${{ steps.filter.outputs.onboarding }}
+    steps:
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        with:
+          # CI 정의가 바뀌면 모든 작업을 돌려 새 정의를 확인한다.
+          # README.md는 백엔드 작업이 증거 표가 최신인지 검사하므로 backend에 넣는다.
+          filters: |
+            backend:
+              - 'backend/**'
+              - 'deploy/**'
+              - 'compose*.yaml'
+              - '.env.example'
+              - 'README.md'
+              - '.github/workflows/ci.yml'
+            frontend:
+              - 'frontend/**'
+              - '.github/workflows/ci.yml'
+            e2e:
+              - 'backend/**'
+              - 'frontend/**'
+              - 'deploy/nginx/**'
+              - 'compose*.yaml'
+              - '.env.example'
+              - '.github/workflows/ci.yml'
+            onboarding:
+              - 'backend/**'
+              - 'frontend/**'
+              - 'scripts/a7-onboarding.sh'
+              - 'compose*.yaml'
+              - '.env.example'
+              - '.github/workflows/ci.yml'
+
   backend:
     name: 백엔드와 Compose 스택
+    needs: changes
+    # push와 수동 실행에서는 changes가 skipped라 그대로 돈다. PR에서는 changes가 성공하고 backend가 false일 때만 건너뛴다.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -33,6 +85,8 @@ jobs:
       - name: 예제 값으로 .env 생성
         run: cp .env.example .env
 
+      # 이미지 빌드에 GitHub Actions 캐시(buildx, type=gha)를 쓰지 않는다. 이슈 #113에서 재 보니 캐시를 받고 올리고
+      # 이미지를 도커로 옮기는 시간이 처음부터 빌드하는 시간보다 길었다(빌드와 기동 88초 -> 118~145초).
       - name: 스택 빌드와 기동
         run: docker compose up --build --detach --wait --wait-timeout 180
 
@@ -44,12 +98,15 @@ jobs:
       - name: 마이그레이션 누락 검사
         run: docker compose exec -T backend python manage.py makemigrations --check --dry-run
 
-      - name: 백엔드 테스트
+      # 평소에는 아래 증거 단계 하나가 전체 테스트와 증거 표를 함께 맡는다. 반복 횟수를 1이 아닌 값으로 수동 실행할 때만 같은 테스트를 반복해서 더 돌린다.
+      - name: 백엔드 테스트 반복
+        if: env.REPEAT != '1'
         run: docker compose exec -T backend pytest --count="$REPEAT"
 
-      # 테스트 결과로 README 증거 표를 다시 만든다. 저장소의 표와 다르면 실패한다.
-      # CI는 README를 커밋하지 않는다. 표가 다르면 로컬에서 같은 명령을 실행해 커밋한다.
-      - name: README 증거 표 재생성
+      # 전체 테스트(병렬 묶음과 직렬 묶음)를 돌리고, 통과하면 결과로 README 증거 표를 다시 만든다.
+      # 테스트가 하나라도 실패하면 이 단계가 0이 아닌 코드로 끝나 CI가 실패한다.
+      # 저장소의 표와 다르면 다음 단계가 실패한다. CI는 README를 커밋하지 않는다. 표가 다르면 로컬에서 같은 명령을 실행해 커밋한다.
+      - name: 백엔드 테스트와 README 증거 표 재생성
         run: docker compose --profile evidence run --rm evidence
 
       - name: README 증거 표가 최신인지 검사
@@ -95,6 +152,8 @@ jobs:
 
   frontend:
     name: 프런트엔드
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -116,10 +175,18 @@ jobs:
 
   # 브라우저 E2E(Playwright, Chromium). 개발 구성 Compose 스택을 따로 띄우고 가상 계정을 시드한 뒤
   # 게이트웨이(http://127.0.0.1:3000)에 붙는다. 운영 구성 검사는 backend 작업이 맡는다.
+  # 테스트 파일을 2개 shard로 나눠 러너 둘이 동시에 돈다. shard마다 스택을 따로 띄우고 시드하므로 shard끼리 데이터를 공유하지 않는다.
   e2e:
-    name: 브라우저 E2E
+    name: 브라우저 E2E (${{ matrix.shard }}/2)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      # 한 shard가 실패해도 다른 shard의 결과와 리포트를 끝까지 본다.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
 
@@ -148,16 +215,16 @@ jobs:
         working-directory: frontend
         run: npx playwright install --with-deps chromium
 
-      - name: E2E 실행
+      - name: E2E 실행(shard ${{ matrix.shard }}/2)
         working-directory: frontend
-        run: npm run test:e2e
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/2
 
       # 실패하면 HTML 리포트와 트레이스, 스크린샷을 내려받아 볼 수 있게 올린다.
       - name: 실패 시 Playwright 리포트 업로드
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: playwright-report-shard-${{ matrix.shard }}
           path: |
             frontend/playwright-report/
             frontend/test-results/
@@ -173,6 +240,8 @@ jobs:
   # 인증 조회와 거래가 되며 seed_demo를 다시 실행해도 데이터가 보존되는지 확인한다. 단계 이름과 시간은 로그에 남는다.
   onboarding:
     name: 온보딩(A7)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.onboarding == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

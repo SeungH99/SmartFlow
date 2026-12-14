@@ -70,6 +70,9 @@ services:
 
   # README 증거 표 재생성: docker compose --profile evidence run --rm evidence
   # 이미지에 담긴 코드가 아니라 마운트한 현재 작업 트리로 테스트를 실행한다.
+  # 이 서비스가 백엔드 전체 테스트 한 번을 겸한다. 테스트가 하나라도 실패하면 표를 쓰지 않고 0이 아닌 코드로 끝난다.
+  # scripts/run_tests.sh가 병렬 묶음(pytest-xdist)과 직렬 묶음(serial 마커)을 나눠 돌리고,
+  # render_evidence.py가 두 junit을 합쳐 표를 만든다.
   # 컨테이너가 쓸 수 있는 파일은 README.md뿐이다. 코드는 읽기 전용이고 .git과 .env는 마운트하지 않는다.
   evidence:
     profiles: ["evidence"]
@@ -80,8 +83,8 @@ services:
       - sh
       - -c
       - >-
-        pytest -p no:cacheprovider --junitxml=/tmp/evidence.xml &&
-        python scripts/render_evidence.py /tmp/evidence.xml /repo/README.md
+        sh scripts/run_tests.sh /tmp &&
+        python scripts/render_evidence.py /tmp/evidence-parallel.xml /tmp/evidence-serial.xml /repo/README.md
     environment: *django-environment
     volumes:
       - ./backend:/repo/backend:ro

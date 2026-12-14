@@ -412,7 +412,7 @@ def test_twenty_lines_and_quantity_bounds_are_accepted(sales):
 # ---------- 키와 재생 ----------
 
 
-@pytest.mark.parametrize("key", [None, "", "not-a-uuid", str(uuid.uuid1()), str(uuid.UUID(int=0))])
+@pytest.mark.parametrize("key", [None, "", "not-a-uuid", "6fa459ea-ee8a-11f1-b42d-00155d014e9d", str(uuid.UUID(int=0))])
 def test_missing_or_malformed_key_is_400_on_the_header_field(sales, key):
     browser, token = sales
     problem = assert_problem(send(browser, token, "post", URL_A, {"lines": lines_of((TWL, 1))}, key), 400, "INVALID_INPUT")

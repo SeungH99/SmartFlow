@@ -25,7 +25,8 @@ from test_auth import (  # noqa: F401
 )
 from test_receipts import sign_in
 
-pytestmark = pytest.mark.django_db(transaction=True)
+# 1만 행의 시간과 메모리를 문턱으로 단언한다. 병렬 부하에서는 흔들리므로 직렬 묶음(-m serial)에서만 돈다.
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.serial]
 
 EXPORT_STOCK = f"/api/v1/organizations/{ORG_A_ID}/stock-balances/export/"
 EXPORT_ORDERS = f"/api/v1/organizations/{ORG_A_ID}/orders/export/"
