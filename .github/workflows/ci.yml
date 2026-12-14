@@ -85,28 +85,10 @@ jobs:
       - name: 예제 값으로 .env 생성
         run: cp .env.example .env
 
-      # 이미지는 buildx로 빌드하고 GitHub Actions 캐시(type=gha)에 레이어를 남긴다. 캐시가 비어 있어도(첫 실행, fork PR) 그냥 처음부터 빌드한다.
-      # 캐시 쓰기가 막혀도(fork PR의 읽기 전용 토큰 등) 빌드는 실패시키지 않는다(ignore-error). 캐시 서비스는 actions 권한이 아니라 실행 토큰을 쓴다.
-      - uses: docker/setup-buildx-action@v4.4.1
-
-      # scope를 작업과 대상(backend, frontend)별로 나눠 서로 덮어쓰지 않는다. compose.yaml의 이미지 이름은 frontend에만 없어 직접 붙인다.
-      - name: 스택 이미지 빌드(캐시 사용)
-        uses: docker/bake-action@v7.5.0
-        with:
-          source: .
-          files: compose.yaml
-          targets: backend,frontend
-          load: true
-          provenance: false
-          set: |
-            frontend.tags=smartflow-erp-frontend
-            backend.cache-from=type=gha,scope=backend-dev-backend
-            backend.cache-to=type=gha,scope=backend-dev-backend,mode=max,ignore-error=true
-            frontend.cache-from=type=gha,scope=backend-dev-frontend
-            frontend.cache-to=type=gha,scope=backend-dev-frontend,mode=max,ignore-error=true
-
-      - name: 스택 기동
-        run: docker compose up --no-build --detach --wait --wait-timeout 180
+      # 이미지 빌드에 GitHub Actions 캐시(buildx, type=gha)를 쓰지 않는다. 이슈 #113에서 재 보니 캐시를 받고 올리고
+      # 이미지를 도커로 옮기는 시간이 처음부터 빌드하는 시간보다 길었다(빌드와 기동 88초 -> 118~145초).
+      - name: 스택 빌드와 기동
+        run: docker compose up --build --detach --wait --wait-timeout 180
 
       - name: 게이트웨이 스모크
         run: |
@@ -147,26 +129,10 @@ jobs:
             echo "DJANGO_HSTS_SECONDS=300"
           } >> "$GITHUB_ENV"
 
-      # backend 타깃의 prod 단계는 개발 단계와 같은 base(pip 설치 층)를 쓰므로 개발 이미지의 캐시를 읽는다.
-      # 새로 쓰는 층은 소스 COPY 몇 개뿐이라 prod용 캐시는 따로 쓰지 않는다. frontend 이미지는 개발 구성과 같아 캐시를 그대로 읽는다.
-      - name: 운영 구성 이미지 빌드(캐시 사용)
-        uses: docker/bake-action@v7.5.0
-        with:
-          source: .
-          files: |
-            compose.yaml
-            compose.prod.yaml
-          targets: backend,frontend
-          load: true
-          provenance: false
-          set: |
-            backend.cache-from=type=gha,scope=backend-dev-backend
-            frontend.cache-from=type=gha,scope=backend-dev-frontend
-
       - name: 운영 구성으로 스택 기동
         run: |
           deploy/dev-cert.sh "$SMARTFLOW_HOST"
-          docker compose up --no-build --detach --wait --wait-timeout 180
+          docker compose up --build --detach --wait --wait-timeout 180
 
       - name: 운영 이미지 확인
         run: docker compose exec -T backend python - < deploy/check_prod_image.py
@@ -228,27 +194,8 @@ jobs:
       - name: 예제 값으로 .env 생성
         run: cp .env.example .env
 
-      # 이미지 빌드 캐시는 backend 작업의 설명과 같다(buildx, type=gha, 작업별 scope).
-      - uses: docker/setup-buildx-action@v4.4.1
-
-      # 두 shard가 같은 scope에 동시에 쓰면 서로 덮어쓰므로, 캐시는 모두 읽고 쓰기는 shard 1만 한다.
-      - name: 스택 이미지 빌드(캐시 사용)
-        uses: docker/bake-action@v7.5.0
-        with:
-          source: .
-          files: compose.yaml
-          targets: backend,frontend
-          load: true
-          provenance: false
-          set: |
-            frontend.tags=smartflow-erp-frontend
-            backend.cache-from=type=gha,scope=e2e-dev-backend
-            ${{ matrix.shard == 1 && 'backend.cache-to=type=gha,scope=e2e-dev-backend,mode=max,ignore-error=true' || '' }}
-            frontend.cache-from=type=gha,scope=e2e-dev-frontend
-            ${{ matrix.shard == 1 && 'frontend.cache-to=type=gha,scope=e2e-dev-frontend,mode=max,ignore-error=true' || '' }}
-
-      - name: 스택 기동
-        run: docker compose up --no-build --detach --wait --wait-timeout 180
+      - name: 스택 빌드와 기동
+        run: docker compose up --build --detach --wait --wait-timeout 180
 
       - name: 가상 계정 시드
         run: docker compose exec -T backend python manage.py seed_demo
@@ -303,29 +250,5 @@ jobs:
       - name: 예제 값으로 .env 생성
         run: cp .env.example .env
 
-      # 이미지 빌드 캐시는 backend 작업의 설명과 같다(buildx, type=gha, 작업별 scope).
-      - uses: docker/setup-buildx-action@v4.4.1
-
-      # a7-onboarding.sh는 프로젝트 이름 smartflow-a7로 스택을 띄우므로 이미지 이름도 그 프로젝트의 것으로 붙인다.
-      # (bake는 COMPOSE_PROJECT_NAME을 읽지 않고 compose.yaml의 name을 쓰므로 이름을 set으로 직접 준다.)
-      # 스크립트가 이미지를 다시 빌드하지 않도록 A7_PREBUILT=1을 준다.
-      - name: 스택 이미지 빌드(캐시 사용)
-        uses: docker/bake-action@v7.5.0
-        with:
-          source: .
-          files: compose.yaml
-          targets: backend,frontend
-          load: true
-          provenance: false
-          set: |
-            backend.tags=smartflow-a7-backend:local
-            frontend.tags=smartflow-a7-frontend
-            backend.cache-from=type=gha,scope=onboarding-dev-backend
-            backend.cache-to=type=gha,scope=onboarding-dev-backend,mode=max,ignore-error=true
-            frontend.cache-from=type=gha,scope=onboarding-dev-frontend
-            frontend.cache-to=type=gha,scope=onboarding-dev-frontend,mode=max,ignore-error=true
-
       - name: A7 스크립트 실행
-        env:
-          A7_PREBUILT: "1"
         run: bash scripts/a7-onboarding.sh
