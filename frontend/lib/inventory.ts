@@ -2,7 +2,7 @@
 // Pure and erasable TypeScript: node --test imports it directly (relative imports with the .ts extension, no enum).
 
 import { formatCount } from "./format.ts";
-import { historyPageSize, inventoryListSchema, toApiQuery, type ListState } from "./list-query.ts";
+import { historyPageSize, inventoryListSchema, toApiQuery, toExportQuery, type ListState } from "./list-query.ts";
 import type { AdjustReason, MovementType, StockMovement } from "./erp.ts";
 
 function base(orgId: string): string {
@@ -12,6 +12,13 @@ function base(orgId: string): string {
 // The list read of the page and of the client use the same path, so one list has one key (list-query toApiQuery).
 export function stockBalancesPath(orgId: string, state: ListState): string {
   return `${base(orgId)}stock-balances/?${toApiQuery(inventoryListSchema, state)}`;
+}
+
+// 2.0 I-10 (SB-ERP-S03-1440-lowstock 2번): the excel export of the list as filtered now. The same filter names as the list, no cursor, no page size:
+// the server reads the whole filter result into one file (4-H a).
+export function stockExportPath(orgId: string, state: ListState): string {
+  const query = toExportQuery(inventoryListSchema, state);
+  return `${base(orgId)}stock-balances/export/${query ? `?${query}` : ""}`;
 }
 
 // Only the count of the unfiltered list is wanted: one row on one page.

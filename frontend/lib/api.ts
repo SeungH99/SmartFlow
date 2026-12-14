@@ -507,3 +507,68 @@ export async function apiUpload(path: string, options: UploadOptions): Promise<A
   // The POST may have reached the server before the caller cancelled it.
   return result.kind === "aborted" ? { kind: "unavailable" } : result;
 }
+
+// An excel export has the time of a read that builds a whole file (the server's limit is 30 seconds), so it gets the upload's limit.
+export type DownloadResult =
+  | { kind: "success"; blob: Blob; fileName: string | null }
+  | Exclude<ApiResult, { kind: "success" } | { kind: "not-sent" }>;
+
+export type DownloadOptions = RequestOptions;
+
+// The file name the server chose, from Content-Disposition (2.0 I-10). `filename*=UTF-8''...` (RFC 5987, the Korean name) wins over the ASCII
+// `filename="..."`. A value that cannot be decoded, or a name with a path in it, is dropped (null): the caller then names the file itself.
+export function parseContentDisposition(value: string | null): string | null {
+  if (!value) return null;
+  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(value);
+  let name: string | null = null;
+  if (extended) {
+    try {
+      name = decodeURIComponent(extended[1].trim());
+    } catch {
+      name = null;
+    }
+  }
+  if (name === null) {
+    const plain = /filename\s*=\s*"([^"]*)"/i.exec(value) ?? /filename\s*=\s*([^;\s]+)/i.exec(value);
+    name = plain ? plain[1] : null;
+  }
+  if (name === null || name === "" || /[\\/\u0000-\u001f]/.test(name)) return null;
+  return name;
+}
+
+// GET a file with the session cookie (no CSRF: a read). A 2xx answer is the file as a Blob and its server-chosen name. Anything else is
+// read as the JSON problem it is, by the same parser as every other call (so a 400 INVALID_INPUT of the row limit keeps its message and a
+// 403 PASSWORD_CHANGE_REQUIRED reaches the shell's listener). No special Accept header goes out: the server's JSON renderer answers `*/*`.
+export async function apiDownload(path: string, options: DownloadOptions = {}): Promise<DownloadResult> {
+  const { origin, headers, signal } = options;
+  const limit = AbortSignal.timeout(uploadLimitMs);
+  try {
+    const response = await fetch(origin ? new URL(path, origin) : path, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
+      signal: signal ? eitherSignal(limit, signal) : limit,
+    });
+    if (response.ok) {
+      const blob = await response.blob();
+      return { kind: "success", blob, fileName: parseContentDisposition(response.headers.get("Content-Disposition")) };
+    }
+    const text = await response.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        return { kind: "unavailable" };
+      }
+    }
+    const problem = parseProblem(response.status, data);
+    const result: ApiResult = problem ? { kind: "problem", problem } : { kind: "unavailable" };
+    notify(result);
+    return result as DownloadResult;
+  } catch {
+    return signal?.aborted && !limit.aborted ? { kind: "aborted" } : { kind: "unavailable" };
+  }
+}
