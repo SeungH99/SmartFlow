@@ -102,6 +102,20 @@ cd /opt/smartflow/app
 sudo SMARTFLOW_TAG=$(sudo cat /opt/smartflow/state/LAST_GOOD) docker compose ps
 ```
 
+### 게이트웨이 설정 확인
+
+nginx 설정 템플릿(`deploy/nginx/prod.conf.template`)은 gateway 컨테이너가 시작할 때만 설정으로 바뀝니다. 배포가 backend를 새로 만들면 gateway도 다시 시작해(`compose.yaml`의 `depends_on ... restart: true`) 새 템플릿이 반영됩니다. 반영됐는지는 SSM 세션에서 실행 중인 설정으로 확인합니다.
+
+```sh
+sudo docker exec $(sudo docker ps -qf name=gateway) nginx -T | grep client_max_body_size
+```
+
+반영되지 않았으면 gateway만 다시 시작합니다. 이때 태그 없이 `docker compose up`을 실행하지 않습니다. backend가 기본 태그의 이미지로 다시 만들어질 수 있습니다.
+
+```sh
+sudo docker restart $(sudo docker ps -qf name=gateway)
+```
+
 ## 공개 데모 초기화
 
 `.github/workflows/demo-reset.yml`이 매일 19:00 UTC(04:00 KST)에 실행됩니다. Deploy 워크플로와 같은 Secrets(`AWS_DEPLOY_ROLE_ARN`, `DEPLOY_INSTANCE_ID`)와 OIDC 역할을 쓰고 `main`에서만 돕니다. 새 AWS 설정은 필요 없습니다. SSM으로 아래 명령을 실행하고 종료 코드가 0이 아니면 작업이 실패합니다.
