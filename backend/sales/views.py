@@ -1,5 +1,6 @@
 import unicodedata
 
+from django.conf import settings
 from django.db.models import Exists, OuterRef, Q
 from rest_framework.exceptions import NotFound
 from rest_framework.generics import ListAPIView, RetrieveAPIView
@@ -7,7 +8,8 @@ from rest_framework.views import APIView
 
 from catalog.models import normalize_sku
 from config.api_exceptions import InvalidInput
-from config.money import check_unit_amount
+from config.importexport import ExportColumn, ExportSource, ExportView
+from config.money import check_unit_amount, line_amount
 from config.pagination import DATETIME, UUID, Keyset, KeysetPagination
 from config.query_params import is_storable_text, parse_uuid, read_search_text
 from idempotency.service import read_idempotency_key, run_idempotent
@@ -524,6 +526,36 @@ def read_status_filter(raw):
     return statuses
 
 
+def order_list_queryset(params, organization_id):
+    """주문 목록과 주문 내보내기가 함께 쓰는 필터 해석(2.0 I-10: 파일과 목록이 같은 주문을 고른다). 형식 오류는 400이다."""
+    statuses = read_status_filter(params.get("status"))
+
+    # 현재 조직으로 먼저 좁힌다.
+    queryset = SalesOrder.objects.filter(org_id=organization_id)
+    if statuses is not None:
+        queryset = queryset.filter(status__in=statuses)
+
+    q = read_search_text(params)
+    if q:
+        # 주문 번호 접두(대소문자 무시), 품목 SKU 접두, 거래처 이름 부분 일치(대소문자 무시, 1.0 기능 4) 또는 원본 주문번호 접두(대소문자 무시, 2.0 기능 5).
+        # startswith, contains 계열은 LIKE 와일드카드를 이스케이프한다. 품목은 EXISTS로 찾으므로 여러 품목이 맞아도 주문은 한 번만 나온다.
+        # 거래처는 주문마다 하나(nullable FK)라 조인해도 행이 늘지 않는다.
+        sku_match = Exists(
+            OrderLine.objects.filter(
+                org_id=organization_id,
+                order=OuterRef("pk"),
+                product__sku__startswith=normalize_sku(q),
+            )
+        )
+        queryset = queryset.filter(
+            Q(order_no__istartswith=q)
+            | Q(sku_match)
+            | Q(customer__name__icontains=q)
+            | Q(external_order_no__istartswith=q)
+        )
+    return queryset
+
+
 class OrderList(OrganizationScopedMixin, ListAPIView):
     allowed_roles = ANY_ROLE
     method_roles = {"GET": ANY_ROLE, "POST": ORDER_WRITE_ROLES}
@@ -537,33 +569,7 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
         return annotate_order_summary(queryset.select_related("customer"))
 
     def get_queryset(self):
-        params = self.request.query_params
-        statuses = read_status_filter(params.get("status"))
-
-        # 현재 조직으로 먼저 좁힌다.
-        queryset = SalesOrder.objects.filter(org_id=self.organization_id)
-        if statuses is not None:
-            queryset = queryset.filter(status__in=statuses)
-
-        q = read_search_text(params)
-        if q:
-            # 주문 번호 접두(대소문자 무시), 품목 SKU 접두, 거래처 이름 부분 일치(대소문자 무시, 1.0 기능 4) 또는 원본 주문번호 접두(대소문자 무시, 2.0 기능 5).
-            # startswith, contains 계열은 LIKE 와일드카드를 이스케이프한다. 품목은 EXISTS로 찾으므로 여러 품목이 맞아도 주문은 한 번만 나온다.
-            # 거래처는 주문마다 하나(nullable FK)라 조인해도 행이 늘지 않는다.
-            sku_match = Exists(
-                OrderLine.objects.filter(
-                    org_id=self.organization_id,
-                    order=OuterRef("pk"),
-                    product__sku__startswith=normalize_sku(q),
-                )
-            )
-            queryset = queryset.filter(
-                Q(order_no__istartswith=q)
-                | Q(sku_match)
-                | Q(customer__name__icontains=q)
-                | Q(external_order_no__istartswith=q)
-            )
-        return queryset
+        return order_list_queryset(self.request.query_params, self.organization_id)
 
     def post(self, request, org_id):
         # R16 순서: 헤더(400) -> 본문 형식(400) -> run_idempotent.
@@ -587,6 +593,76 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
             canonical=canonical_order(lines, customer_id, external_order_no),
             work=work,
         )
+
+
+# 4-G a: 단가·금액 열은 ADMIN과 SALES에게만 있다(대시보드 금액 규칙의 연장). WAREHOUSE의 파일에는 열 자체가 없다.
+ORDER_EXPORT_PRICE_ROLES = (Role.ADMIN, Role.SALES)
+ORDER_EXPORT_COLUMNS = (
+    ExportColumn("주문 번호", "text", 22),
+    ExportColumn("원본 주문번호", "text", 22),
+    ExportColumn("상태", "text", 12),
+    ExportColumn("거래처", "text", 24),
+    ExportColumn("SKU", "text", 20),
+    ExportColumn("수량", "count", 10),
+    ExportColumn("출고", "count", 10),
+    ExportColumn("반품", "count", 10),
+)
+ORDER_EXPORT_PRICE_COLUMNS = (
+    ExportColumn("단가", "money", 14),
+    ExportColumn("금액", "money", 16),
+)
+# 화면의 상태 이름과 같다(frontend lib/orders.ts orderStatusLabels).
+ORDER_STATUS_LABELS = {
+    OrderStatus.DRAFT: "초안",
+    OrderStatus.CONFIRMED: "확정",
+    OrderStatus.PARTIALLY_SHIPPED: "일부 출고",
+    OrderStatus.SHIPPED: "출고 완료",
+    OrderStatus.CLOSED: "종결",
+    OrderStatus.CANCELLED: "취소됨",
+}
+
+
+class OrderExport(ExportView):
+    """주문 내보내기(GET orders/export/, 2.0 I-10). 목록과 같은 필터(status, q)로 고른 주문의 품목마다 한 행이다.
+
+    열: 주문 번호, 원본 주문번호, 상태, 거래처, SKU, 수량, 출고, 반품, 그리고 ADMIN·SALES에게만 단가, 금액(4-G a). 행 순서는 목록과 같은 주문 순서(수정 시각 최신, id 내림차순) 안에서
+    품목 순서(position)다. 상한 EXPORT_MAX_ROWS는 주문 수가 아니라 품목 행 수에 건다. 쿼리 file_format으로 xlsx(기본) 또는 csv를 고른다.
+    """
+
+    sheet_title = "주문"
+    file_stem = "주문"
+    ascii_stem = "orders"
+
+    def export_source(self):
+        with_price = self.membership.role in ORDER_EXPORT_PRICE_ROLES
+        columns = ORDER_EXPORT_COLUMNS + (ORDER_EXPORT_PRICE_COLUMNS if with_price else ())
+        orders = order_list_queryset(self.request.query_params, self.organization_id)
+        lines = OrderLine.objects.filter(org_id=self.organization_id, order__in=orders.values("id"))
+        count = lines.count()
+        if count > settings.EXPORT_MAX_ROWS:
+            return ExportSource(columns, count, ())
+
+        def rows():
+            ordered = lines.select_related("order", "order__customer", "product").order_by(
+                "-order__updated_at", "-order__id", "position", "id"
+            )
+            for line in ordered.iterator(chunk_size=2000):
+                order = line.order
+                row = (
+                    order.order_no,
+                    order.external_order_no,
+                    ORDER_STATUS_LABELS[order.status],
+                    order.customer.name if order.customer else None,
+                    line.product.sku,
+                    line.quantity,
+                    line.shipped_quantity,
+                    line.returned_quantity,
+                )
+                if with_price:
+                    row += (line.unit_price, line_amount(line.quantity, line.unit_price))
+                yield row
+
+        return ExportSource(columns, count, rows())
 
 
 class OrderDetail(OrganizationScopedMixin, RetrieveAPIView):

@@ -1,7 +1,7 @@
 // ERP-S05 (order list): request paths, wording and the one-time note that returns the focus to a row.
 // Pure and erasable TypeScript: node --test imports it directly (relative imports with the .ts extension, no enum).
 
-import { orderListSchema, toApiQuery, type ListState } from "./list-query.ts";
+import { orderListSchema, toApiQuery, toExportQuery, type ListState } from "./list-query.ts";
 import type { OrderStatus } from "./erp.ts";
 
 function base(orgId: string): string {
@@ -12,6 +12,13 @@ function base(orgId: string): string {
 // `status=ALL` is not sent: the API reads an absent status as every status.
 export function ordersListPath(orgId: string, role: string, state: ListState): string {
   return `${base(orgId)}orders/?${toApiQuery(orderListSchema(role), state)}`;
+}
+
+// 2.0 I-10 (SB-ERP-S05-1440-external 2번): the excel export of the list as filtered now (search and status), one file for the whole result.
+// The role gives the status filter its fallback (WAREHOUSE's 출고 대기), exactly as the list read does.
+export function ordersExportPath(orgId: string, role: string, state: ListState): string {
+  const query = toExportQuery(orderListSchema(role), state);
+  return `${base(orgId)}orders/export/${query ? `?${query}` : ""}`;
 }
 
 // Only the count of the unfiltered list is wanted: one row on one page.

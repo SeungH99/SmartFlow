@@ -203,3 +203,12 @@ export function replaceListUrl(target: HistoryTarget, schema: ListSchema, state:
   for (const [name, value] of urlEntries(schema, state)) updates[name] = value;
   replaceQuery(target, updates);
 }
+
+// The query for an excel export (2.0 I-10): the filters of the list as the API reads them, and nothing about the page. The export is the whole
+// filter result in one file, so the cursor and `page_size` stay out. `fileFormat` is the API's `file_format` (absent means xlsx).
+export function toExportQuery(schema: ListSchema, state: ListState, fileFormat?: "xlsx" | "csv"): string {
+  const params = new URLSearchParams(toApiQuery(schema, { ...state, cursor: null }));
+  params.delete("page_size");
+  if (fileFormat && fileFormat !== "xlsx") params.set("file_format", fileFormat);
+  return params.toString();
+}
