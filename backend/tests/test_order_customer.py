@@ -143,7 +143,7 @@ def test_an_unknown_customer_id_is_a_404(sales):
     assert_problem(create(browser, token, str(uuid.uuid4())), 404, "NOT_FOUND")
 
 
-@pytest.mark.parametrize("value", ["not-a-uuid", 5, True, ["x"], "", str(uuid.uuid4()).upper() + "x"])
+@pytest.mark.parametrize("value", ["not-a-uuid", 5, True, ["x"], "", "6B6D3A52-4F0C-4E8B-9C57-2D1A8E9F0B34x"])
 def test_malformed_customer_id_is_400_with_a_json_pointer(sales, value):
     browser, token = sales
     problem = assert_problem(create(browser, token, value), 400, "INVALID_INPUT")

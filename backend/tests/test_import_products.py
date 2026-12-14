@@ -265,6 +265,8 @@ def test_whole_number_cells_accept_8900_dot_0_but_not_fractions_or_booleans(admi
     assert [error["field"] for error in body["errors"]] == ["2행 기본 판매가", "3행 기본 판매가"]
 
 
+# 1,000행 가져오기가 2초 안에 끝나는지 시간 문턱으로 단언한다. 병렬 부하에서는 흔들리므로 직렬 묶음(-m serial)에서만 돈다.
+@pytest.mark.serial
 def test_one_thousand_rows_apply_within_two_seconds_and_one_more_is_rejected(admin, evidence):
     browser, token = admin
     rows = [[f"BULK-{index:04d}", f"대량 상품 {index}", 1000 + index, 500, 1] for index in range(1000)]

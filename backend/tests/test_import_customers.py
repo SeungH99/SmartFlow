@@ -170,6 +170,8 @@ def test_a_foreign_org_path_is_404_and_each_org_keeps_its_own_names(admin):
     assert not Customer.objects.filter(name="새봄상사").exists()
 
 
+# 1,000행 가져오기가 2초 안에 끝나는지 시간 문턱으로 단언한다. 병렬 부하에서는 흔들리므로 직렬 묶음(-m serial)에서만 돈다.
+@pytest.mark.serial
 def test_one_thousand_rows_apply_within_two_seconds(admin):
     browser, token = admin
     rows = [[f"대량 거래처 {index}", "담당", "메모"] for index in range(1000)]
