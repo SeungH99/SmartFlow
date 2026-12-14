@@ -12,6 +12,7 @@
 #   A7_PORT     게이트웨이 포트. 기본 3100.
 #   A7_KEEP=1   끝난 뒤 스택을 내리지 않고 남겨 둔다(다음 실행은 처음에 다시 비운다).
 #   A7_WAIT     단계별 대기 한도(초). 기본 180.
+#   A7_PREBUILT=1  이미지 빌드 단계를 건너뛴다. smartflow-a7-backend:local과 smartflow-a7-frontend를 미리 만들어 둔 CI용이다.
 #   DEMO_PASSWORD  없으면 .env, 없으면 .env.example의 값을 쓴다.
 #
 # 실패하면 어느 단계에서 멈췄는지(단계 이름), 서비스 상태와 로그 끝부분을 출력하고 0이 아닌 값으로 끝난다.
@@ -143,7 +144,12 @@ dc down --volumes --remove-orphans >/dev/null 2>&1 || true
 finish
 
 begin "이미지 빌드"
-dc build >/dev/null || fail "이미지를 만들지 못했습니다. 'docker compose -p $PROJECT build'로 직접 확인하세요."
+if [ "${A7_PREBUILT:-0}" = "1" ]; then
+  # CI가 buildx 캐시로 이미지를 미리 만들어 둔 경우다. 아래 단계의 up은 이미 있는 이미지를 다시 빌드하지 않는다.
+  echo "A7_PREBUILT=1: 미리 만든 이미지를 씁니다."
+else
+  dc build >/dev/null || fail "이미지를 만들지 못했습니다. 'docker compose -p $PROJECT build'로 직접 확인하세요."
+fi
 finish
 
 # 지금부터가 "빈 프로젝트에서 사용 가능까지"의 시간이다(이미지 빌드는 캐시에 따라 편차가 커서 따로 잰다).

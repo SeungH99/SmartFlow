@@ -239,11 +239,13 @@
 | I10 | 파일의 모든 행은 한 스냅숏(REPEATABLE READ)이라 건수를 센 뒤 다른 연결이 커밋한 수량 변경은 그 파일에 들어가지 않는다 | 파일 실재고 50(커밋 뒤 새 읽기는 999) | 파일 실재고 50(커밋 뒤 새 읽기는 999) | `docker compose exec -T backend pytest tests/test_export_stock.py::test_a_write_committed_while_the_file_is_being_made_does_not_reach_the_file` | [test_export_stock.py](backend/tests/test_export_stock.py) |
 <!-- evidence:end -->
 
-표를 다시 만들려면 다음 명령을 실행합니다. 전체 백엔드 테스트를 실행한 뒤 위 구간을 다시 씁니다.
+표를 다시 만들려면 다음 명령을 실행합니다. 전체 백엔드 테스트를 실행한 뒤 위 구간을 다시 씁니다. 테스트가 하나라도 실패하면 표를 쓰지 않고 0이 아닌 코드로 끝나므로 CI는 이 단계 하나로 테스트 통과와 표의 최신 여부를 함께 확인합니다.
 
 ```sh
 docker compose --profile evidence run --rm evidence
 ```
+
+이 명령은 테스트를 두 묶음으로 나눠 돌립니다(`backend/scripts/run_tests.sh`). 병렬 묶음은 `serial` 마커가 없는 테스트를 pytest-xdist 워커 4개가 나눠 돌리고(워커마다 테스트 DB `test_<이름>_gw0`…를 따로 만듭니다), 직렬 묶음은 `serial` 마커가 붙은 테스트를 혼자 돌립니다. 마커는 1,000행 가져오기 2초 문턱처럼 시간 문턱을 단언해 병렬 부하에서 흔들리는 테스트에 붙입니다. 두 묶음의 junit은 `render_evidence.py`가 합치며, 표의 순서는 증거 ID, 테스트 파일, 줄 번호로 정해서 실행 순서와 무관합니다. 워커 수는 `PYTEST_WORKERS`로 바꿉니다(기본 4: GitHub 러너가 4 vCPU이고 PostgreSQL이 같은 기계에서 돌아 더 늘려도 빨라지지 않습니다).
 
 ## 로컬 실행
 
@@ -347,8 +349,12 @@ curl.exe -i -X POST -H 'Content-Type: application/json' --data '{}' http://local
 ```sh
 docker compose exec -T backend python manage.py makemigrations --check --dry-run
 docker compose exec -T backend pytest
+docker compose exec -T backend pytest -n 4 -m "not serial"
+docker compose exec -T backend pytest -m serial
 docker compose logs --tail 100 db migrate backend frontend gateway
 ```
+
+`pytest`만 실행하면 전체가 한 프로세스에서 차례로 돕니다. 아래 두 줄은 병렬 묶음과 직렬 묶음을 따로 돌리는 명령이고 증거 표를 만들 때(위 `evidence`)와 CI가 쓰는 방식입니다.
 
 프론트엔드는 Node.js와 npm을 사용할 수 있는 환경에서 검사합니다.
 
@@ -391,7 +397,7 @@ bash scripts/a7-onboarding.sh
 - 개발 중인 기본 스택과 데이터는 건드리지 않습니다. 스크립트는 별도 Compose 프로젝트 `smartflow-a7`(컨테이너, 네트워크, 볼륨이 모두 따로입니다)과 포트 3100을 쓰고, `docker compose down -v`도 그 프로젝트에만 적용합니다. 기본 스택 이름 `smartflow-erp`를 `A7_PROJECT`로 주면 실행을 거부합니다. 기본 스택이 포트 3000에서 돌고 있어도 함께 실행할 수 있습니다.
 - 단계: 정리(`down -v`), 이미지 빌드, 1 DB 준비, 2 마이그레이션, 3 API, 4 UI(프런트엔드와 게이트웨이), 5 `seed_demo`, 6 인증 조회(로그인 전 403, 로그인 뒤 200과 `TWL-4080-GY` 1건), 7 거래(입고 5, 주문 초안 2, 확정 → 실재고 5, 예약 2, 판매 가능 3, 이력 2행), 8 `seed_demo` 재실행. 재실행 뒤에는 잔고, 이력, 주문 목록, 주문 상세 응답 본문이 재실행 전과 글자 그대로 같아야 하고 새로 만든 상품과 잔고는 0이어야 통과합니다.
 - 단계가 실패하면 `A7 실패: 단계 '<이름>'에서 멈췄습니다.`와 함께 `docker compose ps -a`와 서비스 로그 끝부분을 출력하고 0이 아닌 값으로 끝납니다. 예를 들어 포트 3100을 다른 프로세스가 쓰고 있으면 `4. UI(frontend, gateway)`에서 멈춥니다(`A7_PORT`로 바꿉니다).
-- 환경 변수: `A7_PROJECT`(프로젝트 이름), `A7_PORT`(게이트웨이 포트), `A7_KEEP=1`(끝난 뒤 스택을 지우지 않음. 다음 실행이 처음에 다시 비웁니다), `A7_WAIT`(단계별 대기 한도, 초). `.env`가 없으면 `.env.example`을 읽습니다.
+- 환경 변수: `A7_PROJECT`(프로젝트 이름), `A7_PORT`(게이트웨이 포트), `A7_KEEP=1`(끝난 뒤 스택을 지우지 않음. 다음 실행이 처음에 다시 비웁니다), `A7_WAIT`(단계별 대기 한도, 초), `A7_PREBUILT=1`(이미지 빌드 단계를 건너뜀. CI가 buildx 캐시로 `smartflow-a7-backend:local`과 `smartflow-a7-frontend`를 미리 만들어 둘 때 씁니다). `.env`가 없으면 `.env.example`을 읽습니다.
 - 스크립트가 만든 이미지 `smartflow-a7-backend:local`과 `smartflow-a7-frontend`는 남습니다. 지우려면 `docker image rm smartflow-a7-backend:local smartflow-a7-frontend`를 실행합니다.
 - 처음 실행 시간(2026-12-09, Windows 11 Docker Desktop, 도커 이미지 계층 캐시가 있는 상태, 빈 DB): DB 준비 7s, 마이그레이션 3s, API 9s, UI 13s, 시드 3s로 **빈 프로젝트에서 사용 가능까지 약 35초**입니다(인증 조회, 거래, 재실행 확인까지 합쳐 약 48초). 이 프로젝트 이름의 이미지를 처음 빌드한 첫 실행에서는 빌드가 약 91초 걸렸고(프런트엔드 이미지 포함), 이어서 다시 실행하면 3초입니다. 기계, 디스크, 네트워크에 따라 달라지는 값이고 CI는 이미지를 처음부터 내려받습니다.
 
