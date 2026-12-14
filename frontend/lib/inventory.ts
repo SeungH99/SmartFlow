@@ -2,7 +2,7 @@
 // Pure and erasable TypeScript: node --test imports it directly (relative imports with the .ts extension, no enum).
 
 import { formatCount } from "./format.ts";
-import { historyPageSize, inventoryListSchema, toApiQuery, type ListState } from "./list-query.ts";
+import { historyPageSize, inventoryListSchema, toApiQuery, toExportQuery, type ListState } from "./list-query.ts";
 import type { AdjustReason, MovementType, StockMovement } from "./erp.ts";
 
 function base(orgId: string): string {
@@ -12,6 +12,13 @@ function base(orgId: string): string {
 // The list read of the page and of the client use the same path, so one list has one key (list-query toApiQuery).
 export function stockBalancesPath(orgId: string, state: ListState): string {
   return `${base(orgId)}stock-balances/?${toApiQuery(inventoryListSchema, state)}`;
+}
+
+// 2.0 I-10 (SB-ERP-S03-1440-lowstock 2번): the excel export of the list as filtered now. The same filter names as the list, no cursor, no page size:
+// the server reads the whole filter result into one file (4-H a).
+export function stockExportPath(orgId: string, state: ListState): string {
+  const query = toExportQuery(inventoryListSchema, state);
+  return `${base(orgId)}stock-balances/export/${query ? `?${query}` : ""}`;
 }
 
 // Only the count of the unfiltered list is wanted: one row on one page.
@@ -49,13 +56,14 @@ export function lowStockAfter(row: { isActive: boolean; safetyStock: number }, a
   return row.isActive && row.safetyStock > 0 && available < row.safetyStock;
 }
 
-// DESIGN HistoryPanel: the change type is one of five words (the API value stays out of the screen).
+// DESIGN HistoryPanel: the change type is one of six words (2.0 I-5 added 반품) (the API value stays out of the screen).
 export const movementTypeLabels: Record<MovementType, string> = {
   RECEIPT: "입고",
   RESERVE: "확정 예약",
   SHIP: "출고",
   RELEASE: "예약 해제",
   ADJUST: "재고 조정",
+  RETURN: "반품",
 };
 
 // 1.0 기능 3 (SB-ERP-S03-1440-adjust 5번): the four reasons, in the order of the radio group. A history row reads 「재고 조정 · 실사 차이」.
@@ -291,9 +299,10 @@ export const adjustInvalidMessage = "실사 수량은 0 이상의 정수로 입�
 // the current one, is the server's decision: the numbers the screen holds can be old.
 export const belowReservedCode = "BELOW_RESERVED";
 
-// The SKU's confirmed orders: the order list with the confirmed filter and the SKU as the search (it matches an order number or an item SKU).
+// The SKU's confirmed orders: the order list with the awaiting-ship filter (confirmed and partly shipped orders both keep a reservation, 2.0 I-4)
+// and the SKU as the search (it matches an order number or an item SKU).
 export function confirmedOrdersOfSkuHref(orgId: string, sku: string): string {
-  const query = new URLSearchParams({ status: "CONFIRMED", q: sku });
+  const query = new URLSearchParams({ status: "CONFIRMED,PARTIALLY_SHIPPED", q: sku });
   return `/o/${encodeURIComponent(orgId)}/orders?${query.toString()}`;
 }
 

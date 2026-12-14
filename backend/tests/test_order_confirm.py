@@ -21,7 +21,7 @@ from inventory import services as inventory_services
 from inventory.models import MovementType, Receipt, StockBalance, StockMovement
 from order_helpers import assert_books_balance, direct_receipt_no, make_order  # noqa: F401
 from organizations.models import Membership, Role
-from sales.models import OrderLine, SalesOrder, Shipment, ShipmentLine
+from sales.models import OrderLine, OrderReturn, OrderReturnLine, SalesOrder, Shipment, ShipmentLine
 
 from test_auth import (  # noqa: F401
     ORG_A_ID,
@@ -78,13 +78,13 @@ def receive_direct(sku, quantity, org_id=ORG_A_ID):
     """입고를 원장과 함께 ORM으로 만든다(입고 API를 거치지 않는다). 잔고와 원장이 맞게 유지된다."""
     product = Product.objects.get(org_id=org_id, sku=sku)
     user = Membership.objects.filter(org_id=org_id, is_active=True).first().user
-    receipt = Receipt.objects.create(
-        org_id=org_id,
-        receipt_no=direct_receipt_no(org_id),
-        product=product,
-        quantity=quantity,
-        received_by_user=user,
-    )
+    # 열을 이름 짓는 INSERT다(ORM이 아니라). 마이그레이션 시험이 발주 연결 열(inventory 0013) 전의 스키마로 내려가 있어도 쓸 수 있고, 이전 main 코드의 INSERT와 같은 모양이다.
+    receipt_id = uuid.uuid4()
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO inventory_receipt (id, org_id, receipt_no, product_id, quantity, received_by_user_id) VALUES (%s, %s, %s, %s, %s, %s)",
+            [receipt_id, org_id, direct_receipt_no(org_id), product.id, quantity, user.id],
+        )
     StockMovement.objects.create(
         org_id=org_id,
         product=product,
@@ -92,7 +92,7 @@ def receive_direct(sku, quantity, org_id=ORG_A_ID):
         on_hand_delta=quantity,
         reserved_delta=0,
         actor_user=user,
-        receipt=receipt,
+        receipt_id=receipt_id,
     )
     StockBalance.objects.filter(org_id=org_id, product=product).update(on_hand=F("on_hand") + quantity)
 
@@ -118,6 +118,8 @@ def snapshot():
         IdempotencyRecord.objects.count(),
         list(Shipment.objects.order_by("id").values()),
         list(ShipmentLine.objects.order_by("id").values()),
+        list(OrderReturn.objects.order_by("id").values()),
+        list(OrderReturnLine.objects.order_by("id").values()),
     )
 
 
@@ -141,7 +143,7 @@ def test_confirm_reserves_one_line_and_writes_one_reserve_movement(sales, eviden
     body = response.json()
     assert set(body) == {
         "id", "order_no", "status", "version", "customer", "external_order_no", "lines", "order_total", "created_at", "updated_at",
-        "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "shipments", "movements_url",
+        "confirmed_at", "shipped_at", "cancelled_at", "cancelled_by", "cancel_note", "closed_at", "closed_by", "close_note", "shipments", "returns", "movements_url",
     }  # fmt: skip
     assert body["id"] == str(order.id) and body["status"] == "CONFIRMED" and body["version"] == 2
     assert body["confirmed_at"] == body["updated_at"] and ISO_Z.match(body["confirmed_at"])

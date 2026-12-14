@@ -40,7 +40,7 @@ describe("구성원 페이지(ERP-S12)", () => {
       expect(element!.type).toBe(AccessState);
       expect(element!.props).toMatchObject({
         kind: "forbidden",
-        href: role === "WAREHOUSE" ? "/o/org-1/orders?status=CONFIRMED" : "/o/org-1/orders",
+        href: role === "WAREHOUSE" ? "/o/org-1/orders?status=CONFIRMED,PARTIALLY_SHIPPED" : "/o/org-1/orders",
         message: "구성원 관리는 관리자만 할 수 있습니다.",
       });
     }

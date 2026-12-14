@@ -55,6 +55,17 @@ export function canManageCustomers(role: Role): boolean {
   return role === "ADMIN" || role === "SALES";
 }
 
+// 2.0 I-6: 공급처와 발주의 쓰기(공급처 등록·수정, 발주 작성·확정·취소·잔량 종료)는 입고 담당과 같은 관리자와 창고 담당이 한다(2.0 계획 1-H).
+// 영업 담당은 읽기만 한다(항목은 보이고 쓰기 버튼이 없다). 서버가 같은 역할로 한 번 더 막는다.
+export function canWritePurchasing(role: Role): boolean {
+  return role === "ADMIN" || role === "WAREHOUSE";
+}
+
+// 발주 승인, 반려와 승인 기준 금액을 바꾸는 쓰기는 관리자만이다(2.0 I-8, 서버가 ROLE_REQUIRED로 막는다).
+export function canApprovePurchasing(role: Role): boolean {
+  return role === "ADMIN";
+}
+
 // 구성원 관리(구성원 추가, 역할 변경, 비활성, 비밀번호 재설정)는 관리자만 한다(1.0 계획 5절). 서버가 같은 역할로 한 번 더 막는다.
 export function canManageMembers(role: Role): boolean {
   return role === "ADMIN";
@@ -71,6 +82,14 @@ export function customersPath(organization: Pick<Organization, "id">): string {
   return `/o/${encodeURIComponent(organization.id)}/customers`;
 }
 
+export function suppliersPath(organization: Pick<Organization, "id">): string {
+  return `/o/${encodeURIComponent(organization.id)}/suppliers`;
+}
+
+export function purchaseOrdersPath(organization: Pick<Organization, "id">): string {
+  return `/o/${encodeURIComponent(organization.id)}/purchase-orders`;
+}
+
 export function productsPath(organization: Pick<Organization, "id">): string {
   return `/o/${encodeURIComponent(organization.id)}/products`;
 }
@@ -82,7 +101,8 @@ export function dashboardPath(organization: Pick<Organization, "id">): string {
 
 export function ordersPath(organization: Organization): string {
   const path = `/o/${encodeURIComponent(organization.id)}/orders`;
-  return organization.role === "WAREHOUSE" ? `${path}?status=CONFIRMED` : path;
+  // WAREHOUSE opens on 출고 대기: confirmed and partly shipped orders (2.0 I-4, E2-10).
+  return organization.role === "WAREHOUSE" ? `${path}?status=CONFIRMED,PARTIALLY_SHIPPED` : path;
 }
 
 export function entryPath(organizations: Organization[]): string {

@@ -316,16 +316,62 @@ describe("filters write the address and the request", () => {
     expect(listPaths()[0]).not.toMatch(/[?&](page|cursor)=/);
   });
 
-  test("the status filter ends with 취소됨 (after 출고 완료) and it reads the list with CANCELLED", async () => {
+  test("the status filter has eight options in the order of the sheet (출고 대기 before 확정, 일부 출고 after it) and ends with 취소됨", async () => {
     screenFor();
     const radios = screen.getAllByRole("radio");
-    expect(radios).toHaveLength(5);
-    expect(radios[3]).toBe(screen.getByRole("radio", { name: "출고 완료" }));
-    expect(radios[4]).toBe(screen.getByRole("radio", { name: "취소됨" }));
+    const names = ["전체", "초안", "출고 대기", "확정", "일부 출고", "출고 완료", "종결", "취소됨"];
+    expect(radios).toHaveLength(8);
+    expect(names.map((name) => screen.getByRole("radio", { name }))).toEqual(radios);
     await userEvent.click(screen.getByRole("radio", { name: "취소됨" }));
     expect(window.location.search).toBe("?status=CANCELLED");
     await waitFor(() => expect(listPaths()).toHaveLength(1));
     expect(listPaths()[0]).toContain("status=CANCELLED");
+  });
+
+  test("출고 대기 reads the confirmed and the partly shipped orders together, 일부 출고 and 종결 read one status each (2.0 I-4, E2-10)", async () => {
+    screenFor();
+    await userEvent.click(screen.getByRole("radio", { name: "출고 대기" }));
+    expect(window.location.search).toBe("?status=CONFIRMED%2CPARTIALLY_SHIPPED");
+    await waitFor(() => expect(listPaths()).toHaveLength(1));
+    expect(listPaths()[0]).toContain("status=CONFIRMED%2CPARTIALLY_SHIPPED");
+    expect(screen.getByRole("radio", { name: "출고 대기" }).getAttribute("data-state")).toBe("on");
+    expect(screen.getByRole("radio", { name: "확정" }).getAttribute("data-state")).toBe("off");
+    await userEvent.click(screen.getByRole("radio", { name: "일부 출고" }));
+    await waitFor(() => expect(listPaths()).toHaveLength(2));
+    expect(listPaths()[1]).toMatch(/status=PARTIALLY_SHIPPED(&|$)/);
+    await userEvent.click(screen.getByRole("radio", { name: "종결" }));
+    await waitFor(() => expect(listPaths()).toHaveLength(3));
+    expect(listPaths()[2]).toMatch(/status=CLOSED(&|$)/);
+  });
+
+  test("below 768px the eight values are a select of 44px that changes the list as soon as one is picked", async () => {
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia;
+    screenFor();
+    expect(screen.queryAllByRole("radio")).toHaveLength(0);
+    const select = screen.getByRole("combobox", { name: "주문 상태" }) as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(["전체", "초안", "출고 대기", "확정", "일부 출고", "출고 완료", "종결", "취소됨"]);
+    expect(select.value).toBe("ALL");
+    expect(select.className).toContain("min-h-11");
+    try {
+      await userEvent.selectOptions(select, "일부 출고");
+      expect(window.location.search).toBe("?status=PARTIALLY_SHIPPED");
+      await waitFor(() => expect(listPaths()).toHaveLength(1));
+      expect(listPaths()[0]).toMatch(/status=PARTIALLY_SHIPPED(&|$)/);
+      expect(select.value).toBe("PARTIALLY_SHIPPED");
+    } finally {
+      delete (window as { matchMedia?: unknown }).matchMedia;
+    }
+  });
+
+  test("the new statuses are drawn with their badges in the list", () => {
+    screenFor({ initial: initialOk(pageOf([order(8, "PARTIALLY_SHIPPED", 3, "극세사 수건 40×80 그레이", 533), order(9, "CLOSED", 1, "유리 밀폐용기 1L 사각", 60)])) });
+    const badges = ["SO-2026-001288", "SO-2026-001289"].map((no) => rowOf(no).querySelector("[data-slot=status-badge]")!);
+    expect(badges.map((badge) => badge.textContent)).toEqual(["일부 출고", "종결"]);
   });
 
   test("a cancelled order is drawn with the 취소됨 badge", () => {
@@ -417,9 +463,9 @@ describe("a list the server failed on", () => {
 
 // ---- roles -------------------------------------------------------------------------------------------------------
 describe("the role's first filter (G13)", () => {
-  test("WAREHOUSE with no status in the address is on 확정 and reads it", async () => {
+  test("WAREHOUSE with no status in the address is on 출고 대기 (confirmed and partly shipped) and reads it", async () => {
     screenFor({ role: "WAREHOUSE", initial: initialOk(pageOf([rows[2]], 3)) });
-    expect(screen.getByRole("radio", { name: "확정" }).getAttribute("data-state")).toBe("on");
+    expect(screen.getByRole("radio", { name: "출고 대기" }).getAttribute("data-state")).toBe("on");
     // 전체 is a value of its own for WAREHOUSE: it is written as status=ALL and reads every status.
     await userEvent.click(screen.getByRole("radio", { name: "전체" }));
     expect(window.location.search).toBe("?status=ALL");
@@ -615,7 +661,8 @@ describe("the skeleton has the columns of the table on screen", () => {
     routes.orders = () => new Promise<ApiResult>(() => {});
     screenFor();
     vi.useFakeTimers({ shouldAdvanceTime: false });
-    fireEvent.click(screen.getByRole("radio", { name: "확정" }));
+    if (narrow) fireEvent.change(screen.getByRole("combobox", { name: "주문 상태" }), { target: { value: "CONFIRMED" } });
+    else fireEvent.click(screen.getByRole("radio", { name: "확정" }));
     await act(async () => void vi.advanceTimersByTime(300));
     return [...document.querySelectorAll("[data-slot='list-loading'] thead th")].map((th) => th.textContent);
   }
@@ -699,14 +746,14 @@ describe("empty, no results and error", () => {
   test("the server read failed: error state with the filter named, a retry, and nothing read by itself", async () => {
     screenFor({ role: "WAREHOUSE", initial: initialFailed });
     expect(screen.getByText("주문 목록을 불러오지 못했습니다")).toBeTruthy();
-    expect(screen.getByText("서버가 응답하지 않았습니다. 조직과 현재 필터(확정)는 그대로입니다.")).toBeTruthy();
+    expect(screen.getByText("서버가 응답하지 않았습니다. 조직과 현재 필터(출고 대기)는 그대로입니다.")).toBeTruthy();
     expect(screen.getByText("한빛리빙(가상)")).toBeTruthy();
     await act(async () => {});
     expect(listPaths()).toEqual([]);
 
     await userEvent.click(screen.getByRole("button", { name: /다시 시도/ }));
     await waitFor(() => expect(listPaths()).toHaveLength(1));
-    expect(listPaths()[0]).toContain("status=CONFIRMED");
+    expect(listPaths()[0]).toContain("status=CONFIRMED%2CPARTIALLY_SHIPPED");
     expect(await screen.findByRole("link", { name: "SO-2026-001286" })).toBeTruthy();
     expect(screen.queryByText("주문 목록을 불러오지 못했습니다")).toBeNull();
     await waitFor(() => expect(document.activeElement?.id).toBe("page-title"));

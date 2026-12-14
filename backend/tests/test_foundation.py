@@ -105,6 +105,13 @@ class ProblemProbe(APIView):
 
     EXTRA = {
         "INSUFFICIENT_STOCK": {"shortages": [{"sku": "A-01", "requested_quantity": 2, "available": 1}]},
+        "SHIP_QUANTITY_EXCEEDS_REMAINING": {
+            "lines": [{"line_id": "c0000000-0000-4000-8000-000000000004", "remaining": 3}]
+        },
+        "RETURN_EXCEEDS_RETURNABLE": {
+            "lines": [{"line_id": "c0000000-0000-4000-8000-000000000005", "returnable": 340}]
+        },
+        "PO_RECEIPT_EXCEEDS_REMAINING": {"remaining": 90},
         "ORDER_STATE_CONFLICT": {
             "conflicts": [
                 {
@@ -161,6 +168,12 @@ def without_request_id(problem):
         ("ORDER_STATE_CONFLICT", 409),
         ("SKU_ALREADY_EXISTS", 409),
         ("EXTERNAL_ORDER_NO_ALREADY_EXISTS", 409),
+        ("PO_STATE_CONFLICT", 409),
+        ("PO_RECEIPT_EXCEEDS_REMAINING", 409),
+        ("SUPPLIER_NAME_ALREADY_EXISTS", 409),
+        ("IMPORT_CONFLICT", 409),
+        ("SHIP_QUANTITY_EXCEEDS_REMAINING", 409),
+        ("RETURN_EXCEEDS_RETURNABLE", 409),
         ("PRODUCT_HAS_RESERVATION", 409),
         ("PRODUCT_HAS_HISTORY", 409),
         ("PRODUCT_INACTIVE", 409),
@@ -178,6 +191,23 @@ def test_insufficient_stock_carries_shortages_and_the_specified_recovery(browser
     problem = assert_problem(browser.get("/probe/problem/INSUFFICIENT_STOCK/"), 409, "INSUFFICIENT_STOCK")
     assert problem["shortages"] == [{"sku": "A-01", "requested_quantity": 2, "available": 1}]
     assert problem["recovery"] == "재고를 갱신하고 초안을 수정·저장한 뒤 새 요청 키로 다시 확정하세요."
+
+
+def test_ship_quantity_exceeds_remaining_carries_the_lines_that_went_over(browser):
+    problem = assert_problem(
+        browser.get("/probe/problem/SHIP_QUANTITY_EXCEEDS_REMAINING/"), 409, "SHIP_QUANTITY_EXCEEDS_REMAINING"
+    )
+    assert problem["lines"] == [{"line_id": "c0000000-0000-4000-8000-000000000004", "remaining": 3}]
+
+
+def test_return_exceeds_returnable_carries_the_returnable_quantity_of_the_lines_that_went_over(browser):
+    problem = assert_problem(browser.get("/probe/problem/RETURN_EXCEEDS_RETURNABLE/"), 409, "RETURN_EXCEEDS_RETURNABLE")
+    assert problem["lines"] == [{"line_id": "c0000000-0000-4000-8000-000000000005", "returnable": 340}]
+
+
+def test_po_receipt_exceeds_remaining_carries_the_remaining_quantity(browser):
+    problem = assert_problem(browser.get("/probe/problem/PO_RECEIPT_EXCEEDS_REMAINING/"), 409, "PO_RECEIPT_EXCEEDS_REMAINING")
+    assert problem["remaining"] == 90
 
 
 def test_order_state_conflict_carries_machine_readable_conflicts(browser):

@@ -41,7 +41,8 @@ export type TrendBucket = { start: string; end: string; first: number; second: n
 export type Trend = { granularity: "day" | "week"; buckets: TrendBucket[] };
 
 export type TopProduct = { productId: string; sku: string; name: string; value: number };
-export type Excluded = { shipped: number; received: number };
+// returned (2.0 I-5): the returns of shipped goods that had no saved price (their amount could not be taken off). A body from before the field existed has 0.
+export type Excluded = { shipped: number; received: number; returned: number };
 
 export type OrderRow = {
   id: string;
@@ -49,12 +50,16 @@ export type OrderRow = {
   lineCount: number;
   firstProductName: string | null;
   totalQuantity: number;
+  // 출고 대기 rows say which of the two statuses they are in (CONFIRMED or PARTIALLY_SHIPPED, 2.0 I-4); the drafts have none (null).
+  status: string | null;
   // confirmed_at (출고 대기) or updated_at (초안).
   at: string;
 };
 export type StockRow = { productId: string; sku: string; name: string; at: string };
 // 재고 부족 영역(2.0 기능 3): 판매 가능과 안전재고는 서버가 보낸 값이다. 영역은 판매 가능 1 이상인 부족만 담는다(판매 불가와 겹치지 않는다).
 export type LowStockRow = { productId: string; sku: string; name: string; available: number; safetyStock: number };
+// 승인 대기 발주 영역(2.0 I-8, ADMIN만): 합계는 서버가 Σ 수량 x 단가로 계산한 값이고 요청자는 표시 이름이다. 요청이 오래된 순으로 최대 5행이다.
+export type PendingApprovalRow = { id: string; poNo: string; supplierName: string; totalAmount: number; requestedBy: string; at: string };
 export type Area<T> = { count: number; rows: T[] };
 
 export type Dashboard = {
@@ -68,6 +73,8 @@ export type Dashboard = {
   topProducts: Block<TopProduct[]> | null;
   // null for WAREHOUSE (the server leaves the key out).
   excluded: Block<Excluded> | null;
+  // null when the person is not an admin (the server leaves the area out).
+  pendingApproval: Block<Area<PendingApprovalRow>> | null;
   awaitingShip: Block<Area<OrderRow>> | null;
   // null when the server sent no such area (a server from before 2.0 기능 3).
   lowStock: Block<Area<LowStockRow>> | null;
@@ -132,7 +139,9 @@ function readTop(value: unknown, money: boolean): TopProduct[] | null {
 
 function readExcluded(value: unknown): Excluded | null {
   if (!isRecord(value) || !isInt(value.shipped) || !isInt(value.received)) return null;
-  return { shipped: value.shipped, received: value.received };
+  const returned = value.returned === undefined ? 0 : value.returned;
+  if (!isInt(returned)) return null;
+  return { shipped: value.shipped, received: value.received, returned };
 }
 
 function readOrderRows(value: unknown, timeKey: "confirmed_at" | "updated_at"): OrderRow[] | null {
@@ -143,7 +152,17 @@ function readOrderRows(value: unknown, timeKey: "confirmed_at" | "updated_at"): 
       !isRecord(raw) || !isText(raw.id) || !isText(raw.order_no) || !isInt(raw.line_count) ||
       !(raw.first_product_name === null || isText(raw.first_product_name)) || !isInt(raw.total_quantity) || !isText(raw[timeKey])
     ) return null;
-    rows.push({ id: raw.id, orderNo: raw.order_no, lineCount: raw.line_count, firstProductName: raw.first_product_name, totalQuantity: raw.total_quantity, at: raw[timeKey] });
+    rows.push({ id: raw.id, orderNo: raw.order_no, lineCount: raw.line_count, firstProductName: raw.first_product_name, totalQuantity: raw.total_quantity, status: isText(raw.status) ? raw.status : null, at: raw[timeKey] });
+  }
+  return rows;
+}
+
+function readPendingApprovalRows(value: unknown): PendingApprovalRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: PendingApprovalRow[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw) || !isText(raw.id) || !isText(raw.po_no) || !isText(raw.supplier_name) || !isInt(raw.total_amount) || typeof raw.requested_by !== "string" || !isText(raw.submitted_at)) return null;
+    rows.push({ id: raw.id, poNo: raw.po_no, supplierName: raw.supplier_name, totalAmount: raw.total_amount, requestedBy: raw.requested_by, at: raw.submitted_at });
   }
   return rows;
 }
@@ -218,6 +237,7 @@ export function parseDashboard(data: unknown, money: boolean): Dashboard | null 
     trend: null,
     topProducts: null,
     excluded: null,
+    pendingApproval: null,
     awaitingShip: null,
     lowStock: null,
     outOfStock: null,
@@ -236,14 +256,15 @@ export function parseDashboard(data: unknown, money: boolean): Dashboard | null 
     readBlock(data, "trend", unavailable, (value) => readTrend(value, money)),
     readBlock(data, "top_products", unavailable, (value) => readTop(value, money)),
     money ? readBlock(data, "excluded", unavailable, readExcluded) : null,
+    readBlock(areas, "pending_approval", unavailable, readAreaOf(readPendingApprovalRows)),
     readBlock(areas, "awaiting_ship", unavailable, readAreaOf((rows) => readOrderRows(rows, "confirmed_at"))),
     readBlock(areas, "low_stock", unavailable, readAreaOf(readLowStockRows)),
     readBlock(areas, "out_of_stock", unavailable, readAreaOf(readStockRows)),
     readBlock(areas, "drafts", unavailable, readAreaOf((rows) => readOrderRows(rows, "updated_at"))),
   ];
   if (blocks.includes("bad")) return null;
-  [result.metrics, result.trend, result.topProducts, result.excluded, result.awaitingShip, result.lowStock, result.outOfStock, result.drafts] =
-    blocks as [Dashboard["metrics"], Dashboard["trend"], Dashboard["topProducts"], Dashboard["excluded"], Dashboard["awaitingShip"], Dashboard["lowStock"], Dashboard["outOfStock"], Dashboard["drafts"]];
+  [result.metrics, result.trend, result.topProducts, result.excluded, result.pendingApproval, result.awaitingShip, result.lowStock, result.outOfStock, result.drafts] =
+    blocks as [Dashboard["metrics"], Dashboard["trend"], Dashboard["topProducts"], Dashboard["excluded"], Dashboard["pendingApproval"], Dashboard["awaitingShip"], Dashboard["lowStock"], Dashboard["outOfStock"], Dashboard["drafts"]];
   // A money role's answer must carry the money keys it should have: a missing metrics block is a wrong shape, not an empty one.
   if (result.metrics === null || result.trend === null || result.topProducts === null) return null;
   return result;
@@ -278,8 +299,9 @@ export function formatWonTick(value: number): string {
   return formatCount(value);
 }
 
-// One decimal at most, none when it is .0 (1.5억, 3억). The thousands comma is for the whole part only.
+// One decimal at most, none when it is .0 (1.5억, 3억). The thousands comma is for the whole part only. A negative value (a net revenue below 0) keeps its minus sign (−1.5억).
 function trim(value: number): string {
+  if (value < 0) return `−${trim(-value)}`;
   const rounded = Math.round(value * 10) / 10;
   const whole = Math.trunc(rounded);
   return rounded === whole ? formatCount(whole) : `${formatCount(whole)}.${Math.round((rounded - whole) * 10)}`;
@@ -296,6 +318,11 @@ export function formatMetricValue(kind: "money" | "quantity" | "orders", value: 
 export function compareText(metric: Metric, period: Period, kind: "money" | "quantity" | "orders"): { text: string; direction: "up" | "down" | null } {
   // The previous total is short of the rows that had no price then: say so instead of a percent (or 「기록 없음」, which would be false).
   if (metric.previousIncomplete) return { text: `직전 ${period}일에 단가 없는 기록이 있어 비교하지 않음`, direction: null };
+  // 2.0 I-5 (SB-ERP-S09-1440-negative 2번): the net revenue of the previous period can be below 0 (returns are taken off at their own time). Then no percent can be worked out
+  // and the server sends none; the line says why instead of 「기록 없음」, which would be false.
+  if (metric.changePercent === null && kind === "money" && metric.previous < 0) {
+    return { text: `직전 ${period}일 매출이 0원 이하라 비교하지 않습니다`, direction: null };
+  }
   if (metric.changePercent === null) return { text: `직전 ${period}일 기록 없음`, direction: null };
   const previous = formatMetricValue(kind, metric.previous);
   if (metric.value === metric.previous) return { text: `직전 ${period}일과 같음 (${previous})`, direction: null };
@@ -306,12 +333,13 @@ export function compareText(metric: Metric, period: Period, kind: "money" | "qua
 
 // The caption under the KPI row (ADMIN, SALES): the rule of the amounts and what was left out for lack of a price (Decisions 167).
 export function excludedCaption(excluded: Excluded | null): string {
-  const base = "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함.";
+  const base = "금액은 출고 · 입고 시각 기준이고 반품은 반품 시각에 차감합니다. 부가세 별도 계산 안 함.";
   if (!excluded) return base;
   const parts: string[] = [];
   if (excluded.shipped > 0) parts.push(`출고 ${formatCount(excluded.shipped)}건`);
   if (excluded.received > 0) parts.push(`입고 ${formatCount(excluded.received)}건`);
-  return parts.length === 0 ? base : `${base} 단가가 없는 ${parts.join("·")}은 빠졌습니다.`;
+  if (excluded.returned > 0) parts.push(`반품 ${formatCount(excluded.returned)}건`);
+  return parts.length === 0 ? base : `${base} 단가가 없는 ${parts.join(" · ")}은 빠졌습니다.`;
 }
 
 export function trendTitle(period: Period, money: boolean): string {
@@ -328,6 +356,24 @@ export function niceAxis(max: number, steps = 4): { top: number; ticks: number[]
   const step = Math.max(1, ([1, 2, 2.5, 5, 10].find((factor) => factor * power >= raw) ?? 10) * power);
   const count = Math.ceil(max / step);
   return { top: count * step, ticks: Array.from({ length: count + 1 }, (_, index) => index * step) };
+}
+
+// The y axis when a value can be below 0 (2.0 I-5, 순매출 of a bucket with more returns than shipments; SB-ERP-S09-1440-negative 4번): the lower limit follows the
+// smallest value (a round step below it) instead of being cut at 0, and the 0 line stays one of the ticks. With no value below 0 this is niceAxis (bottom 0).
+// Only where the gridlines sit is chosen here; no value is changed.
+export function niceDomain(min: number, max: number, steps = 4): { bottom: number; top: number; ticks: number[] } {
+  if (min >= 0) {
+    const axis = niceAxis(max, steps);
+    return { bottom: 0, top: axis.top, ticks: axis.ticks };
+  }
+  const high = Math.max(0, max);
+  const raw = (high - min) / steps;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = Math.max(1, ([1, 2, 2.5, 5, 10].find((factor) => factor * power >= raw) ?? 10) * power);
+  const bottom = Math.floor(min / step) * step;
+  const top = Math.max(Math.ceil(high / step) * step, 0);
+  const count = Math.round((top - bottom) / step);
+  return { bottom, top, ticks: Array.from({ length: count + 1 }, (_, index) => bottom + index * step) };
 }
 
 export function isQuiet(trend: Trend): boolean {

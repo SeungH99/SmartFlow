@@ -113,7 +113,10 @@ function initialFor(): OrdersInitialRead {
   };
 }
 
-function screenFor({ role = "WAREHOUSE", search = "" }: { role?: Role; search?: string } = {}) {
+// 2.0 I-4: WAREHOUSE's first filter is 출고 대기 (confirmed and partly shipped), which has no selection column. The selection is for the 확정 filter, so the
+// screens of these tests open on it unless a test says otherwise.
+function screenFor({ role = "WAREHOUSE", search: given }: { role?: Role; search?: string } = {}) {
+  const search = given ?? (role === "WAREHOUSE" ? "?status=CONFIRMED" : "");
   window.history.replaceState(null, "", `/o/${orgId}/orders${search}`);
   const initialState = parseListQuery(orderListSchema(role), Object.fromEntries(new URLSearchParams(search)));
   const shell = { organization: { id: orgId, name: "한빛리빙(가상)", role }, canSwitch: false, userId, displayName: "박도윤" };
@@ -214,8 +217,11 @@ describe("선택 열", () => {
     expect(screen.queryByRole("region", { name: "선택한 주문" })).toBeNull();
   });
 
-  test("WAREHOUSE는 처음부터 확정 필터라 주소에 필터가 없어도 선택 열이 있다", () => {
-    screenFor({ role: "WAREHOUSE" });
+  test("WAREHOUSE의 처음 필터는 출고 대기(확정과 일부 출고)라 선택 열이 없고, 확정 필터를 고르면 선택 열이 있다", () => {
+    const { unmount } = screenFor({ role: "WAREHOUSE", search: "" });
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    unmount();
+    screenFor({ role: "WAREHOUSE", search: "?status=CONFIRMED" });
     expect(screen.getAllByRole("checkbox")).toHaveLength(4);
   });
 
@@ -380,7 +386,8 @@ describe("20건 한도", () => {
     expect(rowBox(120).checked).toBe(false);
     expect(barStatus()).toContain("20건 선택");
     expect(await screen.findByText("한 번에 20건까지 출고할 수 있습니다")).toBeTruthy();
-  });
+    // 행 20개를 하나씩 누르는 테스트라 기본 5초가 부하가 있는 PC에서 간헐적으로 모자랐다(2.0 I-8에서 확인).
+  }, 30_000);
 
   test("머리 체크박스는 앞의 20건까지만 고르고 안내를 보이며, 다시 누르면 지운다", async () => {
     setRows(many);

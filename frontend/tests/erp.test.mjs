@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   classifyWrite,
+  isOrderStatus,
   parseCustomerPage,
+  parseImportPreview,
+  parseImportResult,
   parseOrderDetail,
   parseOrderPage,
   parseProductPage,
@@ -190,8 +193,84 @@ test("parsed values are camel-cased copies of the documented fields", () => {
   assert.equal(detail.version, 2);
   assert.equal(detail.shippedAt, null);
   assert.equal(detail.confirmedAt, "2026-12-02T10:00:00Z");
-  assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3, unitPrice: null, lineAmount: null }]);
+  assert.deepEqual(detail.lines, [{ id: orderDetail.lines[0].id, product, quantity: 3, shippedQuantity: 0, returnedQuantity: 0, unitPrice: null, lineAmount: null }]);
+  // 2.0 I-3, I-4: a body from before shipments and closing existed reads as no shipments and no close.
+  assert.deepEqual([detail.shipments, detail.closedAt, detail.closedBy, detail.closeNote], [[], null, null, null]);
   assert.deepEqual(parseShipBatch({ orders: [{ id: "o-1", version: 4 }] }), [{ id: "o-1", version: 4 }]);
+});
+
+// 2.0 I-5: the returns of an order, what each line has given back, and the RETURN movement.
+const returnedDetail = {
+  ...orderDetail,
+  status: "SHIPPED",
+  shipped_at: "2026-12-02T11:00:00Z",
+  lines: [{ id: "66666666-6666-4666-8666-666666666666", product, quantity: 3, shipped_quantity: 3, returned_quantity: 2 }],
+  returns: [
+    {
+      id: "77777777-7777-4777-8777-777777777777",
+      return_no: "RT-2026-000001",
+      created_at: "2026-12-02T12:00:00Z",
+      reason: "DEFECT_DAMAGE",
+      note: null,
+      created_by: { user_id: "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11", display_name: "이하준" },
+      lines: [{ line_id: "66666666-6666-4666-8666-666666666666", product, quantity: 2 }],
+    },
+  ],
+};
+
+test("an order detail reads its returns and what each line has given back, and a body from before returns has none", () => {
+  const detail = parseOrderDetail(clone(returnedDetail));
+  assert.equal(detail.lines[0].returnedQuantity, 2);
+  assert.deepEqual(detail.returns, [
+    {
+      id: "77777777-7777-4777-8777-777777777777",
+      returnNo: "RT-2026-000001",
+      createdAt: "2026-12-02T12:00:00Z",
+      reason: "DEFECT_DAMAGE",
+      note: null,
+      createdBy: { userId: "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11", displayName: "이하준" },
+      lines: [{ lineId: "66666666-6666-4666-8666-666666666666", product, quantity: 2 }],
+    },
+  ]);
+  const old = parseOrderDetail(clone(orderDetail));
+  assert.deepEqual(old.returns, []);
+  assert.equal(old.lines[0].returnedQuantity, 0);
+});
+
+test("a return that cannot be read, or one line that gave back more than it shipped, makes the whole body unreadable", () => {
+  const more = clone(returnedDetail);
+  more.lines[0].returned_quantity = 4;
+  assert.equal(parseOrderDetail(more), null);
+  for (const mutate of [
+    (body) => { body.returns[0].reason = "SOMETHING"; },
+    (body) => { body.returns[0].return_no = 5; },
+    (body) => { body.returns[0].created_at = "yesterday"; },
+    (body) => { body.returns[0].note = 3; },
+    (body) => { body.returns[0].lines = [{ line_id: "x", quantity: -1, product }]; },
+    (body) => { body.returns = "none"; },
+  ]) {
+    const body = clone(returnedDetail);
+    mutate(body);
+    assert.equal(parseOrderDetail(body), null);
+  }
+});
+
+test("a RETURN movement is a type of its own and names its return in the source; other sources are unchanged", () => {
+  const row = {
+    ...orderMovementRow,
+    type: "RETURN",
+    on_hand_delta: 2,
+    reserved_delta: 0,
+    source: { type: "SALES_ORDER", order_id: "o-1", order_line_id: "l-1", order_no: "SO-2026-000001", return_id: "r-1", return_no: "RT-2026-000001" },
+  };
+  const parsed = parseStockMovementPage({ count: 1, next_cursor: null, previous_cursor: null, results: [row] }).results[0];
+  assert.equal(parsed.type, "RETURN");
+  assert.deepEqual(parsed.source, { type: "SALES_ORDER", orderId: "o-1", orderLineId: "l-1", orderNo: "SO-2026-000001", returnId: "r-1", returnNo: "RT-2026-000001" });
+  assert.deepEqual(parseStockMovementPage(movementPage).results[1].source.returnNo, undefined);
+  // A return number without its id (or the other way round) is not the documented shape.
+  const half = clone(row);
+  delete half.source.return_id;
+  assert.equal(parseStockMovementPage({ count: 1, next_cursor: null, previous_cursor: null, results: [half] }), null);
 });
 
 // 1.0 기능 4: the customer of an order and the rows of the customer screen.
@@ -396,6 +475,48 @@ const table = [
     recheck: cell("rejected", true, false, true, "resubmit"),
   },
   {
+    // 2.0 I-4: a ship asked for more than a line had left. The check (a resend of the same key) gets the stored 409 back as the first send did: nothing was shipped.
+    row: "409 SHIP_QUANTITY_EXCEEDS_REMAINING",
+    results: [problem(409, "SHIP_QUANTITY_EXCEEDS_REMAINING", { shipRemaining: [{ lineId: "l-1", remaining: 3 }] })],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
+    // 2.0 I-5: a return asked for more than a line could still give back. Like the ship, the check (a resend) gets the stored 409 back: nothing was returned, so it is settled.
+    row: "409 RETURN_EXCEEDS_RETURNABLE",
+    results: [problem(409, "RETURN_EXCEEDS_RETURNABLE", { returnReturnable: [{ lineId: "l-1", returnable: 3 }] })],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
+    // 2.0 I-6: a purchase order write that found another status or version. The check (a resend) gets the stored 409 back as the first send did: nothing changed, so it is settled and the page reads the purchase order again.
+    row: "409 PO_STATE_CONFLICT",
+    results: [problem(409, "PO_STATE_CONFLICT", { stateConflict: { expectedStatus: "DRAFT", currentStatus: "ORDERED", providedVersion: 1, currentVersion: 2 } })],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
+    // 2.0 I-7: a receipt linked to a purchase order line asked for more than the line had left. The check (a resend) gets the stored 409 back: nothing was received, so it is settled.
+    row: "409 PO_RECEIPT_EXCEEDS_REMAINING",
+    results: [problem(409, "PO_RECEIPT_EXCEEDS_REMAINING", { remaining: 90 })],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
+    // 2.0 I-9: the stored 409 of an excel import whose rows were taken between the check and the apply. The check (a resend of the same key and file) gets it back: nothing was written, so it is settled.
+    row: "409 IMPORT_CONFLICT",
+    results: [problem(409, "IMPORT_CONFLICT")],
+    first: cell("business-conflict", true, false, true, "reread"),
+    recheck: cell("business-conflict", true, false, true, "reread"),
+  },
+  {
+    // 2.0 I-6: the stored 409 of a supplier name that was taken is replayed by the check like the first send: a refusal, nothing was saved, the form is free.
+    row: "409 SUPPLIER_NAME_ALREADY_EXISTS",
+    results: [problem(409, "SUPPLIER_NAME_ALREADY_EXISTS")],
+    first: cell("rejected", true, false, true, "resubmit"),
+    recheck: cell("rejected", true, false, true, "resubmit"),
+  },
+  {
     row: "403 AUTH_REQUIRED",
     results: [problem(403, "AUTH_REQUIRED")],
     first: cell("session-expired", true, false, false, "login"),
@@ -494,7 +615,10 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "draft-create": ["초안 저장", "POST", "orders/", "resend", true, "orders"],
     "draft-update": ["초안 저장", "PATCH", "orders/o-1/", "resend", false, "order-detail"],
     confirm: ["주문 확정", "POST", "orders/o-1/confirm/", "read-order", false, "order-detail"],
-    ship: ["출고", "POST", "orders/o-1/ship/", "read-order", false, "order-detail"],
+    // 2.0 I-4: a ship leaves PARTIALLY_SHIPPED after the second partial shipment as well, so the status cannot say whether it took effect: the check resends.
+    ship: ["출고", "POST", "orders/o-1/ship/", "resend", false, "order-detail"],
+    "close-remaining": ["잔량 취소", "POST", "orders/o-1/close-remaining/", "resend", false, "order-detail"],
+    return: ["반품", "POST", "orders/o-1/return/", "resend", false, "order-detail"],
     "ship-batch": ["출고", "POST", "orders/ship-batch/", "resend", false, "orders"],
     cancel: ["확정 취소", "POST", "orders/o-1/cancel/", "read-order", false, "order-detail"],
     "draft-delete": ["초안 삭제", "DELETE", "orders/o-1/", "resend", false, "orders"],
@@ -505,14 +629,33 @@ test("the action table carries the titles, paths, check kind and marks of the fi
     "stock-adjust": ["재고 조정", "POST", "stock-balances/o-1/adjust/", "resend", false, "stock"],
     "customer-create": ["거래처 등록", "POST", "customers/", "resend", false, "customers"],
     "customer-update": ["거래처 수정", "PATCH", "customers/o-1/", "resend", false, "customers"],
+    "supplier-create": ["공급처 등록", "POST", "suppliers/", "resend", false, "suppliers"],
+    "supplier-update": ["공급처 수정", "PATCH", "suppliers/o-1/", "resend", false, "suppliers"],
+    // 2.0 I-6: 발주 쓰기는 모두 같은 키로 다시 보내 확인한다(서버가 키로 먼저 찾아 같은 응답을 준다).
+    "po-create": ["발주 저장", "POST", "purchase-orders/", "resend", false, "purchase-orders"],
+    "po-update": ["발주 저장", "PATCH", "purchase-orders/o-1/", "resend", false, "purchase-order-detail"],
+    "po-delete": ["초안 삭제", "DELETE", "purchase-orders/o-1/", "resend", false, "purchase-orders"],
+    "po-submit": ["발주 확정", "POST", "purchase-orders/o-1/submit/", "resend", false, "purchase-order-detail"],
+    // 2.0 I-8: 승인, 반려, 철회와 승인 기준 저장도 같은 키로 다시 보내 확인한다(저장된 409도 그대로 재생된다).
+    "po-approve": ["발주 승인", "POST", "purchase-orders/o-1/approve/", "resend", false, "purchase-order-detail"],
+    "po-reject": ["발주 반려", "POST", "purchase-orders/o-1/reject/", "resend", false, "purchase-order-detail"],
+    "po-withdraw": ["승인 요청 철회", "POST", "purchase-orders/o-1/withdraw/", "resend", false, "purchase-order-detail"],
+    "po-threshold": ["승인 기준 저장", "PATCH", "settings/purchase-approval/", "resend", false, "purchase-orders"],
+    "po-cancel": ["발주 취소", "POST", "purchase-orders/o-1/cancel/", "resend", false, "purchase-order-detail"],
+    "po-close": ["잔량 종료", "POST", "purchase-orders/o-1/close/", "resend", false, "purchase-order-detail"],
     "member-create": ["구성원 추가", "POST", "members/", "resend", false, "members"],
     "member-update": ["구성원 변경", "PATCH", "members/o-1/", "resend", false, "members"],
     "member-reset-password": ["비밀번호 재설정", "POST", "members/o-1/reset-password/", "resend", false, "members"],
+    "product-import": ["일괄 등록", "POST", "products/import/", "resend", false, "products"],
+    "customer-import": ["일괄 등록", "POST", "customers/import/", "resend", false, "customers"],
   });
-  // D18: confirm is done at CONFIRMED or beyond, ship only at SHIPPED. An edit is never read.
-  // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect.
-  assert.deepEqual(writeActions.confirm.doneStatuses, ["CONFIRMED", "SHIPPED", "CANCELLED"]);
-  assert.deepEqual(writeActions.ship.doneStatuses, ["SHIPPED"]);
+  // D18: confirm is done at CONFIRMED or beyond. An edit is never read.
+  // A cancelled order was confirmed first (a DRAFT cannot be cancelled), so the confirm took effect; so did a partly shipped, a shipped and a closed one.
+  assert.deepEqual(writeActions.confirm.doneStatuses, ["CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"]);
+  // 2.0 I-4 (E2-9): the ship and the close-remaining are checked by resending, so they read no status.
+  assert.equal(writeActions.ship.doneStatuses, undefined);
+  assert.equal(writeActions["close-remaining"].doneStatuses, undefined);
+  assert.equal(writeActions.return.doneStatuses, undefined);
   assert.deepEqual(writeActions.cancel.doneStatuses, ["CANCELLED"]);
   assert.equal(writeActions["draft-update"].doneStatuses, undefined);
   assert.equal(writeActions.ship.path("a/b"), "orders/a%2Fb/ship/");
@@ -599,4 +742,122 @@ test("an order line carries its unit price and amount and the order its total; a
     assert.equal(parseOrderDetail({ ...priced, lines: [{ ...priced.lines[0], unit_price: bad }] }), null, `price ${bad}`);
     assert.equal(parseOrderDetail({ ...priced, lines: [{ ...priced.lines[0], line_amount: bad }] }), null, `amount ${bad}`);
   }
+});
+
+
+// 2.0 I-4: every new status is read by the parsers (an order the screen cannot read is refused whole, E2-9), the lines carry what was shipped and
+// the detail carries the shipments and the close.
+const actor = { user_id: "5f0c1e0a-7b1c-4a53-9d0e-2b6f3f0d9a11", display_name: "박도윤" };
+const shipmentBody = {
+  id: "77777777-7777-4777-8777-777777777771", shipment_no: "SH-2026-000187", shipped_at: "2026-12-11T06:20:00Z", shipped_by: actor,
+  lines: [{ line_id: "66666666-6666-4666-8666-666666666666", product, quantity: 2 }],
+};
+
+test("every order status is accepted by the list and the detail parsers, and an unknown one still refuses the body", () => {
+  for (const status of ["DRAFT", "CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"]) {
+    assert.equal(isOrderStatus(status), true, status);
+    assert.equal(parseOrderPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...orderRow, status }] }).results[0].status, status);
+    assert.equal(parseOrderDetail({ ...orderDetail, status }).status, status);
+  }
+  for (const status of ["ARCHIVED", "partially_shipped", "", null, 4]) {
+    assert.equal(isOrderStatus(status), false, String(status));
+    assert.equal(parseOrderDetail({ ...orderDetail, status }), null, String(status));
+    assert.equal(parseOrderPage({ count: 1, next_cursor: null, previous_cursor: null, results: [{ ...orderRow, status }] }), null, String(status));
+  }
+});
+
+test("a partly shipped order reads the shipped quantity of each line, the shipments and no shipped_at", () => {
+  const body = {
+    ...orderDetail,
+    status: "PARTIALLY_SHIPPED",
+    version: 3,
+    lines: [{ ...orderDetail.lines[0], quantity: 3, shipped_quantity: 2 }],
+    shipments: [shipmentBody],
+  };
+  const detail = parseOrderDetail(body);
+  assert.equal(detail.status, "PARTIALLY_SHIPPED");
+  assert.equal(detail.shippedAt, null);
+  assert.deepEqual(detail.lines.map((line) => [line.quantity, line.shippedQuantity]), [[3, 2]]);
+  assert.deepEqual(detail.shipments, [
+    {
+      id: shipmentBody.id, shipmentNo: "SH-2026-000187", shippedAt: "2026-12-11T06:20:00Z", shippedBy: { userId: actor.user_id, displayName: "박도윤" },
+      lines: [{ lineId: "66666666-6666-4666-8666-666666666666", product, quantity: 2 }],
+    },
+  ]);
+  // A shipped quantity above the ordered one, a negative or a fractional one is not the server's answer.
+  for (const shipped_quantity of [4, -1, 1.5, "2", null]) {
+    assert.equal(parseOrderDetail({ ...body, lines: [{ ...body.lines[0], shipped_quantity }] }), null, String(shipped_quantity));
+  }
+  for (const shipments of [{}, "x", [{ ...shipmentBody, shipment_no: "" }], [{ ...shipmentBody, lines: [{ quantity: 1 }] }], [{ ...shipmentBody, shipped_by: { user_id: "u" } }]]) {
+    assert.equal(parseOrderDetail({ ...body, shipments }), null, JSON.stringify(shipments));
+  }
+});
+
+test("a shipped order stored before shipped_quantity existed reads every line as fully shipped", () => {
+  assert.deepEqual(parseOrderDetail({ ...orderDetail, status: "SHIPPED", shipped_at: "2026-12-02T11:00:00Z" }).lines.map((line) => line.shippedQuantity), [3]);
+  assert.deepEqual(parseOrderDetail({ ...orderDetail, status: "CONFIRMED" }).lines.map((line) => line.shippedQuantity), [0]);
+});
+
+test("a closed order reads when, by whom and the note of the close; the note may be null and the fields may be absent", () => {
+  const closed = {
+    ...orderDetail, status: "CLOSED", version: 4, closed_at: "2026-12-12T00:40:00Z", closed_by: actor, close_note: "거래처가 남은 수량을 취소함",
+    lines: [{ ...orderDetail.lines[0], shipped_quantity: 1 }],
+  };
+  const detail = parseOrderDetail(closed);
+  assert.deepEqual([detail.status, detail.closedAt, detail.closedBy, detail.closeNote], ["CLOSED", "2026-12-12T00:40:00Z", { userId: actor.user_id, displayName: "박도윤" }, "거래처가 남은 수량을 취소함"]);
+  assert.equal(parseOrderDetail({ ...closed, close_note: null }).closeNote, null);
+  for (const patch of [{ closed_at: "yesterday" }, { closed_by: { user_id: "u" } }, { close_note: 5 }]) {
+    assert.equal(parseOrderDetail({ ...closed, ...patch }), null, JSON.stringify(patch));
+  }
+});
+
+// 2.0 I-7: a receipt linked to a purchase order line carries the order after it; one that is not linked has no such part.
+test("a linked receipt reads the purchase order part, an unlinked one has none, and an unreadable part is dropped without losing the receipt", () => {
+  assert.equal("purchaseOrder" in parseReceipt(receipt), false);
+  const purchaseOrder = { id: "po-1", po_no: "PO-2026-000035", status: "PARTIALLY_RECEIVED", version: 6, line: { id: "l-1", quantity: 300, received_quantity: 150, remaining_quantity: 150 } };
+  assert.deepEqual(parseReceipt({ ...receipt, purchase_order: purchaseOrder }).purchaseOrder, {
+    id: "po-1", poNo: "PO-2026-000035", status: "PARTIALLY_RECEIVED", version: 6, line: { id: "l-1", quantity: 300, receivedQuantity: 150, remainingQuantity: 150 },
+  });
+  for (const broken of [{ ...purchaseOrder, status: "NOPE" }, { ...purchaseOrder, line: { ...purchaseOrder.line, remaining_quantity: -1 } }, { ...purchaseOrder, line: null }, "po-1"]) {
+    const read = parseReceipt({ ...receipt, purchase_order: broken });
+    assert.ok(read && !("purchaseOrder" in read), JSON.stringify(broken));
+  }
+});
+
+// Value: protects=the import dialog reads the server's check result and apply result as the backend sends them (backend config/importexport.py);
+// fails_when=a count or an error row is read from another name, or a body that is not the documented shape is accepted.
+test("parseImportPreview reads the dry_run body and rejects other shapes", () => {
+  const body = {
+    kind: "products", dry_run: true, row_count: 120, create_count: 0, error_count: 62,
+    errors: [{ row: 7, column: "SKU", field: "7행 SKU", message: "이미 등록된 SKU입니다(TWL-4080-GY)" }, { row: 9, column: "", field: "9행", message: "양식에 없는 열에 값이 있습니다." }],
+  };
+  assert.deepEqual(parseImportPreview(body), {
+    kind: "products", rowCount: 120, createCount: 0, errorCount: 62,
+    errors: [{ row: 7, column: "SKU", message: "이미 등록된 SKU입니다(TWL-4080-GY)" }, { row: 9, column: "", message: "양식에 없는 열에 값이 있습니다." }],
+  });
+  assert.equal(parseImportPreview({ ...body, dry_run: false }), null);
+  assert.equal(parseImportPreview({ ...body, kind: "orders" }), null);
+  assert.equal(parseImportPreview({ ...body, error_count: "62" }), null);
+  assert.equal(parseImportPreview({ ...body, errors: [{ row: 1 }] }), null);
+  assert.equal(parseImportPreview(null), null);
+});
+
+test("parseImportResult reads the 201 body", () => {
+  assert.deepEqual(parseImportResult({ kind: "customers", created_count: 23 }), { kind: "customers", createdCount: 23 });
+  assert.equal(parseImportResult({ kind: "customers", created_count: -1 }), null);
+  assert.equal(parseImportResult({ created_count: 3 }), null);
+});
+
+// Value: protects=the two import writes are in the write table with the paths the backend serves and the same resend check as the other creations;
+// fails_when=a path or a label drifts from backend products/import/ and customers/import/.
+test("the import writes are in the write table", () => {
+  assert.equal(writeActions["product-import"].path("collection"), "products/import/");
+  assert.equal(writeActions["customer-import"].path("collection"), "customers/import/");
+  for (const name of ["product-import", "customer-import"]) {
+    assert.equal(writeActions[name].method, "POST");
+    assert.equal(writeActions[name].recheck, "resend");
+    assert.equal(writeActions[name].leaveMarker, false);
+  }
+  assert.equal(writeActions["product-import"].conflictDestination, "products");
+  assert.equal(writeActions["customer-import"].conflictDestination, "customers");
 });

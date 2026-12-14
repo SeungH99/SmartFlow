@@ -39,7 +39,7 @@ def lock_order_skus():
 
 
 def slow_balance_writes(monkeypatch, seconds=0.02):
-    """apply_shipped와 apply_reserved를 호출마다 쉬는 래퍼로 바꾼다(R40). 테스트 안에서만 쓰고 운영 코드에 훅은 없다."""
+    """apply_shipped, apply_reserved, apply_returned를 호출마다 쉬는 래퍼로 바꾼다(R40). 테스트 안에서만 쓰고 운영 코드에 훅은 없다."""
     real_shipped = inventory_services.apply_shipped
     real_reserved = inventory_services.apply_reserved
 
@@ -51,8 +51,15 @@ def slow_balance_writes(monkeypatch, seconds=0.02):
         time.sleep(seconds)
         return real_reserved(*args, **kwargs)
 
+    real_returned = inventory_services.apply_returned
+
+    def slow_returned(*args, **kwargs):
+        time.sleep(seconds)
+        return real_returned(*args, **kwargs)
+
     monkeypatch.setattr(inventory_services, "apply_shipped", slow_shipped)
     monkeypatch.setattr(inventory_services, "apply_reserved", slow_reserved)
+    monkeypatch.setattr(inventory_services, "apply_returned", slow_returned)
 
 
 def detail(responses):

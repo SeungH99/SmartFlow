@@ -104,6 +104,30 @@ PROBLEMS = {
         "주문의 현재 상태나 버전이 요청과 다릅니다.",
         "최신 주문을 다시 읽고 현재 상태에서 허용된 명령을 새로 시작하세요.",
     ),
+    "SHIP_QUANTITY_EXCEEDS_REMAINING": (
+        409,
+        "남은 수량보다 많이 출고할 수 없습니다",
+        "출고하려는 수량이 그 품목의 남은 수량(주문 수량에서 이미 출고한 수량을 뺀 값)보다 많습니다.",
+        "현재 남은 수량을 확인하고 수량을 줄여 다시 출고하세요.",
+    ),
+    "RETURN_EXCEEDS_RETURNABLE": (
+        409,
+        "반품할 수 있는 수량보다 많습니다",
+        "반품하려는 수량이 그 품목의 반품 가능 수량(출고한 수량에서 이미 반품한 수량을 뺀 값)보다 많습니다. 다른 사람이 먼저 반품했을 수 있습니다.",
+        "현재 반품 가능 수량을 확인하고 수량을 줄여 다시 반품하세요.",
+    ),
+    "PO_STATE_CONFLICT": (
+        409,
+        "발주 상태가 맞지 않습니다",
+        "발주의 현재 상태나 버전이 요청과 다릅니다. 다른 사람이 먼저 바꿨을 수 있습니다.",
+        "최신 발주를 다시 읽고 현재 상태에서 허용된 동작을 새로 시작하세요.",
+    ),
+    "PO_RECEIPT_EXCEEDS_REMAINING": (
+        409,
+        "발주 잔량보다 많이 입고할 수 없습니다",
+        "입고하려는 수량이 그 발주 품목의 잔량(발주 수량에서 이미 입고한 수량을 뺀 값)보다 많습니다. 다른 사람이 먼저 입고했을 수 있습니다.",
+        "현재 잔량을 확인하고 수량을 줄여 다시 입고하거나, 더 받은 수량은 발주 없는 입고로 따로 등록하세요.",
+    ),
     "SKU_ALREADY_EXISTS": (
         409,
         "이미 사용 중인 SKU입니다",
@@ -116,11 +140,23 @@ PROBLEMS = {
         "이 조직에 같은 원본 주문번호의 주문이 있습니다(취소된 주문은 제외, 대소문자는 구분하지 않습니다).",
         "기존 주문을 확인하거나 원본 주문번호를 바꿔 다시 저장하세요.",
     ),
+    "IMPORT_CONFLICT": (
+        409,
+        "가져오기를 반영하지 못했습니다",
+        "파일을 확인하고 반영하는 사이에 다른 요청이 같은 SKU나 이름을 등록했습니다. 아무것도 반영하지 않았습니다.",
+        "파일을 다시 확인한 뒤 새 요청 키로 다시 반영하세요.",
+    ),
     "CUSTOMER_NAME_ALREADY_EXISTS": (
         409,
         "이미 사용 중인 거래처 이름입니다",
         "이 조직에 같은 이름의 거래처가 있습니다.",
         "거래처 이름을 바꿔 다시 시도하세요.",
+    ),
+    "SUPPLIER_NAME_ALREADY_EXISTS": (
+        409,
+        "이미 사용 중인 공급처 이름입니다",
+        "이 조직에 같은 이름의 공급처가 있습니다.",
+        "공급처 이름을 바꿔 다시 시도하세요.",
     ),
     "USERNAME_ALREADY_EXISTS": (
         409,
@@ -179,17 +215,17 @@ PROBLEMS = {
 }
 
 
-def problem_response(request, code, *, errors=None, extra=None, headers=None):
+def problem_response(request, code, *, errors=None, extra=None, headers=None, detail=None):
     """RFC 9457 문제 응답을 만든다.
 
     extra는 코드별 확장 필드(shortages, conflicts 등)다. 기본 필드와 겹치는 이름은 거부한다.
     """
-    status, title, detail, recovery = PROBLEMS[code]
+    status, title, default_detail, recovery = PROBLEMS[code]
     body = {
         "type": "urn:smartflow:problem:" + code.lower().replace("_", "-"),
         "title": title,
         "status": status,
-        "detail": detail,
+        "detail": detail or default_detail,
         "code": code,
         "request_id": request.request_id,
         "recovery": recovery,

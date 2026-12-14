@@ -73,7 +73,7 @@ test("history path: product_id and 20 rows, the cursor only when there is one, o
 });
 
 test("movement type words", () => {
-  assert.deepEqual(movementTypeLabels, { RECEIPT: "입고", RESERVE: "확정 예약", SHIP: "출고", RELEASE: "예약 해제", ADJUST: "재고 조정" });
+  assert.deepEqual(movementTypeLabels, { RECEIPT: "입고", RESERVE: "확정 예약", SHIP: "출고", RELEASE: "예약 해제", ADJUST: "재고 조정", RETURN: "반품" });
 });
 
 test("mergeMovements keeps the first of each id and the order", () => {
@@ -201,8 +201,8 @@ test("the below-reserved case is told by the server's code, not by its sentence"
   assert.equal(belowReservedCode, "BELOW_RESERVED");
 });
 
-test("the link to a SKU's confirmed orders carries the status and the SKU as the search", () => {
-  assert.equal(confirmedOrdersOfSkuHref("org/1", "TWL-4080-GY"), "/o/org%2F1/orders?status=CONFIRMED&q=TWL-4080-GY");
+test("the link to a SKU's confirmed orders carries the awaiting-ship statuses (confirmed and partly shipped keep a reservation) and the SKU as the search", () => {
+  assert.equal(confirmedOrdersOfSkuHref("org/1", "TWL-4080-GY"), "/o/org%2F1/orders?status=CONFIRMED%2CPARTIALLY_SHIPPED&q=TWL-4080-GY");
 });
 
 test("the leave summary names what is typed", () => {

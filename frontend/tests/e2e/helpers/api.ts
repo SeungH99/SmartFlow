@@ -25,13 +25,29 @@ export const defaultUnitCost = 600;
 export type CustomerRow = { id: string; name: string; contact_name: string; contact_memo: string; is_active: boolean; created_at: string };
 // safety_stock과 is_low_stock은 2.0 I-2의 값이다(서버가 계산한다).
 export type StockBalance = { product: Product; on_hand: number; reserved: number; available: number; safety_stock: number; is_low_stock: boolean };
-export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED" | "CANCELLED";
+export type PurchaseOrderBody = {
+  id: string;
+  po_no: string;
+  status: string;
+  version: number;
+  supplier: { id: string; name: string };
+  lines: { id: string; product: Product; quantity: number; unit_cost: number; received_quantity: number; remaining_quantity: number }[];
+  total_amount: number;
+  receipts: { receipt_no: string; quantity: number }[];
+};
+export type OrderStatus = "DRAFT" | "CONFIRMED" | "PARTIALLY_SHIPPED" | "SHIPPED" | "CLOSED" | "CANCELLED";
 export type Order = {
   id: string;
   order_no: string;
   status: OrderStatus;
   version: number;
-  lines: { id: string; product: Product; quantity: number; unit_price: number | null; line_amount: number | null }[];
+  // 2.0 I-4: shipped_quantity는 지금까지 나간 수량(잔량은 quantity - shipped_quantity)이다. 2.0 I-5: returned_quantity는 지금까지 반품한 수량이다.
+  lines: { id: string; product: Product; quantity: number; shipped_quantity: number; returned_quantity: number; unit_price: number | null; line_amount: number | null }[];
+  shipments: { id: string; shipment_no: string; lines: { line_id: string; quantity: number }[] }[];
+  // 2.0 I-5: 반품 건(번호, 사유, 메모, 품목과 수량).
+  returns: { id: string; return_no: string; reason: string; note: string | null; lines: { line_id: string; quantity: number }[] }[];
+  closed_at: string | null;
+  close_note: string | null;
   order_total: number | null;
   cancel_note?: string | null;
   customer?: { id: string; name: string; is_active: boolean } | null;
@@ -41,7 +57,7 @@ export type Order = {
 export type StockMovement = {
   id: string;
   product: Product;
-  type: "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST";
+  type: "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST" | "RETURN";
   on_hand_delta: number;
   reserved_delta: number;
 };
@@ -56,7 +72,7 @@ export type DashboardBody = {
   trend: { granularity: "day" | "week"; buckets: Record<string, number | string>[] };
   top_products: Record<string, number | string>[];
   areas: Record<string, { count: number; rows: unknown[] }>;
-  excluded?: { shipped: number; received: number };
+  excluded?: { shipped: number; received: number; returned: number };
 };
 
 export class ApiError extends Error {}
@@ -116,6 +132,14 @@ export class ApiClient {
       data,
     });
     return (await expectOk(response, `${method.toUpperCase()} ${path}`)) as T;
+  }
+
+  // 가져오기(2.0 I-9)의 multipart 업로드를 그대로 보낸다(경로는 조직 아래). 응답을 가공하지 않고 돌려줘 상태 코드를 시험이 본다.
+  async uploadFile(path: string, file: { name: string; mimeType: string; buffer: Buffer }, options: { key?: string } = {}): Promise<APIResponse> {
+    return this.context.post(this.orgPath(path), {
+      headers: { "X-CSRFToken": await this.csrfToken(), ...(options.key ? { "Idempotency-Key": options.key } : {}) },
+      multipart: { file },
+    });
   }
 
   // ---- 읽기 ----
@@ -246,6 +270,34 @@ export class ApiClient {
     return this.write(`orders/${order.id}/ship/`, { version: order.version });
   }
 
+  // 2.0 I-4: 품목별 수량만 출고한다(나머지 예약은 유지). lines는 {주문 품목 id, 수량}이다.
+  async shipPartial(order: Pick<Order, "id" | "version">, lines: { lineId: string; quantity: number }[]): Promise<Order> {
+    return this.write(`orders/${order.id}/ship/`, {
+      version: order.version,
+      lines: lines.map(({ lineId, quantity }) => ({ line_id: lineId, quantity })),
+    });
+  }
+
+  // 2.0 I-5: 출고된 주문(출고 완료, 일부 출고, 종결)의 출고분을 반품한다. 주문 상태는 그대로이고 실재고만 늘어난다. lines는 {주문 품목 id, 수량}이다.
+  async returnOrder(
+    order: Pick<Order, "id" | "version">,
+    reason: "CHANGE_OF_MIND" | "DEFECT_DAMAGE" | "WRONG_DELIVERY" | "OTHER",
+    lines: { lineId: string; quantity: number }[],
+    note?: string,
+  ): Promise<Order> {
+    return this.write(`orders/${order.id}/return/`, {
+      version: order.version,
+      reason,
+      ...(note === undefined ? {} : { note }),
+      lines: lines.map(({ lineId, quantity }) => ({ line_id: lineId, quantity })),
+    });
+  }
+
+  // 2.0 I-4: 일부 출고된 주문의 남은 예약을 풀고 종결한다(잔량 취소).
+  async closeRemaining(order: Pick<Order, "id" | "version">, note?: string): Promise<Order> {
+    return this.write(`orders/${order.id}/close-remaining/`, note === undefined ? { version: order.version } : { version: order.version, note });
+  }
+
   // 1.0 기능 1: 확정 취소(영업/관리자)와 초안 삭제(영업/관리자).
   async cancel(order: Pick<Order, "id" | "version">, note?: string): Promise<Order> {
     return this.write(`orders/${order.id}/cancel/`, note === undefined ? { version: order.version } : { version: order.version, note });
@@ -281,6 +333,69 @@ export class ApiClient {
     return rows.find((row) => row.name === name) ?? null;
   }
 
+  // 2.0 I-6: 공급처 이름으로 찾기와 사용 안 함으로 바꾸기(삭제는 없다), 발주 이름(번호)으로 찾기와 초안 삭제.
+  async registerSupplier(name: string, contactName = ""): Promise<unknown> {
+    return this.write("suppliers/", { name, contact_name: contactName });
+  }
+
+  async supplierByName(name: string): Promise<{ id: string; name: string; is_active: boolean } | null> {
+    const rows = (await this.read<Page<{ id: string; name: string; is_active: boolean }>>(`suppliers/?q=${encodeURIComponent(name)}&page_size=100`)).results;
+    return rows.find((row) => row.name === name) ?? null;
+  }
+
+  async deactivateSupplier(supplierId: string): Promise<unknown> {
+    return this.write(`suppliers/${supplierId}/`, { is_active: false }, "patch");
+  }
+
+  async purchaseOrder(poId: string): Promise<PurchaseOrderBody> {
+    return this.read(`purchase-orders/${poId}/`);
+  }
+
+  // 2.0 I-7: 공급처를 고르고 품목을 담은 초안을 만들고 확정한다(승인 없이 바로 발주됨). 입고는 화면으로 한다.
+  async createOrderedPurchaseOrder(supplierId: string, lines: { productId: string; quantity: number; unitCost: number }[]): Promise<PurchaseOrderBody> {
+    const draft = await this.write<PurchaseOrderBody>("purchase-orders/", {
+      supplier_id: supplierId,
+      lines: lines.map((line) => ({ product_id: line.productId, quantity: line.quantity, unit_cost: line.unitCost })),
+    });
+    return this.write<PurchaseOrderBody>(`purchase-orders/${draft.id}/submit/`, { version: draft.version });
+  }
+
+  // 2.0 I-8: 조직의 발주 승인 기준 금액(관리자만 바꾼다). 테스트가 직접 정하고 끝나면 원래 값으로 되돌린다(CI의 DB에는 값이 없다).
+  async purchaseApprovalThreshold(): Promise<number | null> {
+    return (await this.read<{ purchase_approval_threshold: number | null }>("settings/purchase-approval/")).purchase_approval_threshold;
+  }
+
+  async setPurchaseApprovalThreshold(value: number | null): Promise<unknown> {
+    return this.write("settings/purchase-approval/", { purchase_approval_threshold: value }, "patch");
+  }
+
+  async createDraftPurchaseOrder(supplierId: string, lines: { productId: string; quantity: number; unitCost: number }[]): Promise<PurchaseOrderBody> {
+    return this.write<PurchaseOrderBody>("purchase-orders/", {
+      supplier_id: supplierId,
+      lines: lines.map((line) => ({ product_id: line.productId, quantity: line.quantity, unit_cost: line.unitCost })),
+    });
+  }
+
+  async submitPurchaseOrder(po: { id: string; version: number }): Promise<PurchaseOrderBody> {
+    return this.write(`purchase-orders/${po.id}/submit/`, { version: po.version });
+  }
+
+  async rejectPurchaseOrder(po: { id: string; version: number }, note: string): Promise<PurchaseOrderBody> {
+    return this.write<PurchaseOrderBody>(`purchase-orders/${po.id}/reject/`, { version: po.version, note });
+  }
+
+  async withdrawPurchaseOrder(po: { id: string; version: number }): Promise<PurchaseOrderBody> {
+    return this.write(`purchase-orders/${po.id}/withdraw/`, { version: po.version });
+  }
+
+  async deletePurchaseOrderDraft(po: { id: string; version: number }): Promise<unknown> {
+    return this.write(`purchase-orders/${po.id}/`, { version: po.version }, "delete");
+  }
+
+  async cancelPurchaseOrder(po: { id: string; version: number }): Promise<unknown> {
+    return this.write(`purchase-orders/${po.id}/cancel/`, { version: po.version });
+  }
+
   async deleteDraft(order: Pick<Order, "id" | "version">): Promise<{ id: string; order_no: string }> {
     return this.write(`orders/${order.id}/`, { version: order.version }, "delete");
   }
@@ -294,7 +409,7 @@ export async function drainProduct(clients: { sales: ApiClient; warehouse: ApiCl
   let balance = await warehouse.balanceOf(productId);
   if (balance.reserved > 0) {
     const orders = await warehouse.context.get(
-      `/api/v1/organizations/${warehouse.orgId}/orders/?status=CONFIRMED&page_size=100`,
+      `/api/v1/organizations/${warehouse.orgId}/orders/?status=CONFIRMED,PARTIALLY_SHIPPED&page_size=100`,
     );
     const confirmed = ((await expectOk(orders, "확정 주문 목록")) as Page<{ id: string }>).results;
     for (const row of confirmed) {

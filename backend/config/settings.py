@@ -30,6 +30,7 @@ INSTALLED_APPS = [
     "members",
     "inventory",
     "sales",
+    "purchasing",
     "dashboard",
     "idempotency",
 ]
@@ -117,6 +118,14 @@ LOGGING = {
 
 # R4: 업무 쓰기 트랜잭션의 잠금 대기 제한(PostgreSQL lock_timeout 값). 넘으면 전체를 롤백하고 503 STORAGE_BUSY다.
 WRITE_LOCK_TIMEOUT = "3s"
+
+# 엑셀·CSV 가져오기 한도(2.0 기능 4, 4-F). 파일 크기의 서버 쪽 짝은 nginx client_max_body_size 3m이다(E2-16).
+IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024
+IMPORT_MAX_ROWS = 1000
+IMPORT_MAX_ERRORS_SHOWN = 50
+
+# 엑셀·CSV 내보내기 행 상한(2.0 기능 4, E2-22). 넘으면 400이고 필터를 좁히게 한다.
+EXPORT_MAX_ROWS = 10_000
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["organizations.authentication.SessionAuthentication"],

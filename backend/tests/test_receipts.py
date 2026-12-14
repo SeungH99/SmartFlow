@@ -265,7 +265,7 @@ def test_failures_are_not_stored_so_the_same_key_can_be_reused(warehouse):
 
 @pytest.mark.parametrize(
     "key",
-    [None, "", "not-a-uuid", str(uuid.uuid1()), "12345678123456781234567812345678", "{" + str(uuid.uuid4()) + "}"],
+    [None, "", "not-a-uuid", "6fa459ea-ee8a-11f1-b42d-00155d014e9d", "12345678123456781234567812345678", "{3f2b8c1e-5a7d-4e69-8b04-91d6c7a2f5e8}"],
 )
 def test_missing_or_malformed_idempotency_key_is_400_on_the_header_field(warehouse, key):
     browser, token = warehouse

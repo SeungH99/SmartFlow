@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bucketLabel, compareText, niceAxis, stockProductHref, dashboardApiPath, excludedCaption, formatMetricValue, formatWonTick, isPeriodValue, parseDashboard, parsePeriod, rangeText, trendTitle } from "../lib/dashboard.ts";
+import { bucketLabel, compareText, niceAxis, niceDomain, stockProductHref, dashboardApiPath, excludedCaption, formatMetricValue, formatWonTick, isPeriodValue, parseDashboard, parsePeriod, rangeText, trendTitle } from "../lib/dashboard.ts";
 
 const unavailable = { code: "DASHBOARD_UNAVAILABLE", status: 503, request_id: "req-1" };
 const metric = (value, previous, percent) => ({ value, previous, change_percent: percent });
@@ -15,7 +15,7 @@ function moneyBody(extra = {}) {
     metrics: { revenue: metric(1000, 800, 25), purchases: metric(500, 0, null), shipped_orders: metric(2, 2, 0) },
     trend: { granularity: "day", buckets: [{ start: "2026-11-11", end: "2026-11-11", revenue: 1000, purchases: 0 }] },
     top_products: [{ product_id: "p1", sku: "A-1", name: "상품", revenue: 1000 }],
-    excluded: { shipped: 1, received: 0 },
+    excluded: { shipped: 1, received: 0, returned: 0 },
     areas: {
       awaiting_ship: { count: 1, rows: [{ id: "o1", order_no: "SO-1", status: "CONFIRMED", line_count: 2, first_product_name: "상품", total_quantity: 3, confirmed_at: "2026-12-09T01:00:00Z" }] },
       low_stock: { count: 2, rows: [{ product: { id: "p2", sku: "B-2", name: "부족 상품" }, available: 2, safety_stock: 5 }, { product: { id: "p3", sku: "C-3", name: "다른 상품" }, available: 45, safety_stock: 50 }] },
@@ -42,8 +42,10 @@ test("a money answer is read as the server sent it", () => {
   assert.equal(data.metrics.value.second.changePercent, null);
   assert.equal(data.trend.value.buckets[0].second, 0);
   assert.equal(data.topProducts.value[0].value, 1000);
-  assert.deepEqual(data.excluded.value, { shipped: 1, received: 0 });
+  assert.deepEqual(data.excluded.value, { shipped: 1, received: 0, returned: 0 });
   assert.equal(data.awaitingShip.value.rows[0].at, "2026-12-09T01:00:00Z");
+  // 2.0 I-4: a 출고 대기 row says which of its two statuses it is in.
+  assert.equal(data.awaitingShip.value.rows[0].status, "CONFIRMED");
   assert.equal(data.outOfStock.value.rows[0].sku, "A-1");
   assert.equal(data.drafts.value.count, 0);
 });
@@ -128,6 +130,40 @@ test("amount and date text", () => {
   assert.equal(trendTitle(30, false), "일별 출고 수량과 입고 수량");
 });
 
+test("a net revenue below 0 is written with the minus sign and a previous period at or below 0 gives no percent", () => {
+  assert.equal(formatMetricValue("money", -120000), "−120,000원");
+  assert.equal(formatWonTick(-500000), "−50만");
+  assert.equal(formatWonTick(-15000000), "−1,500만");
+  assert.equal(formatWonTick(-150000000), "−1.5억");
+  // The server sends no percent when the previous value is 0 or below: below 0 says why, exactly 0 keeps 「기록 없음」.
+  assert.deepEqual(compareText(read(-120000, -50000, null), 30, "money"), { text: "직전 30일 매출이 0원 이하라 비교하지 않습니다", direction: null });
+  assert.deepEqual(compareText(read(300000, -50000, null), 30, "money"), { text: "직전 30일 매출이 0원 이하라 비교하지 않습니다", direction: null });
+  assert.deepEqual(compareText(read(300000, 0, null), 30, "money"), { text: "직전 30일 기록 없음", direction: null });
+  assert.deepEqual(compareText(read(-120000, 400000, -130), 30, "money"), { text: "직전 30일보다 130% 적음 (400,000원)", direction: "down" });
+});
+
+test("the y axis follows the smallest value below 0 and keeps the 0 line as a tick", () => {
+  // No value below 0: the same axis as before (bottom 0).
+  assert.deepEqual(niceDomain(0, 2036000), { bottom: 0, top: 3000000, ticks: [0, 1000000, 2000000, 3000000] });
+  assert.deepEqual(niceDomain(0, 0), { bottom: 0, top: 4, ticks: [0, 1, 2, 3, 4] });
+  // SB-ERP-S09-1440-negative 4: −42만 at the lowest, about 130만 at the highest: −50만 · 0 · 50만 · 100만 · 150만.
+  assert.deepEqual(niceDomain(-420000, 1300000), { bottom: -500000, top: 1500000, ticks: [-500000, 0, 500000, 1000000, 1500000] });
+  for (const [min, max] of [[-1, 0], [-420000, 0], [-7, 3], [-1234567, 98765], [-2_000_000_000, 5]]) {
+    const { bottom, top, ticks } = niceDomain(min, max);
+    assert.ok(bottom <= min && top >= Math.max(0, max), `${min} ${max}`);
+    assert.ok(ticks.includes(0) && ticks[0] === bottom && ticks[ticks.length - 1] === top, `${min} ${max}`);
+    assert.ok(ticks.length <= 7, `${min} ${max}`);
+  }
+});
+
+test("the excluded count of returns is 0 when an older body has none", () => {
+  const body = moneyBody();
+  body.excluded = { shipped: 1, received: 2 };
+  assert.deepEqual(parseDashboard(body, true).excluded.value, { shipped: 1, received: 2, returned: 0 });
+  body.excluded = { shipped: 1, received: 2, returned: 1.5 };
+  assert.equal(parseDashboard(body, true), null);
+});
+
 test("the comparison line", () => {
   assert.deepEqual(compareText(read(23147300, 20587400, 12), 30, "money"), { text: "직전 30일보다 12% 많음 (20,587,400원)", direction: "up" });
   assert.deepEqual(compareText(read(10794300, 11814200, -9), 30, "money"), { text: "직전 30일보다 9% 적음 (11,814,200원)", direction: "down" });
@@ -137,9 +173,14 @@ test("the comparison line", () => {
 });
 
 test("the caption under the KPI row says what was left out for lack of a price", () => {
-  assert.equal(excludedCaption({ shipped: 3, received: 2 }), "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함. 단가가 없는 출고 3건·입고 2건은 빠졌습니다.");
-  assert.equal(excludedCaption({ shipped: 0, received: 2 }), "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함. 단가가 없는 입고 2건은 빠졌습니다.");
-  assert.equal(excludedCaption({ shipped: 0, received: 0 }), "금액은 출고·입고 시각 기준(Asia/Seoul)이고 부가세 별도 계산 안 함.");
+  const base = "금액은 출고 · 입고 시각 기준이고 반품은 반품 시각에 차감합니다. 부가세 별도 계산 안 함.";
+  assert.equal(excludedCaption({ shipped: 3, received: 2, returned: 0 }), `${base} 단가가 없는 출고 3건 · 입고 2건은 빠졌습니다.`);
+  assert.equal(excludedCaption({ shipped: 0, received: 2, returned: 0 }), `${base} 단가가 없는 입고 2건은 빠졌습니다.`);
+  // 2.0 I-5(SB-ERP-S09-1440-negative 3번): 단가 없는 출고분의 반품도 센다.
+  assert.equal(excludedCaption({ shipped: 3, received: 2, returned: 1 }), `${base} 단가가 없는 출고 3건 · 입고 2건 · 반품 1건은 빠졌습니다.`);
+  assert.equal(excludedCaption({ shipped: 0, received: 0, returned: 1 }), `${base} 단가가 없는 반품 1건은 빠졌습니다.`);
+  assert.equal(excludedCaption({ shipped: 0, received: 0, returned: 0 }), base);
+  assert.equal(excludedCaption(null), base);
 });
 
 test("the y axis lands on round whole values from 0 and covers the largest value", () => {

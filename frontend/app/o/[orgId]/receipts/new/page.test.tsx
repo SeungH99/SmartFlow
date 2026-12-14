@@ -4,15 +4,19 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 const session = vi.hoisted(() => ({ getWorkspaceMembership: vi.fn() }));
 vi.mock("@/lib/server-session", () => session);
 vi.mock("@/components/inventory/receipt-form", () => ({ ReceiptForm: () => null }));
+vi.mock("@/components/inventory/po-receipt-form", () => ({ PoReceiptForm: () => null }));
 
 import { AccessState } from "@/components/access-state";
+import { PoReceiptForm } from "@/components/inventory/po-receipt-form";
 import { ReceiptForm } from "@/components/inventory/receipt-form";
 import ReceiptNewPage, { metadata } from "./page";
 
-async function open(role: string | null) {
+async function open(role: string | null, query: Record<string, string | string[]> = {}) {
   session.getWorkspaceMembership.mockResolvedValue(role ? { organization: { id: "org-1", name: "조직", role } } : null);
-  return ReceiptNewPage({ params: Promise.resolve({ orgId: "org-1" }) } as never);
+  return ReceiptNewPage({ params: Promise.resolve({ orgId: "org-1" }), searchParams: Promise.resolve(query) } as never);
 }
+
+const poId = "b2c4e8a0-1f3d-4a5b-8c7d-9e0f1a2b3c4d";
 
 beforeEach(() => session.getWorkspaceMembership.mockReset());
 
@@ -26,6 +30,19 @@ describe("입고 등록 페이지", () => {
     expect(isValidElement(element)).toBe(true);
     expect((element as { type: unknown }).type).toBe(ReceiptForm);
   });
+
+  test("발주 id가 쿼리에 있으면(?purchase_order=) 발주 품목을 고르는 입고 화면을 본다(2.0 I-7)", async () => {
+    const element = (await open("WAREHOUSE", { purchase_order: poId })) as { type: unknown; props: { purchaseOrderId: string } };
+    expect(element.type).toBe(PoReceiptForm);
+    expect(element.props.purchaseOrderId).toBe(poId);
+  });
+
+  test.each([["UUID가 아니다", { purchase_order: "x" }], ["여러 값이다", { purchase_order: [poId, poId] }], ["비어 있다", { purchase_order: "" }]])(
+    "발주 id가 %s: 발주 없는 1.0 화면이다",
+    async (_name, query) => {
+      expect(((await open("ADMIN", query as never)) as { type: unknown }).type).toBe(ReceiptForm);
+    },
+  );
 
   test("SALES가 주소로 열면 403 접근 상태가 본문을 대신하고 재고 목록으로 돌아가는 링크를 준다", async () => {
     const element = (await open("SALES")) as { type: unknown; props: Record<string, string> };

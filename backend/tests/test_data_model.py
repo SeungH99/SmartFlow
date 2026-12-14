@@ -16,7 +16,7 @@ from catalog.models import Product, normalize_sku
 from idempotency.models import IdempotencyRecord
 from inventory.models import Receipt, StockBalance, StockMovement
 from organizations.models import Membership, Organization, Role, User
-from sales.models import OrderLine, OrderStatus, SalesOrder
+from sales.models import OrderLine, OrderReturn, OrderStatus, SalesOrder, Shipment
 
 pytestmark = pytest.mark.django_db
 
@@ -93,7 +93,7 @@ def receipt_columns(org, product, user, quantity=1):
 
 def movement_columns(
     org, product, user, type, on_hand_delta, reserved_delta, receipt_id=None, order_line_id=None,
-    adjust_reason=None, adjust_note=None,
+    adjust_reason=None, adjust_note=None, shipment_id=None, return_record_id=None,
 ):
     return dict(
         id=new_id(),
@@ -107,6 +107,16 @@ def movement_columns(
         order_line_id=order_line_id,
         adjust_reason=adjust_reason,
         adjust_note=adjust_note,
+        shipment_id=shipment_id,
+        return_record_id=return_record_id,
+    )
+
+
+def make_shipment(world, line_id):
+    """주문 품목이 속한 주문의 출고 건 한 개(SHIP 행이 가리킬 대상, 2.0 I-5부터 SHIP은 출고 건이 꼭 있다)."""
+    order = OrderLine.objects.get(id=line_id).order
+    return Shipment.objects.create(
+        org=order.org, shipment_no=f"SH-TEST-{new_id().hex[:8]}", order=order, shipped_at=order.created_at, shipped_by_user=world.user_a
     )
 
 
@@ -266,7 +276,9 @@ def test_movement_accepts_each_valid_ledger_row(world):
     rows = [
         movement_columns(world.org_a, world.product_a1, world.user_a, "RECEIPT", 5, 0, receipt_id=world.receipt_a1.id),
         movement_columns(world.org_a, world.product_a1, world.user_a, "RESERVE", 0, 3, order_line_id=line_a),
-        movement_columns(world.org_a, world.product_a1, world.user_a, "SHIP", -3, -3, order_line_id=line_a),
+        movement_columns(
+            world.org_a, world.product_a1, world.user_a, "SHIP", -3, -3, order_line_id=line_a, shipment_id=make_shipment(world, line_a).id
+        ),
         movement_columns(world.org_a, world.product_a1, world.user_a, "RESERVE", 0, 1, order_line_id=line_b),
     ]
     for columns in rows:
@@ -376,6 +388,8 @@ def test_movement_rejects_invalid_type_source_delta_combinations(world, case):
             receipt_id=world.receipt_a1.id if receipt else None,
             order_line_id=new_id() if line else None,
             adjust_reason="COUNT_DIFF" if type == "ADJUST" else None,
+            # SHIP은 출고 건이 꼭 있다(stock_movement_ship_has_shipment). 이 시험은 유형 조합 CHECK만 보므로 SHIP에는 아무 출고 건 id를 준다(CHECK가 FK보다 먼저다).
+            shipment_id=new_id() if type == "SHIP" else None,
         ),
     )
 
@@ -591,15 +605,32 @@ EXPECTED_FOREIGN_KEYS = {
     "stock_movement_org_product_order_line_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, product_id, order_line_id) REFERENCES sales_orderline(org_id, product_id, id)"),
     "sales_order_org_shipped_by_membership_fk": ("sales_salesorder", "FOREIGN KEY (org_id, shipped_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "sales_order_org_cancelled_by_membership_fk": ("sales_salesorder", "FOREIGN KEY (org_id, cancelled_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "sales_order_org_closed_by_membership_fk": ("sales_salesorder", "FOREIGN KEY (org_id, closed_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "sales_order_org_customer_fk": ("sales_salesorder", "FOREIGN KEY (org_id, customer_id) REFERENCES customers_customer(org_id, id)"),
     "order_line_org_order_fk": ("sales_orderline", "FOREIGN KEY (org_id, order_id) REFERENCES sales_salesorder(org_id, id)"),
     "order_line_org_product_fk": ("sales_orderline", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
     "stock_movement_org_shipment_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, shipment_id) REFERENCES sales_shipment(org_id, id)"),
+    "stock_movement_org_return_record_fk": ("inventory_stockmovement", "FOREIGN KEY (org_id, return_record_id) REFERENCES sales_orderreturn(org_id, id)"),
+    "receipt_org_product_po_line_fk": ("inventory_receipt", "FOREIGN KEY (org_id, product_id, purchase_order_line_id) REFERENCES purchasing_purchaseorderline(org_id, product_id, id)"),
+    "order_return_org_order_fk": ("sales_orderreturn", "FOREIGN KEY (org_id, order_id) REFERENCES sales_salesorder(org_id, id)"),
+    "order_return_org_created_by_membership_fk": ("sales_orderreturn", "FOREIGN KEY (org_id, created_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "order_return_line_org_return_fk": ("sales_orderreturnline", "FOREIGN KEY (org_id, order_return_id) REFERENCES sales_orderreturn(org_id, id)"),
+    "order_return_line_org_order_line_fk": ("sales_orderreturnline", "FOREIGN KEY (org_id, order_line_id) REFERENCES sales_orderline(org_id, id)"),
     "shipment_org_order_fk": ("sales_shipment", "FOREIGN KEY (org_id, order_id) REFERENCES sales_salesorder(org_id, id)"),
     "shipment_org_shipped_by_membership_fk": ("sales_shipment", "FOREIGN KEY (org_id, shipped_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
     "shipment_line_org_shipment_fk": ("sales_shipmentline", "FOREIGN KEY (org_id, shipment_id) REFERENCES sales_shipment(org_id, id)"),
     "shipment_line_org_order_line_fk": ("sales_shipmentline", "FOREIGN KEY (org_id, order_line_id) REFERENCES sales_orderline(org_id, id)"),
     "idempotency_org_user_membership_fk": ("idempotency_idempotencyrecord", "FOREIGN KEY (org_id, user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_supplier_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, supplier_id) REFERENCES purchasing_supplier(org_id, id)"),
+    "po_org_created_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, created_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_ordered_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, ordered_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_cancelled_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, cancelled_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_closed_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, closed_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_submitted_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, submitted_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_approved_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, approved_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_org_rejected_by_membership_fk": ("purchasing_purchaseorder", "FOREIGN KEY (org_id, rejected_by_user_id) REFERENCES organizations_membership(org_id, user_id)"),
+    "po_line_org_po_fk": ("purchasing_purchaseorderline", "FOREIGN KEY (org_id, purchase_order_id) REFERENCES purchasing_purchaseorder(org_id, id)"),
+    "po_line_org_product_fk": ("purchasing_purchaseorderline", "FOREIGN KEY (org_id, product_id) REFERENCES catalog_product(org_id, id)"),
 }
 
 
@@ -635,7 +666,9 @@ def test_indexes_match_erd_section_five():
     assert "WHERE (receipt_id IS NOT NULL)" in receipt_index
     line_index = indexes["stock_movement_order_line_type_uniq"]
     assert "UNIQUE" in line_index and "(org_id, order_line_id, type)" in line_index
-    assert "RESERVE" in line_index and "RELEASE" in line_index and "SHIP" not in line_index
+    assert "RESERVE" in line_index and "RELEASE" in line_index and "SHIP" not in line_index and "RETURN" not in line_index
+    return_index = indexes["stock_movement_return_uniq"]
+    assert "UNIQUE" in return_index and "(org_id, order_line_id, return_record_id)" in return_index and "type)::text = 'RETURN'" in return_index
     assert "(org_id, sku)" in indexes["product_org_sku_uniq"]
     assert "(org_id, id)" in indexes["product_org_id_uniq"]
     assert "(org_id, user_id, operation, target_key, key)" in indexes["idempotency_scope_uniq"]
@@ -651,7 +684,7 @@ def test_new_app_migrations_reverse_and_reapply():
             return {
                 name
                 for name in connection.introspection.table_names(cursor)
-                if name.startswith(("catalog_", "inventory_", "idempotency_", "sales_"))
+                if name.startswith(("catalog_", "inventory_", "idempotency_", "sales_", "purchasing_"))
             }
 
     all_tables = {
@@ -664,6 +697,11 @@ def test_new_app_migrations_reverse_and_reapply():
         "sales_orderline",
         "sales_shipment",
         "sales_shipmentline",
+        "sales_orderreturn",
+        "sales_orderreturnline",
+        "purchasing_supplier",
+        "purchasing_purchaseorder",
+        "purchasing_purchaseorderline",
     }
     assert tables() == all_tables
     try:
@@ -676,3 +714,95 @@ def test_new_app_migrations_reverse_and_reapply():
         call_command("migrate", verbosity=0)
     assert tables() == all_tables
     assert set(composite_foreign_keys()) == set(EXPECTED_FOREIGN_KEYS)
+
+
+# ---------- 2.0 I-5 반품 원장 ----------
+
+
+def make_return_record(world, line_id, number="RT-TEST-000001"):
+    order = OrderLine.objects.get(id=line_id).order
+    return OrderReturn.objects.create(
+        org=order.org, return_no=number, order=order, reason="CHANGE_OF_MIND", created_by_user=world.user_a, created_at=order.created_at
+    )
+
+
+def test_movement_accepts_a_return_row_and_the_ship_row_it_returns(world):
+    line = make_order_line(world.org_a, world.product_a1, quantity=3).id
+    record = make_return_record(world, line)
+    insert("inventory_stockmovement", **movement_columns(world.org_a, world.product_a1, world.user_a, "RESERVE", 0, 3, order_line_id=line))
+    shipment = make_shipment(world, line)
+    insert(
+        "inventory_stockmovement",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "SHIP", -3, -3, order_line_id=line, shipment_id=shipment.id),
+    )
+    insert(
+        "inventory_stockmovement",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RETURN", 2, 0, order_line_id=line, return_record_id=record.id),
+    )
+    assert StockMovement.objects.filter(type="RETURN").count() == 1
+
+
+INVALID_RETURN_ROWS = {
+    "RETURN with reserved delta": ("RETURN", 2, 1, "line"),
+    "RETURN with negative reserved delta": ("RETURN", 2, -2, "line"),
+    "RETURN zero": ("RETURN", 0, 0, "line"),
+    "RETURN negative": ("RETURN", -2, 0, "line"),
+    "RETURN reserved only": ("RETURN", 0, 2, "line"),
+    "RETURN without source": ("RETURN", 2, 0, None),
+    "RETURN with receipt": ("RETURN", 2, 0, "receipt"),
+}
+
+
+@pytest.mark.parametrize("case", list(INVALID_RETURN_ROWS), ids=list(INVALID_RETURN_ROWS))
+def test_movement_rejects_invalid_return_rows(world, case):
+    type, on_hand_delta, reserved_delta, source = INVALID_RETURN_ROWS[case]
+    line = make_order_line(world.org_a, world.product_a1, quantity=3).id
+    record = make_return_record(world, line)
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_type_source_deltas",
+        **movement_columns(
+            world.org_a,
+            world.product_a1,
+            world.user_a,
+            type,
+            on_hand_delta,
+            reserved_delta,
+            receipt_id=world.receipt_a1.id if source == "receipt" else None,
+            order_line_id=line if source == "line" else None,
+            return_record_id=record.id,
+        ),
+    )
+
+
+def test_a_ship_row_needs_a_shipment_and_only_return_rows_have_a_return_record(world):
+    line = make_order_line(world.org_a, world.product_a1, quantity=3).id
+    record = make_return_record(world, line)
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_ship_has_shipment",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "SHIP", -3, -3, order_line_id=line),
+    )
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_return_record_matches_type",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RESERVE", 0, 3, order_line_id=line, return_record_id=record.id),
+    )
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_return_record_matches_type",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RETURN", 2, 0, order_line_id=line),
+    )
+
+
+def test_the_return_unique_index_allows_several_returns_of_one_line_but_not_one_return_twice(world):
+    line = make_order_line(world.org_a, world.product_a1, quantity=3).id
+    first = make_return_record(world, line, "RT-TEST-000001")
+    second = make_return_record(world, line, "RT-TEST-000002")
+    insert("inventory_stockmovement", **movement_columns(world.org_a, world.product_a1, world.user_a, "RETURN", 1, 0, order_line_id=line, return_record_id=first.id))
+    insert("inventory_stockmovement", **movement_columns(world.org_a, world.product_a1, world.user_a, "RETURN", 1, 0, order_line_id=line, return_record_id=second.id))
+    assert_rejected(
+        "inventory_stockmovement",
+        "stock_movement_return_uniq",
+        **movement_columns(world.org_a, world.product_a1, world.user_a, "RETURN", 1, 0, order_line_id=line, return_record_id=first.id),
+    )

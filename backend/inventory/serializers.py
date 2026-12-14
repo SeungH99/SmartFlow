@@ -65,12 +65,17 @@ class StockMovementSerializer(serializers.Serializer):
         if movement.order_line_id is not None:
             # 뷰가 order_line__order를 select_related로 읽어 오므로 행마다 쿼리가 늘지 않는다.
             line = movement.order_line
-            return {
+            source = {
                 "type": "SALES_ORDER",
                 "order_id": str(line.order_id),
                 "order_line_id": str(movement.order_line_id),
                 "order_no": line.order.order_no,
             }
+            if movement.type == MovementType.RETURN:
+                # 2.0 기능 7: 반품 행은 반품 건 번호를 더한다(뷰가 return_record를 select_related로 읽는다). 다른 유형의 본문은 바뀌지 않는다.
+                source["return_id"] = str(movement.return_record_id)
+                source["return_no"] = movement.return_record.return_no
+            return source
         if movement.type == MovementType.ADJUST:
             # 조정은 출처 문서가 없고 사유와 메모가 출처를 대신한다(stock_movement_adjust_detail이 사유를 보장한다).
             return {"type": "ADJUST", "reason": movement.adjust_reason, "note": movement.adjust_note}
@@ -94,6 +99,25 @@ class ReceiptSerializer(serializers.Serializer):
 
     def get_amount(self, result):
         return line_amount(result.receipt.quantity, result.receipt.unit_cost)
+
+    def to_representation(self, result):
+        data = super().to_representation(result)
+        if result.purchase_order_line is not None:
+            # 2.0 I-7: 발주 연결 입고의 응답에만 발주 쪽 결과(서버 값)를 더한다. 발주 없는 입고의 본문은 바뀌지 않는다.
+            purchase_order, line = result.purchase_order, result.purchase_order_line
+            data["purchase_order"] = {
+                "id": str(purchase_order.id),
+                "po_no": purchase_order.po_no,
+                "status": purchase_order.status,
+                "version": purchase_order.version,
+                "line": {
+                    "id": str(line.id),
+                    "quantity": line.quantity,
+                    "received_quantity": line.received_quantity,
+                    "remaining_quantity": line.quantity - line.received_quantity,
+                },
+            }
+        return data
 
     def get_balance(self, result):
         balance = result.balance

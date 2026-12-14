@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis, type LineProps } from "recharts";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { bucketLabel, formatMetricValue, formatWonTick, niceAxis, shortDate, type TopProduct, type Trend, type TrendBucket } from "@/lib/dashboard";
+import { bucketLabel, formatMetricValue, formatWonTick, niceDomain, shortDate, type TopProduct, type Trend, type TrendBucket } from "@/lib/dashboard";
 import { formatCount } from "@/lib/format";
 import { formatWon } from "@/lib/money";
 
@@ -111,7 +111,15 @@ export function TrendChart({ trend, money, narrow, summary }: TrendChartProps) {
   // 읽는 쪽(lib/dashboard.ts readTrend)이 빈 구간 목록을 거절하지만, 빈 목록으로 부른 경우에도 쓰러지지 않는다.
   const last = data[data.length - 1];
   // 눈금이 둥근 값에 놓이게 위쪽 끝을 정한다(값은 바꾸지 않는다).
-  const axis = useMemo(() => niceAxis(Math.max(0, ...trend.buckets.map((bucket) => Math.max(bucket.first, bucket.second)))), [trend]);
+  // 순매출이 음수인 구간이 있으면(반품이 출고보다 많은 날, 2.0 I-5) 아래 끝이 0이 아니라 가장 작은 값에 맞는 눈금이고, 0 기준선은 눈금 하나로 남는다.
+  const axis = useMemo(
+    () =>
+      niceDomain(
+        Math.min(0, ...trend.buckets.map((bucket) => Math.min(bucket.first, bucket.second))),
+        Math.max(0, ...trend.buckets.map((bucket) => Math.max(bucket.first, bucket.second))),
+      ),
+    [trend],
+  );
   // 390px: x축 눈금은 3개(처음, 가운데, 끝). 넓은 화면은 Recharts가 겹치지 않게 고른다.
   const ticks = narrow && data.length > 0 ? [0, Math.floor((data.length - 1) / 2), data.length - 1].map((index) => data[index].label) : undefined;
   const height = narrow ? chartHeight.narrow : chartHeight.wide;
@@ -134,7 +142,7 @@ export function TrendChart({ trend, money, narrow, summary }: TrendChartProps) {
             />
             <YAxis
               width={narrow ? 44 : 56}
-              domain={[0, axis.top]}
+              domain={[axis.bottom, axis.top]}
               ticks={axis.ticks}
               allowDecimals={false}
               tickLine={false}

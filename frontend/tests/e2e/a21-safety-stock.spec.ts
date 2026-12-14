@@ -102,15 +102,17 @@ test("A21: 안전재고 칸으로 정하고 재고 표 캡션과 [부족] 토글
     await page.goto(`${orgBase}/inventory?sku=${encodeURIComponent(low.sku)}`);
     await expect(stockRow(page, low).locator("[data-slot=low-stock-caption]")).toBeVisible();
 
-    // ---- S09: 재고 부족 영역(ADMIN: 출고 대기 -> 재고 부족 -> 판매 불가 -> 초안 주문) ----
+    // ---- S09: 재고 부족 영역(ADMIN: 승인 대기 -> 출고 대기 -> 재고 부족 -> 판매 불가 -> 초안 주문) ----
     const server = await admin.dashboard(30);
     await page.goto(`${orgBase}/dashboard`);
     const areaHeadings = page.locator("[data-area] h2");
-    await expect(areaHeadings.nth(0)).toContainText("출고 대기");
-    await expect(areaHeadings.nth(1)).toContainText("재고 부족");
-    await expect(areaHeadings.nth(2)).toContainText("판매 불가");
-    await expect(areaHeadings.nth(3)).toContainText("초안 주문");
-    await expect(areaHeadings.nth(1)).toContainText(`${count(server.areas.low_stock.count)}개`);
+    // 2.0 I-8: 관리자는 맨 앞에 「승인 대기」 영역이 더 있다(승인 기준이 없는 조직도 영역은 있고 비어 있다).
+    await expect(areaHeadings.nth(0)).toContainText("승인 대기");
+    await expect(areaHeadings.nth(1)).toContainText("출고 대기");
+    await expect(areaHeadings.nth(2)).toContainText("재고 부족");
+    await expect(areaHeadings.nth(3)).toContainText("판매 불가");
+    await expect(areaHeadings.nth(4)).toContainText("초안 주문");
+    await expect(areaHeadings.nth(2)).toContainText(`${count(server.areas.low_stock.count)}개`);
     const area = page.locator("[data-area=lowStock]");
     await expect(area.getByRole("columnheader")).toHaveText(["상품", "판매 가능", "안전재고"]);
     // 판매 가능이 적은 순이고 판매 가능 0은 이 영역이 아니라 「판매 불가」가 맡는다: 안전재고가 있는데 0인 상품은 이 영역에 없다.

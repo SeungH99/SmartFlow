@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
-import { apiFetch, apiWrite, parseProblem, problemCodes, setProblemListener } from "../lib/api.ts";
+import { apiFetch, apiUpload, apiWrite, parseProblem, problemCodes, setProblemListener } from "../lib/api.ts";
 
 let respond;
 let received;
@@ -382,6 +382,52 @@ test("an EXTERNAL_ORDER_NO_ALREADY_EXISTS problem carries the existing order's i
   }
 });
 
+// 2.0 I-4: the 409 of a ship that asked for more than a line had left names the lines that went over and what each has left now.
+test("a SHIP_QUANTITY_EXCEEDS_REMAINING problem carries the lines with their remaining, and a wrong shape drops them as a whole", () => {
+  const body = { code: "SHIP_QUANTITY_EXCEEDS_REMAINING", lines: [{ line_id: "l-1", remaining: 160 }, { line_id: "l-2", remaining: 0 }] };
+  assert.deepEqual(parseProblem(409, body), {
+    code: "SHIP_QUANTITY_EXCEEDS_REMAINING", status: 409,
+    shipRemaining: [{ lineId: "l-1", remaining: 160 }, { lineId: "l-2", remaining: 0 }],
+  });
+  for (const lines of [undefined, null, "l-1", [{ line_id: "l-1" }], [{ remaining: 3 }], [{ line_id: "", remaining: 3 }], [{ line_id: "l-1", remaining: -1 }], [{ line_id: "l-1", remaining: 1.5 }]]) {
+    assert.deepEqual(parseProblem(409, { ...body, lines }), { code: "SHIP_QUANTITY_EXCEEDS_REMAINING", status: 409 }, JSON.stringify(lines));
+  }
+});
+
+// 2.0 I-5: the 409 of a return that asked for more than a line could still give back names the lines that went over and what can still be returned.
+test("a RETURN_EXCEEDS_RETURNABLE problem carries the lines with their returnable quantity, and a wrong shape drops them as a whole", () => {
+  const body = { code: "RETURN_EXCEEDS_RETURNABLE", lines: [{ line_id: "l-1", returnable: 340 }, { line_id: "l-2", returnable: 0 }] };
+  assert.deepEqual(parseProblem(409, body), {
+    code: "RETURN_EXCEEDS_RETURNABLE", status: 409,
+    returnReturnable: [{ lineId: "l-1", returnable: 340 }, { lineId: "l-2", returnable: 0 }],
+  });
+  for (const lines of [undefined, null, "l-1", [{ line_id: "l-1" }], [{ returnable: 3 }], [{ line_id: "", returnable: 3 }], [{ line_id: "l-1", returnable: -1 }], [{ line_id: "l-1", returnable: 1.5 }]]) {
+    assert.deepEqual(parseProblem(409, { ...body, lines }), { code: "RETURN_EXCEEDS_RETURNABLE", status: 409 }, JSON.stringify(lines));
+  }
+});
+
+// 2.0 I-7: the 409 of a receipt linked to a purchase order line that asked for more than the line had left carries the quantity it has left now.
+test("a PO_RECEIPT_EXCEEDS_REMAINING problem carries the remaining quantity, and a wrong value drops it", () => {
+  const body = { code: "PO_RECEIPT_EXCEEDS_REMAINING", remaining: 90 };
+  assert.deepEqual(parseProblem(409, body), { code: "PO_RECEIPT_EXCEEDS_REMAINING", status: 409, remaining: 90 });
+  assert.deepEqual(parseProblem(409, { ...body, remaining: 0 }), { code: "PO_RECEIPT_EXCEEDS_REMAINING", status: 409, remaining: 0 });
+  for (const remaining of [undefined, null, "90", -1, 1.5]) {
+    assert.deepEqual(parseProblem(409, { ...body, remaining }), { code: "PO_RECEIPT_EXCEEDS_REMAINING", status: 409 }, JSON.stringify(remaining));
+  }
+});
+
+// 2.0 I-4 (E2-7): the ship's ORDER_STATE_CONFLICT lists every status it could have started from; the single-status conflicts do not carry the list.
+test("an ORDER_STATE_CONFLICT carries expected_statuses only when the server sent them as a list of text", () => {
+  const body = { code: "ORDER_STATE_CONFLICT", expected_status: "CONFIRMED", current_status: "CLOSED", provided_version: 3, current_version: 4 };
+  assert.deepEqual(parseProblem(409, body).stateConflict, { expectedStatus: "CONFIRMED", currentStatus: "CLOSED", providedVersion: 3, currentVersion: 4 });
+  assert.deepEqual(parseProblem(409, { ...body, expected_statuses: ["CONFIRMED", "PARTIALLY_SHIPPED"] }).stateConflict, {
+    expectedStatus: "CONFIRMED", expectedStatuses: ["CONFIRMED", "PARTIALLY_SHIPPED"], currentStatus: "CLOSED", providedVersion: 3, currentVersion: 4,
+  });
+  for (const expected_statuses of ["CONFIRMED", [1], null]) {
+    assert.deepEqual(parseProblem(409, { ...body, expected_statuses }).stateConflict, { expectedStatus: "CONFIRMED", currentStatus: "CLOSED", providedVersion: 3, currentVersion: 4 });
+  }
+});
+
 // 1.0 기능 5: 어느 요청이든 403 PASSWORD_CHANGE_REQUIRED나 403 MEMBERSHIP_INACTIVE를 받으면 앱 셸이 등록한 처리기가 한 번 불린다.
 test("the problem listener hears only 403 PASSWORD_CHANGE_REQUIRED and 403 MEMBERSHIP_INACTIVE, from reads and writes, and cannot break a request", async () => {
   const heard = [];
@@ -438,4 +484,43 @@ test("a 409 UNIT_PRICE_REQUIRED carries the lines without a price; a malformed l
   });
   assert.deepEqual(parseProblem(409, { code: "UNIT_PRICE_REQUIRED", missing_prices: [{ line_id: 5 }] }), { code: "UNIT_PRICE_REQUIRED", status: 409 });
   assert.deepEqual(parseProblem(409, { code: "UNIT_PRICE_REQUIRED" }), { code: "UNIT_PRICE_REQUIRED", status: 409 });
+});
+
+// Value: protects=an excel upload goes out as multipart with the browser's own boundary, a fresh CSRF token and the idempotency key, and the check
+// (no key) sends none; fails_when=a JSON Content-Type is forced on the form, the key is dropped, or the file field is renamed.
+test("apiUpload posts the file as multipart with the CSRF token and the key when one is given", async () => {
+  serve(json(201, { kind: "products", created_count: 1 }));
+  const file = new File(["SKU,상품명\r\nA-1,가상"], "상품.csv", { type: "text/csv" });
+  assert.deepEqual(await apiUpload("/api/v1/organizations/o/products/import/", { origin: serverUrl, file, idempotencyKey: "virtual-key-9" }), {
+    kind: "success", status: 201, data: { kind: "products", created_count: 1 },
+  });
+  assert.deepEqual(received.map(({ method, url }) => [method, url]), [
+    ["GET", "/api/v1/auth/csrf/"],
+    ["POST", "/api/v1/organizations/o/products/import/"],
+  ]);
+  const post = received[1];
+  assert.equal(post.headers["x-csrftoken"], "virtual-token");
+  assert.equal(post.headers["idempotency-key"], "virtual-key-9");
+  assert.match(post.headers["content-type"], /^multipart\/form-data; boundary=/);
+  assert.match(post.body, /name="file"; filename="[^"]*"/);
+  assert.ok(post.body.includes("A-1,가상"));
+
+  serve(json(200, { kind: "products", dry_run: true }));
+  await apiUpload("/api/v1/organizations/o/products/import/?dry_run=1", { origin: serverUrl, file, fileName: "다른 이름.csv" });
+  assert.equal(received[1].headers["idempotency-key"], undefined);
+  assert.equal(received[1].url, "/api/v1/organizations/o/products/import/?dry_run=1");
+});
+
+test("apiUpload never posts when the CSRF token cannot be obtained and reads a problem body", async () => {
+  const file = new File(["x"], "a.csv");
+  serve(json(200, {}), json(500, { detail: "down" }));
+  assert.deepEqual(await apiUpload("/api/v1/x/import/", { origin: serverUrl, file }), { kind: "not-sent" });
+  assert.equal(received.length, 1);
+
+  serve(json(400, { code: "INVALID_INPUT", errors: [{ field: "/file", message: "머리글이 양식과 다릅니다.", code: "FILE_HEADER" }], error_count: 3, row_count: 9 }));
+  const result = await apiUpload("/api/v1/x/import/", { origin: serverUrl, file, idempotencyKey: "virtual-key-10" });
+  assert.equal(result.kind, "problem");
+  assert.deepEqual(result.problem, {
+    code: "INVALID_INPUT", status: 400, errors: [{ field: "/file", message: "머리글이 양식과 다릅니다.", code: "FILE_HEADER" }], errorCount: 3, rowCount: 9,
+  });
 });

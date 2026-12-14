@@ -7,12 +7,14 @@ import { PageHead } from "@/components/app-shell/page-head";
 import { availableRoutes } from "@/components/app-shell/nav-model";
 import { useShell } from "@/components/app-shell/shell-context";
 import { BusyRegion } from "@/components/data/busy-region";
+import { ExportAlert, ExportButton, useExport } from "@/components/data/export-button";
 import { FilterBar } from "@/components/data/filter-bar";
 import { ListEmpty, ListError, ListLoading, ListNoResults } from "@/components/data/list-states";
 import { Pagination } from "@/components/data/pagination";
 import { useRowMarks } from "@/components/data/row-mark";
 import { KoreaTime } from "@/components/data/time";
 import { Icon } from "@/components/icon";
+import { useNarrow } from "@/components/use-narrow";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { apiFetch, type Problem } from "@/lib/api";
@@ -23,6 +25,7 @@ import {
   lowStockAfter,
   readFailureCause,
   stockBalancesPath,
+  stockExportPath,
   stockTotalPath,
   takeReceiptFlash,
   type ReadFailureKind,
@@ -113,10 +116,17 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
   // ADMIN and WAREHOUSE only. Like the navigation item, the button waits for the receipt page (S04) to exist: until
   // availableRoutes.receipts is set, its address would answer with the in-shell 404.
   const canReceipt = availableRoutes.receipts && canRegisterReceipt(organization.role);
+  const narrow = useNarrow();
 
   // ---- the list ------------------------------------------------------------------------------------------------
   const [list, setList] = useState<ListState>(initialState);
   const apiQuery = toApiQuery(inventoryListSchema, list);
+  // 2.0 I-10: [엑셀로 내보내기] gets the list as filtered now (every role; the stock file has no money column).
+  const exporter = useExport({
+    path: stockExportPath(orgId, list),
+    fallbackName: "재고.xlsx",
+    fallbackDescription: "파일을 만들지 못했습니다. 잠시 뒤 다시 시도하세요.",
+  });
   const serverQuery = useRef(toApiQuery(inventoryListSchema, initialState));
   // The server's read failed: stay in the error state until the person retries or changes the list.
   const [held, setHeld] = useState(initial.failure !== null);
@@ -410,6 +420,15 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
   }, [flash, saved, checkFailed]);
 
   // ---- drawing -------------------------------------------------------------------------------------------------
+  const receiptButton = (className?: string) =>
+    canReceipt ? (
+      <Button asChild variant="primary" className={className}>
+        <a href={`/o/${encodeURIComponent(orgId)}/receipts/new`}>
+          <Icon icon={Download} />
+          입고 등록
+        </a>
+      </Button>
+    ) : null;
   const status = busy
     ? "재고를 불러오는 중"
     : (notice ?? (data && !failure ? <ListStatus count={data.count} at={query.dataUpdatedAt} lowStock={lowStock} /> : undefined));
@@ -430,19 +449,26 @@ export function InventoryScreen({ initialState, initial, productId }: Props) {
           wideDockedOpen && "max-w-[calc(var(--content-max)-var(--panel-width)-var(--space-6)*2)]",
         )}
       >
+        {/* SB-ERP-S03-1440-lowstock 2번: [엑셀로 내보내기] (보조) 다음에 [입고 등록](accent). 390px는 머리 아래 전폭 44px 버튼 둘(accent가 위). */}
         <PageHead
           title="재고"
           actions={
-            canReceipt ? (
-              <Button asChild variant="primary">
-                <a href={`/o/${encodeURIComponent(orgId)}/receipts/new`}>
-                  <Icon icon={Download} />
-                  입고 등록
-                </a>
-              </Button>
-            ) : undefined
+            narrow ? undefined : (
+              <div className="flex items-center gap-2">
+                <ExportButton state={exporter} />
+                {receiptButton()}
+              </div>
+            )
           }
         />
+        {/* 실패 알림은 머리 바로 아래다. 390px에서는 전폭 버튼 둘보다 위다(SB-ERP-S03-390-lowstock 세 번째 그림). */}
+        <ExportAlert state={exporter} />
+        {narrow && (
+          <div className="flex flex-col gap-2">
+            {receiptButton("w-full")}
+            <ExportButton state={exporter} className="w-full" />
+          </div>
+        )}
 
         {showFlash && (
           <ReceiptSavedAlert

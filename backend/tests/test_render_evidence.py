@@ -20,11 +20,11 @@ README = (
 )
 
 
-def case(name, evidence=None, file="tests/test_auth.py"):
+def case(name, evidence=None, file="tests/test_auth.py", line=1):
     """pytest가 junit_family=xunit1로 쓰는 testcase 한 건."""
     properties = ""
     if evidence:
-        keys = ("evidence_id", "evidence_claim", "evidence_expected", "evidence_actual")
+        keys = ("evidence_id", "evidence_claim", "evidence_expected", "evidence_actual", "evidence_run_group")
         properties = (
             "<properties>"
             + "".join(
@@ -36,23 +36,34 @@ def case(name, evidence=None, file="tests/test_auth.py"):
     classname = file.removesuffix(".py").replace("/", ".")
     return (
         f"<testcase classname={quoteattr(classname)} name={quoteattr(name)} "
-        f'file={quoteattr(file)} line="1" time="0.001">{properties}</testcase>'
+        f'file={quoteattr(file)} line="{line}" time="0.001">{properties}</testcase>'
     )
 
 
-def render(tmp_path, *cases, readme=README):
-    junit = tmp_path / "junit.xml"
-    junit.write_text(
+def write_junit(path, cases):
+    path.write_text(
         '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">'
         f'<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="{len(cases)}">'
         + "".join(cases)
         + "</testsuite></testsuites>",
         encoding="utf-8",
     )
+
+
+def render(tmp_path, *cases, readme=README):
+    return render_reports(tmp_path, [cases], readme=readme)
+
+
+def render_reports(tmp_path, reports, readme=README):
+    """junit 여러 개(병렬 묶음과 직렬 묶음)를 한 번에 넘겨 README를 다시 쓴다."""
+    junits = []
+    for number, cases in enumerate(reports):
+        junits.append(tmp_path / f"junit-{number}.xml")
+        write_junit(junits[-1], cases)
     target = tmp_path / "README.md"
     target.write_bytes(readme.encode("utf-8"))
     result = subprocess.run(
-        [sys.executable, "scripts/render_evidence.py", str(junit), str(target)],
+        [sys.executable, "scripts/render_evidence.py", *map(str, junits), str(target)],
         cwd=BACKEND,
         capture_output=True,
         text=True,
@@ -231,3 +242,46 @@ def test_render_orders_evidence_ids_by_their_number(tmp_path):
     assert result.returncode == 0, result.stderr
     claims = [line.split(" | ")[1] for line in text.splitlines() if line.startswith("| A")]
     assert claims == ["첫째", "둘째", "셋째"]
+
+
+def test_render_merges_several_reports_into_one_table(tmp_path):
+    parallel = [case("test_a", ("A2", "병렬", "1", "1")), case("test_plain")]
+    serial = [case("test_b", ("A1", "직렬", "1", "1"), file="tests/test_import_products.py")]
+    result, text = render_reports(tmp_path, [parallel, serial])
+    assert result.returncode == 0, result.stderr
+    claims = [line.split(" | ")[1] for line in text.splitlines() if line.startswith("| A")]
+    assert claims == ["직렬", "병렬"]
+
+
+def test_render_table_does_not_depend_on_report_order_or_test_finishing_order(tmp_path):
+    # 병렬 워커는 테스트가 끝난 순서대로 junit에 쓴다. 같은 ID 안의 순서는 파일 이름과 줄 번호로 정한다.
+    first = case("test_first", ("A5", "첫째", "1", "1"), file="tests/test_a.py", line=10)
+    second = case("test_second", ("A5", "둘째", "1", "1"), file="tests/test_a.py", line=40)
+    third = case("test_third", ("A5", "셋째", "1", "1"), file="tests/test_b.py", line=5)
+    (tmp_path / "straight").mkdir()
+    (tmp_path / "shuffled").mkdir()
+    straight, straight_text = render_reports(tmp_path / "straight", [[first, second, third]])
+    shuffled, shuffled_text = render_reports(tmp_path / "shuffled", [[third, first], [second]])
+    assert straight.returncode == 0 and shuffled.returncode == 0
+    assert straight_text == shuffled_text
+    claims = [line.split(" | ")[1] for line in shuffled_text.splitlines() if line.startswith("| A")]
+    assert claims == ["첫째", "둘째", "셋째"]
+
+
+def test_render_refuses_a_failed_test_in_any_report(tmp_path):
+    ok = [case("test_a", ("A2", "통과", "1", "1"))]
+    failed = [case("test_b", ("A1", "실패", "1", "1")).replace("</testcase>", '<failure message="x">t</failure></testcase>')]
+    result, text = render_reports(tmp_path, [ok, failed])
+    assert result.returncode == 1
+    assert "tests/test_auth.py::test_b" in result.stderr
+    assert text == README
+
+
+def test_render_puts_transaction_tests_after_rollback_tests_within_an_id_like_pytest_django_runs_them(tmp_path):
+    # 묶음 0(롤백)이 묶음 1(transaction=True)보다 먼저 돌므로, 파일 안에서 뒤에 있어도 먼저 나온다.
+    concurrent = case("test_race", ("A5", "경합", "1", "1", "1"), file="tests/test_a.py", line=10)
+    plain = case("test_plain_a", ("A5", "일반", "1", "1", "0"), file="tests/test_b.py", line=99)
+    result, text = render_reports(tmp_path, [[concurrent], [plain]])
+    assert result.returncode == 0, result.stderr
+    claims = [line.split(" | ")[1] for line in text.splitlines() if line.startswith("| A")]
+    assert claims == ["일반", "경합"]

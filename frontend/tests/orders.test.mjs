@@ -10,7 +10,13 @@ import {
   canCancelOrder,
   canCreateOrder,
   cancelRequestBody,
+  awaitingShipOrdersHref,
+  awaitingShipStatus,
+  canCloseRemaining,
+  closeRequestBody,
   confirmedOrdersHref,
+  orderStatusLabel,
+  orderStatusLabels,
   deleteToastMessage,
   draftDoneHref,
   draftFlashKey,
@@ -63,16 +69,16 @@ test("list request path: status ALL is not sent, a status and the search are", (
   assert.match(ordersListPath(orgId, "SALES", searched), /[?&]q=SO-2026-0012(&|$)/);
 });
 
-test("WAREHOUSE: an address without status reads CONFIRMED, status=ALL reads every status", () => {
+test("WAREHOUSE: an address without status reads 출고 대기 (confirmed and partly shipped), status=ALL reads every status", () => {
   const schema = orderListSchema("WAREHOUSE");
   const bare = parseListQuery(schema, "");
-  assert.equal(bare.filters.status, "CONFIRMED");
-  assert.match(ordersListPath(orgId, "WAREHOUSE", bare), /[?&]status=CONFIRMED(&|$)/);
+  assert.equal(bare.filters.status, "CONFIRMED,PARTIALLY_SHIPPED");
+  assert.match(ordersListPath(orgId, "WAREHOUSE", bare), /[?&]status=CONFIRMED%2CPARTIALLY_SHIPPED(&|$)/);
   const all = parseListQuery(schema, "status=ALL");
   assert.equal(all.filters.status, "ALL");
   assert.doesNotMatch(ordersListPath(orgId, "WAREHOUSE", all), /status=/);
   // A name that is not a status is the role's first filter.
-  assert.equal(parseListQuery(schema, "status=SHIPPING").filters.status, "CONFIRMED");
+  assert.equal(parseListQuery(schema, "status=SHIPPING").filters.status, "CONFIRMED,PARTIALLY_SHIPPED");
 });
 
 test("ADMIN and SALES: an address without status is every status", () => {
@@ -106,11 +112,15 @@ test("item summary: the first name and the other lines", () => {
   assert.equal(itemSummary("", 3), "");
 });
 
-test("status filter label: the four statuses have one, ALL and unknown values have none", () => {
+test("status filter label: the six statuses and 출고 대기 have one, ALL and unknown values have none", () => {
   assert.equal(statusFilterLabel("DRAFT"), "초안");
   assert.equal(statusFilterLabel("CONFIRMED"), "확정");
+  assert.equal(statusFilterLabel("PARTIALLY_SHIPPED"), "일부 출고");
   assert.equal(statusFilterLabel("SHIPPED"), "출고 완료");
+  assert.equal(statusFilterLabel("CLOSED"), "종결");
   assert.equal(statusFilterLabel("CANCELLED"), "취소됨");
+  assert.equal(statusFilterLabel("CONFIRMED,PARTIALLY_SHIPPED"), "출고 대기");
+  assert.equal(statusFilterLabel("toString"), undefined);
   assert.equal(statusFilterLabel("ALL"), undefined);
   assert.equal(statusFilterLabel(undefined), undefined);
 });
@@ -189,8 +199,26 @@ test("the draft links and the leave sentence", () => {
   assert.equal(draftLeaveSummary(0), "이 주문 초안의 수정 내용(품목 0개)");
 });
 
-test("the confirmed-orders link of the ship success alert names the filter itself", () => {
+test("the confirmed-orders link names the filter itself, and the awaiting-ship link asks for both statuses a ship can start from", () => {
   assert.equal(confirmedOrdersHref("org 1"), "/o/org%201/orders?status=CONFIRMED");
+  assert.equal(awaitingShipStatus, "CONFIRMED,PARTIALLY_SHIPPED");
+  assert.equal(awaitingShipOrdersHref("org 1"), "/o/org%201/orders?status=CONFIRMED,PARTIALLY_SHIPPED");
+});
+
+test("every status has a label, and a value that is not a status has none (2.0 I-4)", () => {
+  assert.deepEqual(orderStatusLabels, {
+    DRAFT: "초안", CONFIRMED: "확정", PARTIALLY_SHIPPED: "일부 출고", SHIPPED: "출고 완료", CLOSED: "종결", CANCELLED: "취소됨",
+  });
+  assert.equal(orderStatusLabel("PARTIALLY_SHIPPED"), "일부 출고");
+  assert.equal(orderStatusLabel("constructor"), undefined);
+  assert.equal(orderStatusLabel(undefined), undefined);
+});
+
+test("the close-remaining body is the cancel body (version, and the note only when there is one); ADMIN and WAREHOUSE close", () => {
+  assert.deepEqual(closeRequestBody(3, undefined), { version: 3 });
+  assert.deepEqual(closeRequestBody(3, "  거래처 요청  "), { version: 3, note: "거래처 요청" });
+  assert.deepEqual(closeRequestBody(3, "   "), { version: 3 });
+  assert.deepEqual(["ADMIN", "WAREHOUSE", "SALES"].map(canCloseRemaining), [true, true, false]);
 });
 
 test("the draft note is taken once, only by its user and organization, and only while fresh", () => {

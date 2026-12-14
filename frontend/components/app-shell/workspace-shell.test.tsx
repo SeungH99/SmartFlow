@@ -53,16 +53,16 @@ afterEach(() => {
 describe("항목", () => {
   test("입고 페이지가 열려 있어(플래그 켬) ADMIN과 WAREHOUSE에게만 입고 등록 항목이 있다", () => {
     const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
-    expect(names("ADMIN")).toEqual(["대시보드", "주문", "재고", "입고 등록", "상품", "거래처", "구성원"]);
-    expect(names("WAREHOUSE")).toEqual(["대시보드", "주문", "재고", "입고 등록"]);
-    expect(names("SALES")).toEqual(["대시보드", "주문", "재고", "거래처"]);
+    expect(names("ADMIN")).toEqual(["대시보드", "주문", "재고", "입고 등록", "발주", "상품", "거래처", "공급처", "구성원"]);
+    expect(names("WAREHOUSE")).toEqual(["대시보드", "주문", "재고", "입고 등록", "발주", "공급처"]);
+    expect(names("SALES")).toEqual(["대시보드", "주문", "재고", "발주", "거래처", "공급처"]);
   });
 
   test("플래그를 끄면(입고 페이지가 없는 상태) 어느 역할에도 입고 등록 항목이 없다", async () => {
     availableRoutes.receipts = false;
     const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
-    expect(names("ADMIN")).toEqual(["대시보드", "주문", "재고", "상품", "거래처", "구성원"]);
-    expect(names("WAREHOUSE")).toEqual(["대시보드", "주문", "재고"]);
+    expect(names("ADMIN")).toEqual(["대시보드", "주문", "재고", "발주", "상품", "거래처", "공급처", "구성원"]);
+    expect(names("WAREHOUSE")).toEqual(["대시보드", "주문", "재고", "발주", "공급처"]);
     const user = userEvent.setup();
     render(shell({ role: "WAREHOUSE" }));
     expect(within(sideNav()).queryByRole("link", { name: "입고 등록" })).toBeNull();
@@ -73,9 +73,9 @@ describe("항목", () => {
 
   test("역할별 항목: 입고 등록은 관리자와 창고 담당만 본다", () => {
     const names = (role: Role) => navigationItems({ id: "org-1", name: "조직", role }).map((item) => item.label);
-    expect(names("ADMIN")).toEqual(["대시보드", "주문", "재고", "입고 등록", "상품", "거래처", "구성원"]);
-    expect(names("WAREHOUSE")).toEqual(["대시보드", "주문", "재고", "입고 등록"]);
-    expect(names("SALES")).toEqual(["대시보드", "주문", "재고", "거래처"]);
+    expect(names("ADMIN")).toEqual(["대시보드", "주문", "재고", "입고 등록", "발주", "상품", "거래처", "공급처", "구성원"]);
+    expect(names("WAREHOUSE")).toEqual(["대시보드", "주문", "재고", "입고 등록", "발주", "공급처"]);
+    expect(names("SALES")).toEqual(["대시보드", "주문", "재고", "발주", "거래처", "공급처"]);
   });
 
   test("묶음: 업무 / 기준 정보(상품은 ADMIN만, 거래처는 ADMIN과 SALES) / 설정(구성원은 ADMIN만). 항목이 없는 묶음은 제목도 없다", () => {
@@ -83,17 +83,18 @@ describe("항목", () => {
     const nav = within(sideNav());
     const groups = nav.getAllByRole("group");
     expect(groups.map((group) => group.getAttribute("aria-labelledby") && document.getElementById(group.getAttribute("aria-labelledby")!)!.textContent)).toEqual(["업무", "기준 정보", "설정"]);
-    expect(within(groups[0]).getAllByRole("link").map((link) => link.textContent)).toEqual(["대시보드", "주문", "재고", "입고 등록"]);
-    expect(within(groups[1]).getAllByRole("link").map((link) => link.textContent)).toEqual(["상품", "거래처"]);
+    expect(within(groups[0]).getAllByRole("link").map((link) => link.textContent)).toEqual(["대시보드", "주문", "재고", "입고 등록", "발주"]);
+    expect(within(groups[1]).getAllByRole("link").map((link) => link.textContent)).toEqual(["상품", "거래처", "공급처"]);
     expect(within(groups[2]).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual([["구성원", "/o/org-1/members"]]);
     // 제목은 링크가 아니다.
     expect(nav.getByText("기준 정보").closest("a")).toBeNull();
     unmount();
 
     render(shell({ role: "WAREHOUSE" }));
-    expect(within(sideNav()).queryByText("기준 정보")).toBeNull();
+    // 창고 담당의 기준 정보 묶음에는 공급처 하나가 새로 생겼다(2.0 I-6, Decisions 187). 설정 묶음은 관리자에게만 있다.
+    expect(within(sideNav()).getByText("기준 정보")).toBeTruthy();
     expect(within(sideNav()).queryByText("설정")).toBeNull();
-    expect(within(sideNav()).getAllByRole("group")).toHaveLength(1);
+    expect(within(sideNav()).getAllByRole("group")).toHaveLength(2);
   });
 
   test("64px 레일은 묶음 사이에 구분선만 두고 제목은 없다", () => {
@@ -102,6 +103,21 @@ describe("항목", () => {
     expect(within(rail()).queryByText("업무")).toBeNull();
     expect(within(rail()).queryByText("기준 정보")).toBeNull();
     expect(within(rail()).getByRole("link", { name: "상품" }).getAttribute("href")).toBe("/o/org-1/products");
+  });
+
+  test("발주 화면과 발주 상세는 발주 항목이, 공급처 화면은 공급처 항목이 현재 항목이다", () => {
+    for (const [pathname, label] of [
+      ["/o/org-1/purchase-orders", "발주"],
+      ["/o/org-1/purchase-orders/new", "발주"],
+      ["/o/org-1/purchase-orders/po-1", "발주"],
+      ["/o/org-1/suppliers", "공급처"],
+    ] as const) {
+      navigation.pathname = pathname;
+      const { unmount } = render(shell({ role: "SALES" }));
+      const current = within(sideNav()).getAllByRole("link").filter((link) => link.getAttribute("aria-current") === "page");
+      expect(current.map((link) => link.textContent)).toEqual([label]);
+      unmount();
+    }
   });
 
   test("상품 화면에서는 상품 항목이 현재 항목이다", () => {
@@ -118,10 +134,10 @@ describe("항목", () => {
     expect(within(rail()).queryByRole("link", { name: "입고 등록" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "메뉴 열기" }));
     const drawer = screen.getByRole("dialog");
-    expect(within(drawer).getAllByRole("link").map((link) => link.textContent)).toEqual(["한빛리빙(가상)영업 담당", "대시보드", "주문", "재고", "거래처"]);
+    expect(within(drawer).getAllByRole("link").map((link) => link.textContent)).toEqual(["한빛리빙(가상)영업 담당", "대시보드", "주문", "재고", "발주", "거래처", "공급처"]);
   });
 
-  test("거래처 화면에서는 거래처 항목이 현재 항목이고 영업 담당 기준 정보 묶음에는 거래처만 있다", () => {
+  test("거래처 화면에서는 거래처 항목이 현재 항목이고 영업 담당 기준 정보 묶음에는 거래처와 공급처가 있다", () => {
     navigation.pathname = "/o/org-1/customers";
     const { unmount } = render(shell({ role: "SALES" }));
     const nav = within(sideNav());
@@ -129,14 +145,14 @@ describe("항목", () => {
     expect(current.map((link) => link.textContent)).toEqual(["거래처"]);
     expect(current[0].getAttribute("href")).toBe("/o/org-1/customers");
     const groups = nav.getAllByRole("group");
-    expect(within(groups[1]).getAllByRole("link").map((link) => link.textContent)).toEqual(["거래처"]);
+    expect(within(groups[1]).getAllByRole("link").map((link) => link.textContent)).toEqual(["거래처", "공급처"]);
     unmount();
   });
 
   test("창고 담당의 주문 항목은 확정 필터로 열고 입고 등록은 입고 화면으로 간다", () => {
     render(shell({ role: "WAREHOUSE" }));
     const nav = within(sideNav());
-    expect(nav.getByRole("link", { name: "주문" }).getAttribute("href")).toBe("/o/org-1/orders?status=CONFIRMED");
+    expect(nav.getByRole("link", { name: "주문" }).getAttribute("href")).toBe("/o/org-1/orders?status=CONFIRMED,PARTIALLY_SHIPPED");
     expect(nav.getByRole("link", { name: "재고" }).getAttribute("href")).toBe("/o/org-1/inventory");
     expect(nav.getByRole("link", { name: "입고 등록" }).getAttribute("href")).toBe("/o/org-1/receipts/new");
   });
@@ -197,7 +213,7 @@ describe("세 형태", () => {
   test("레일 항목은 44px 아이콘 버튼이고 이름은 aria-label이다", () => {
     render(shell());
     const links = within(rail()).getAllByRole("link");
-    expect(links.map((link) => link.getAttribute("aria-label"))).toEqual(["조직 전환, 현재 한빛리빙(가상)", "대시보드", "주문", "재고", "입고 등록", "상품", "거래처", "구성원"]);
+    expect(links.map((link) => link.getAttribute("aria-label"))).toEqual(["조직 전환, 현재 한빛리빙(가상)", "대시보드", "주문", "재고", "입고 등록", "발주", "상품", "거래처", "공급처", "구성원"]);
     for (const link of links) {
       expect(classes(link)).toContain("size-11");
       expect(link.querySelector("svg[aria-hidden='true']")).not.toBeNull();

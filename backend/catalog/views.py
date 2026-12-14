@@ -9,6 +9,7 @@ from catalog import services
 from catalog.models import Product, normalize_sku
 from catalog.serializers import ProductRowSerializer
 from config.api_exceptions import InvalidInput
+from config.importexport import Column, ImportSpec, ImportView, build_template, xlsx_response
 from config.money import check_unit_amount
 from config.pagination import DATETIME, STR, UUID, Keyset, KeysetPagination
 from config.query_params import is_storable_text, parse_uuid, read_search_text, read_sku_prefix
@@ -212,6 +213,55 @@ class ProductList(OrganizationScopedMixin, ListAPIView):
             canonical=values,
             work=work,
         )
+
+
+# ---------- 엑셀 가져오기(2.0 기능 4) ----------
+
+PRODUCT_IMPORT_COLUMNS = (
+    Column("SKU", "sku", "text"),
+    Column("상품명", "name", "text"),
+    Column("기본 판매가", "default_price", "count"),
+    Column("기본 매입가", "default_cost", "count"),
+    Column("안전재고", "safety_stock", "count"),
+)
+
+
+def _existing_skus(organization_id, skus):
+    return set(Product.objects.filter(org_id=organization_id, sku__in=skus).values_list("sku", flat=True))
+
+
+# 행 규칙은 상품 등록과 같은 read_product_body와 services.create_products다(SKU 정규화·유일, 단가·안전재고 범위, 제어 문자).
+PRODUCT_IMPORT = ImportSpec(
+    kind="products",
+    operation="products.import",
+    columns=PRODUCT_IMPORT_COLUMNS,
+    key_field="sku",
+    key_header="SKU",
+    taken_label="SKU",
+    read_body=lambda data: read_product_body(data, creating=True),
+    existing_keys=_existing_skus,
+    create_all=lambda organization_id, items: services.create_products(organization_id, items),
+    sort_key=lambda values: values["sku"],
+)
+
+
+class ProductImport(ImportView, APIView):
+    """상품 가져오기(POST products/import/). multipart 파일 한 개(file). ?dry_run=1은 아무것도 쓰지 않고 검증 결과만 돌려준다.
+
+    적용은 Idempotency-Key가 필요하고 한 트랜잭션이다(오류가 하나라도 있으면 0건). 쓰기 권한은 상품 등록과 같다(ADMIN).
+    """
+
+    allowed_roles = PRODUCT_WRITE_ROLES
+    import_spec = PRODUCT_IMPORT
+
+
+class ProductImportTemplate(OrganizationScopedMixin, APIView):
+    """빈 양식 xlsx(GET products/import/template/). 가져오기와 같은 역할이 받는다."""
+
+    allowed_roles = PRODUCT_WRITE_ROLES
+
+    def get(self, request, org_id):
+        return xlsx_response(build_template(PRODUCT_IMPORT_COLUMNS, (20, 36, 14, 14, 12), "상품"), "상품_가져오기_양식.xlsx")
 
 
 class ProductDetail(OrganizationScopedMixin, APIView):

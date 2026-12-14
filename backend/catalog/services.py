@@ -14,6 +14,7 @@ from config.api_exceptions import InvalidInput, StorageIntegrityError
 from idempotency.service import DeterministicConflict
 from inventory.models import Receipt, StockBalance, StockMovement
 from organizations.models import Organization
+from purchasing.models import PurchaseOrderLine
 from sales.models import OrderLine
 
 SKU_LOCKED_MESSAGE = "입고·주문 이력이 있어 SKU를 바꿀 수 없습니다."
@@ -25,6 +26,7 @@ def history_exists(product_ref, org_ref):
     return (
         Q(Exists(Receipt.objects.filter(org_id=org_ref, product_id=product_ref)))
         | Q(Exists(OrderLine.objects.filter(org_id=org_ref, product_id=product_ref)))
+        | Q(Exists(PurchaseOrderLine.objects.filter(org_id=org_ref, product_id=product_ref)))
         | Q(Exists(StockMovement.objects.filter(org_id=org_ref, product_id=product_ref)))
     )
 
@@ -40,6 +42,7 @@ def has_history(product):
     return (
         Receipt.objects.filter(org_id=product.org_id, product_id=product.id).exists()
         or OrderLine.objects.filter(org_id=product.org_id, product_id=product.id).exists()
+        or PurchaseOrderLine.objects.filter(org_id=product.org_id, product_id=product.id).exists()
         or StockMovement.objects.filter(org_id=product.org_id, product_id=product.id).exists()
     )
 
@@ -107,6 +110,44 @@ def create_product(organization_id, sku, name, default_price=None, default_cost=
         raise
     StockBalance.objects.create(org_id=organization_id, product=product, on_hand=0, reserved=0)
     return product
+
+
+def create_products(organization_id, items):
+    """상품 여러 건과 잔고 행을 한 번에 만든다(엑셀 가져오기, 2.0 기능 4). items는 create_product의 인수를 담은 dict 목록
+    {sku, name, default_price?, default_cost?, safety_stock?}이고 값은 호출한 쪽이 등록과 같은 규칙(read_product_body)으로 검증을 마친 것이다.
+
+    규칙은 create_product와 같다: 조직 행을 잠가 SKU 만들기를 직렬화하고, 이미 있는 SKU가 하나라도 있으면 저장되는 409 SKU_ALREADY_EXISTS다.
+    행마다 서비스를 부르면 1,000행에 쿼리가 5,000개라 요청 시간(2초 문턱, 계획 E2-20)을 넘어, 확인은 쿼리 한 번으로 하고 INSERT는 묶는다.
+    """
+    Organization.objects.select_for_update(no_key=True).get(id=organization_id)
+    skus = [item["sku"] for item in items]
+    if Product.objects.filter(org_id=organization_id, sku__in=skus).exists():
+        raise DeterministicConflict("SKU_ALREADY_EXISTS")
+    products = [
+        Product(
+            org_id=organization_id,
+            sku=item["sku"],
+            name=item["name"],
+            default_price=item.get("default_price"),
+            default_cost=item.get("default_cost"),
+            safety_stock=item.get("safety_stock", 0),
+        )
+        for item in items
+    ]
+    try:
+        with transaction.atomic():
+            Product.objects.bulk_create(products, batch_size=500)
+            StockBalance.objects.bulk_create(
+                [StockBalance(org_id=organization_id, product=product, on_hand=0, reserved=0) for product in products],
+                batch_size=500,
+            )
+    except IntegrityError as error:
+        if "product_sku_normalized" in str(error):
+            raise InvalidInput([{"field": "/sku", "message": SKU_CHARACTER_MESSAGE}]) from None
+        if "product_org_sku_uniq" in str(error):
+            raise DeterministicConflict("SKU_ALREADY_EXISTS") from None
+        raise
+    return products
 
 
 def update_product(organization_id, product_id, changes):

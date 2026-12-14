@@ -65,6 +65,110 @@ export type CustomerRow = {
   createdAt: string;
 };
 
+// 2.0 I-6: a supplier as a purchase order carries it (id, name and whether it is still in use: an order keeps a supplier that was switched off later).
+export type SupplierRef = { id: string; name: string; isActive: boolean };
+
+// One row of the supplier screen's list (ERP-S14). The same shape as a customer row.
+export type SupplierRow = {
+  id: string;
+  name: string;
+  contactName: string;
+  contactMemo: string;
+  isActive: boolean;
+  createdAt: string;
+};
+
+// 2.0 I-6 purchase orders (ERP-S15, S16). PARTIALLY_RECEIVED and RECEIVED come from receipts linked to an order (I-7). PENDING_APPROVAL (waiting for an admin) and REJECTED (the admin
+// turned it down, final) come from the approval flow (I-8).
+export type PurchaseOrderStatus = "DRAFT" | "PENDING_APPROVAL" | "REJECTED" | "ORDERED" | "PARTIALLY_RECEIVED" | "RECEIVED" | "CLOSED" | "CANCELLED";
+
+export type PurchaseOrderSummary = {
+  id: string;
+  poNo: string;
+  status: PurchaseOrderStatus;
+  supplier: SupplierRef;
+  // The server's sum of quantity x unit cost, in won.
+  totalAmount: number;
+  // The progress "n/m 품목": how many lines have been received in full / how many lines the order has. Both are the server's numbers.
+  lineCount: number;
+  receivedLineCount: number;
+  updatedAt: string;
+};
+
+export type PurchaseOrderLine = {
+  id: string;
+  product: Product;
+  quantity: number;
+  unitCost: number;
+  lineAmount: number;
+  receivedQuantity: number;
+  remainingQuantity: number;
+};
+
+// 2.0 I-7: RECEIVED is a receipt linked to the order (the event carries it in `receipt`).
+// 2.0 I-8: SUBMITTED is the approval request (only an order that needed approval has it), APPROVED confirms the order (no ORDERED line then), REJECTED carries the reason in `note`.
+export type PurchaseOrderEventKind = "CREATED" | "SUBMITTED" | "APPROVED" | "REJECTED" | "ORDERED" | "RECEIVED" | "CANCELLED" | "CLOSED";
+export type PurchaseOrderEvent = {
+  kind: PurchaseOrderEventKind;
+  at: string;
+  by: { userId: string; displayName: string } | null;
+  note: string | null;
+  // APPROVED only: the server's "approved by the person who asked" (본인 승인), never worked out on the screen.
+  selfApproved?: boolean;
+  receipt?: { id: string; receiptNo: string; sku: string; quantity: number };
+};
+
+// A receipt linked to a line of the order (the 연결된 입고 list, latest first). `unitCostDifference` is the receipt's unit cost minus the order's (the server's number,
+// information only, 1-E).
+export type PurchaseOrderReceipt = {
+  id: string;
+  receiptNo: string;
+  receivedAt: string;
+  receivedBy: { userId: string; displayName: string } | null;
+  product: Product;
+  quantity: number;
+  unitCost: number;
+  unitCostDifference: number;
+};
+
+export type PurchaseOrderDetail = {
+  id: string;
+  poNo: string;
+  status: PurchaseOrderStatus;
+  version: number;
+  supplier: SupplierRef;
+  note: string | null;
+  lines: PurchaseOrderLine[];
+  totalAmount: number;
+  createdAt: string;
+  createdBy: { userId: string; displayName: string } | null;
+  updatedAt: string;
+  orderedAt: string | null;
+  cancelledAt: string | null;
+  cancelledBy: { userId: string; displayName: string } | null;
+  cancelNote: string | null;
+  closedAt: string | null;
+  closedBy: { userId: string; displayName: string } | null;
+  closeNote: string | null;
+  // 2.0 I-8. requiresApproval: a draft carries the server's preview from the organization's current threshold (it labels [승인 요청] or [발주 확정]; submit decides again), every
+  // other state the decision stored at the request. approvalThreshold: the same (the organization's current one for a draft, the one at the request after that; null: no threshold).
+  requiresApproval: boolean | null;
+  approvalThreshold: number | null;
+  submittedAt: string | null;
+  submittedBy: { userId: string; displayName: string } | null;
+  approvedAt: string | null;
+  approvedBy: { userId: string; displayName: string } | null;
+  // The server's "the person who asked also approved" (본인 승인).
+  selfApproved: boolean;
+  rejectedAt: string | null;
+  rejectedBy: { userId: string; displayName: string } | null;
+  rejectNote: string | null;
+  // The linked receipts, the latest first (the server's order).
+  receipts: PurchaseOrderReceipt[];
+  // The history, the earliest first (the screen shows the latest first).
+  history: PurchaseOrderEvent[];
+};
+
 // One row of the member screen's list (ERP-S12, 1.0 기능 5). userId is the server's user id as a string. `name` is the person's
 // name (the username when the server has no name). `role` is the person's role in THIS organization. `isSelf`: the signed-in user.
 export type MemberRole = "ADMIN" | "SALES" | "WAREHOUSE";
@@ -104,14 +208,19 @@ export type StockBalance = {
   isLowStock: boolean;
 };
 
-export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST";
+// 2.0 I-5: RETURN is a return of shipped goods to the on-hand quantity (on-hand up, reserved unchanged).
+export type MovementType = "RECEIPT" | "RESERVE" | "SHIP" | "RELEASE" | "ADJUST" | "RETURN";
+
+// 2.0 I-5: the four reasons of a return (the server's values; returns.ts has the words). OTHER needs a memo.
+export type ReturnReason = "CHANGE_OF_MIND" | "DEFECT_DAMAGE" | "WRONG_DELIVERY" | "OTHER";
 
 // 1.0 기능 3: the four reasons of a stock adjustment (the server's values; inventory.ts has the words).
 export type AdjustReason = "OPENING_STOCK" | "COUNT_DIFF" | "DAMAGE_LOSS" | "OTHER";
 
 export type MovementSource =
   | { type: "RECEIPT"; receiptId: string; receiptNo: string }
-  | { type: "SALES_ORDER"; orderId: string; orderLineId: string; orderNo: string }
+  // 2.0 I-5: the source of a RETURN movement also names the return (returnId, returnNo); the other movement types have neither.
+  | { type: "SALES_ORDER"; orderId: string; orderLineId: string; orderNo: string; returnId?: string; returnNo?: string }
   // An adjustment has no document: its reason and memo stand in for it. `note` is null when the person left the memo empty.
   | { type: "ADJUST"; reason: AdjustReason; note: string | null };
 
@@ -139,9 +248,18 @@ export type Receipt = {
   balance: { onHand: number; reserved: number; available: number };
   movementId: string;
   createdAt: string;
+  // 2.0 I-7: present only on a receipt linked to a purchase order line: the order after this receipt and the line's numbers (all the server's).
+  purchaseOrder?: {
+    id: string;
+    poNo: string;
+    status: PurchaseOrderStatus;
+    version: number;
+    line: { id: string; quantity: number; receivedQuantity: number; remainingQuantity: number };
+  };
 };
 
-export type OrderStatus = "DRAFT" | "CONFIRMED" | "SHIPPED" | "CANCELLED";
+// 2.0 I-4: PARTIALLY_SHIPPED (일부 출고, some of it shipped and the rest still reserved) and CLOSED (종결, the rest of the reservation was released).
+export type OrderStatus = "DRAFT" | "CONFIRMED" | "PARTIALLY_SHIPPED" | "SHIPPED" | "CLOSED" | "CANCELLED";
 
 export type OrderSummary = {
   id: string;
@@ -159,7 +277,39 @@ export type OrderSummary = {
 
 // 1.0 기능 7: `unitPrice` is the saved selling price per unit in won (null: not entered yet) and `lineAmount` is the amount the server worked out
 // (quantity x unit price; null without a price). The screen never works out a saved amount itself.
-export type OrderLine = { id: string; product: Product; quantity: number; unitPrice: number | null; lineAmount: number | null };
+// 2.0 I-4: `shippedQuantity` is what has gone out so far (0 to quantity); what is left to ship is quantity - shippedQuantity. A body stored before the field existed
+// (an idempotent replay) has none: that is 0 for a line that was not shipped and the whole quantity for a SHIPPED order, which the parser works out from the status.
+export type OrderLine = {
+  id: string;
+  product: Product;
+  quantity: number;
+  shippedQuantity: number;
+  // 2.0 I-5: what has been returned so far (0 to shippedQuantity); what can still be returned is shippedQuantity - returnedQuantity. A body from before the field existed has none: 0.
+  returnedQuantity: number;
+  unitPrice: number | null;
+  lineAmount: number | null;
+};
+
+// 2.0 I-3: one shipment of an order (출고 건): its number, when, by whom, and what went out of which line.
+export type Shipment = {
+  id: string;
+  shipmentNo: string;
+  shippedAt: string;
+  shippedBy: { userId: string; displayName: string } | null;
+  lines: { lineId: string; product: Product; quantity: number }[];
+};
+
+// 2.0 I-5: one return of an order (반품 건): its number, when, by whom, why, and what came back from which line.
+export type OrderReturn = {
+  id: string;
+  returnNo: string;
+  createdAt: string;
+  reason: ReturnReason;
+  // null: the person left the memo empty (only OTHER needs one).
+  note: string | null;
+  createdBy: { userId: string; displayName: string } | null;
+  lines: { lineId: string; product: Product; quantity: number }[];
+};
 
 export type OrderDetail = {
   id: string;
@@ -175,11 +325,20 @@ export type OrderDetail = {
   createdAt: string;
   updatedAt: string;
   confirmedAt: string | null;
+  // The last (completing) shipment's time: only a SHIPPED order has it (null while PARTIALLY_SHIPPED; the first shipment's time is in `shipments`).
   shippedAt: string | null;
   // 1.0 확정 취소: only a CANCELLED order has them. `cancelNote` is null when the person left the memo empty.
   cancelledAt: string | null;
   cancelledBy: { userId: string; displayName: string } | null;
   cancelNote: string | null;
+  // 2.0 I-4 잔량 취소: only a CLOSED order has them. `closeNote` is null when the person left the memo empty.
+  closedAt: string | null;
+  closedBy: { userId: string; displayName: string } | null;
+  closeNote: string | null;
+  // 2.0 I-3: the shipments, the earliest first (empty for an order that was never shipped, or a body from before they were read).
+  shipments: Shipment[];
+  // 2.0 I-5: the returns, the earliest first (empty for an order that was never returned, or a body from before they were read).
+  returns: OrderReturn[];
   movementsUrl: string;
 };
 
@@ -192,8 +351,15 @@ export type Page<T> = {
   results: T[];
 };
 
-const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "SHIPPED", "CANCELLED"];
-const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE", "ADJUST"];
+const orderStatuses: readonly string[] = ["DRAFT", "CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"];
+const purchaseOrderStatuses: readonly string[] = ["DRAFT", "PENDING_APPROVAL", "REJECTED", "ORDERED", "PARTIALLY_RECEIVED", "RECEIVED", "CLOSED", "CANCELLED"];
+const purchaseOrderEventKinds: readonly string[] = ["CREATED", "SUBMITTED", "APPROVED", "REJECTED", "ORDERED", "RECEIVED", "CANCELLED", "CLOSED"];
+const movementTypes: readonly string[] = ["RECEIPT", "RESERVE", "SHIP", "RELEASE", "ADJUST", "RETURN"];
+export const returnReasons: readonly ReturnReason[] = ["CHANGE_OF_MIND", "DEFECT_DAMAGE", "WRONG_DELIVERY", "OTHER"];
+
+export function isReturnReason(value: unknown): value is ReturnReason {
+  return typeof value === "string" && (returnReasons as readonly string[]).includes(value);
+}
 export const adjustReasons: readonly AdjustReason[] = ["OPENING_STOCK", "COUNT_DIFF", "DAMAGE_LOSS", "OTHER"];
 
 export function isAdjustReason(value: unknown): value is AdjustReason {
@@ -202,6 +368,10 @@ export function isAdjustReason(value: unknown): value is AdjustReason {
 
 export function isOrderStatus(value: unknown): value is OrderStatus {
   return typeof value === "string" && orderStatuses.includes(value);
+}
+
+export function isPurchaseOrderStatus(value: unknown): value is PurchaseOrderStatus {
+  return typeof value === "string" && purchaseOrderStatuses.includes(value);
 }
 
 export function parseProduct(data: unknown): Product | null {
@@ -270,6 +440,183 @@ export function parseCustomerRow(data: unknown): CustomerRow | null {
   };
 }
 
+export function parseSupplierRef(data: unknown): SupplierRef | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.name) || typeof data.is_active !== "boolean") return null;
+  return { id: data.id, name: data.name, isActive: data.is_active };
+}
+
+export function parseSupplierRow(data: unknown): SupplierRow | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.name) || typeof data.contact_name !== "string" ||
+      typeof data.contact_memo !== "string" || typeof data.is_active !== "boolean" || !isTimestamp(data.created_at)) {
+    return null;
+  }
+  return {
+    id: data.id,
+    name: data.name,
+    contactName: data.contact_name,
+    contactMemo: data.contact_memo,
+    isActive: data.is_active,
+    createdAt: data.created_at,
+  };
+}
+
+export function parsePurchaseOrderSummary(data: unknown): PurchaseOrderSummary | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.po_no) || !isPurchaseOrderStatus(data.status) || !isCount(data.total_amount) ||
+      !isCount(data.line_count) || !isCount(data.received_line_count) || data.received_line_count > data.line_count || !isTimestamp(data.updated_at)) {
+    return null;
+  }
+  const supplier = parseSupplierRef(data.supplier);
+  if (!supplier) return null;
+  return {
+    id: data.id,
+    poNo: data.po_no,
+    status: data.status,
+    supplier,
+    totalAmount: data.total_amount,
+    lineCount: data.line_count,
+    receivedLineCount: data.received_line_count,
+    updatedAt: data.updated_at,
+  };
+}
+
+function parsePurchaseOrderLine(data: unknown): PurchaseOrderLine | null {
+  if (!isRecord(data) || !isText(data.id) || !isCount(data.quantity) || !isCount(data.unit_cost) || !isCount(data.line_amount) ||
+      !isCount(data.received_quantity) || data.received_quantity > data.quantity || !isCount(data.remaining_quantity)) {
+    return null;
+  }
+  const product = parseProduct(data.product);
+  if (!product) return null;
+  return {
+    id: data.id,
+    product,
+    quantity: data.quantity,
+    unitCost: data.unit_cost,
+    lineAmount: data.line_amount,
+    receivedQuantity: data.received_quantity,
+    remainingQuantity: data.remaining_quantity,
+  };
+}
+
+export function parsePurchaseOrderDetail(data: unknown): PurchaseOrderDetail | null {
+  if (!isRecord(data) || !isText(data.id) || !isText(data.po_no) || !isPurchaseOrderStatus(data.status) || !isCount(data.version) ||
+      !Array.isArray(data.lines) || !Array.isArray(data.history) || !isCount(data.total_amount) || !isTimestamp(data.created_at) ||
+      !isTimestamp(data.updated_at) || (data.note !== null && typeof data.note !== "string") ||
+      (data.cancel_note !== null && typeof data.cancel_note !== "string") || (data.close_note !== null && typeof data.close_note !== "string") ||
+      (data.reject_note !== null && typeof data.reject_note !== "string") ||
+      (data.requires_approval !== null && typeof data.requires_approval !== "boolean") || typeof data.self_approved !== "boolean" ||
+      (data.approval_threshold !== null && !isCount(data.approval_threshold))) {
+    return null;
+  }
+  const supplier = parseSupplierRef(data.supplier);
+  const createdBy = parseActor(data.created_by);
+  const cancelledBy = parseActor(data.cancelled_by);
+  const closedBy = parseActor(data.closed_by);
+  const submittedBy = parseActor(data.submitted_by);
+  const approvedBy = parseActor(data.approved_by);
+  const rejectedBy = parseActor(data.rejected_by);
+  const orderedAt = nullableTimestamp(data.ordered_at);
+  const cancelledAt = nullableTimestamp(data.cancelled_at);
+  const closedAt = nullableTimestamp(data.closed_at);
+  const submittedAt = nullableTimestamp(data.submitted_at);
+  const approvedAt = nullableTimestamp(data.approved_at);
+  const rejectedAt = nullableTimestamp(data.rejected_at);
+  if (!supplier || createdBy === undefined || cancelledBy === undefined || closedBy === undefined || submittedBy === undefined || approvedBy === undefined ||
+      rejectedBy === undefined || orderedAt === undefined || cancelledAt === undefined || closedAt === undefined || submittedAt === undefined ||
+      approvedAt === undefined || rejectedAt === undefined) {
+    return null;
+  }
+  const lines: PurchaseOrderLine[] = [];
+  for (const row of data.lines) {
+    const line = parsePurchaseOrderLine(row);
+    if (!line) return null;
+    lines.push(line);
+  }
+  const history: PurchaseOrderEvent[] = [];
+  for (const row of data.history) {
+    if (!isRecord(row) || typeof row.kind !== "string" || !purchaseOrderEventKinds.includes(row.kind) || !isTimestamp(row.at) ||
+        (row.note !== null && typeof row.note !== "string")) {
+      return null;
+    }
+    const by = parseActor(row.by);
+    if (by === undefined) return null;
+    let receipt: PurchaseOrderEvent["receipt"];
+    if (row.kind === "RECEIVED") {
+      const raw = row.receipt;
+      if (!isRecord(raw) || !isText(raw.id) || !isText(raw.receipt_no) || !isText(raw.sku) || !isCount(raw.quantity)) return null;
+      receipt = { id: raw.id, receiptNo: raw.receipt_no, sku: raw.sku, quantity: raw.quantity };
+    }
+    if (row.kind === "APPROVED" && typeof row.self_approved !== "boolean") return null;
+    history.push({
+      kind: row.kind as PurchaseOrderEventKind,
+      at: row.at,
+      by,
+      note: row.note,
+      ...(receipt ? { receipt } : {}),
+      ...(row.kind === "APPROVED" ? { selfApproved: row.self_approved as boolean } : {}),
+    });
+  }
+  // The linked receipts. Absent (a body from before I-7) is none; a row that cannot be read makes the body unreadable.
+  const receipts: PurchaseOrderReceipt[] = [];
+  for (const row of Array.isArray(data.receipts) ? data.receipts : []) {
+    const product = isRecord(row) ? parseProduct(row.product) : null;
+    const receivedBy = isRecord(row) ? parseActor(row.received_by) : undefined;
+    if (!isRecord(row) || !product || receivedBy === undefined || !isText(row.id) || !isText(row.receipt_no) || !isTimestamp(row.received_at) ||
+        !isCount(row.quantity) || !isCount(row.unit_cost) || !isInteger(row.unit_cost_difference)) {
+      return null;
+    }
+    receipts.push({
+      id: row.id,
+      receiptNo: row.receipt_no,
+      receivedAt: row.received_at,
+      receivedBy,
+      product,
+      quantity: row.quantity,
+      unitCost: row.unit_cost,
+      unitCostDifference: row.unit_cost_difference,
+    });
+  }
+  return {
+    id: data.id,
+    poNo: data.po_no,
+    status: data.status,
+    version: data.version,
+    supplier,
+    note: data.note,
+    lines,
+    totalAmount: data.total_amount,
+    createdAt: data.created_at,
+    createdBy,
+    updatedAt: data.updated_at,
+    orderedAt,
+    cancelledAt,
+    cancelledBy,
+    cancelNote: data.cancel_note,
+    closedAt,
+    closedBy,
+    closeNote: data.close_note,
+    requiresApproval: data.requires_approval,
+    approvalThreshold: data.approval_threshold,
+    submittedAt,
+    submittedBy,
+    approvedAt,
+    approvedBy,
+    selfApproved: data.self_approved,
+    rejectedAt,
+    rejectedBy,
+    rejectNote: data.reject_note,
+    receipts,
+    history,
+  };
+}
+
+// 2.0 I-8: 조직의 발주 승인 기준 금액(GET/PATCH settings/purchase-approval/). null은 승인 없음이다.
+export function parsePurchaseApprovalSetting(data: unknown): { threshold: number | null } | null {
+  if (!isRecord(data)) return null;
+  const value = data.purchase_approval_threshold;
+  if (value === null) return { threshold: null };
+  return isCount(value) ? { threshold: value } : null;
+}
+
 const memberRoles: readonly string[] = ["ADMIN", "SALES", "WAREHOUSE"];
 
 export function parseMemberRow(data: unknown): MemberRow | null {
@@ -296,6 +643,39 @@ export function parseMemberSecret(data: unknown): MemberSecret | null {
   const password = data.temporary_password;
   if (password !== null && !isText(password)) return null;
   return { member, temporaryPassword: password };
+}
+
+// 2.0 I-9 엑셀 일괄 등록. 검증(?dry_run=1)의 200 본문과 적용의 201 본문.
+export type ImportKind = "products" | "customers";
+// One row error: the file row (the header is row 1), the column header ("" when the error is about the row), and the sentence.
+export type ImportRowError = { row: number; column: string; message: string };
+export type ImportPreview = { kind: ImportKind; rowCount: number; createCount: number; errorCount: number; errors: ImportRowError[] };
+export type ImportResult = { kind: ImportKind; createdCount: number };
+
+function isImportKind(value: unknown): value is ImportKind {
+  return value === "products" || value === "customers";
+}
+
+function parseImportRowError(data: unknown): ImportRowError | null {
+  if (!isRecord(data) || !isCount(data.row) || typeof data.column !== "string" || !isText(data.message)) return null;
+  return { row: data.row, column: data.column, message: data.message };
+}
+
+export function parseImportPreview(data: unknown): ImportPreview | null {
+  if (!isRecord(data) || !isImportKind(data.kind) || data.dry_run !== true) return null;
+  if (!isCount(data.row_count) || !isCount(data.create_count) || !isCount(data.error_count) || !Array.isArray(data.errors)) return null;
+  const errors: ImportRowError[] = [];
+  for (const row of data.errors) {
+    const parsed = parseImportRowError(row);
+    if (!parsed) return null;
+    errors.push(parsed);
+  }
+  return { kind: data.kind, rowCount: data.row_count, createCount: data.create_count, errorCount: data.error_count, errors };
+}
+
+export function parseImportResult(data: unknown): ImportResult | null {
+  if (!isRecord(data) || !isImportKind(data.kind) || !isCount(data.created_count)) return null;
+  return { kind: data.kind, createdCount: data.created_count };
 }
 
 // The list envelope shared by every list endpoint. parseRow decides what a row is.
@@ -348,7 +728,18 @@ function parseMovementSource(data: unknown): MovementSource | null {
   }
   if (data.type === "SALES_ORDER") {
     if (!isText(data.order_id) || !isText(data.order_line_id) || !isText(data.order_no)) return null;
-    return { type: "SALES_ORDER", orderId: data.order_id, orderLineId: data.order_line_id, orderNo: data.order_no };
+    if (data.return_no === undefined && data.return_id === undefined) {
+      return { type: "SALES_ORDER", orderId: data.order_id, orderLineId: data.order_line_id, orderNo: data.order_no };
+    }
+    if (!isText(data.return_id) || !isText(data.return_no)) return null;
+    return {
+      type: "SALES_ORDER",
+      orderId: data.order_id,
+      orderLineId: data.order_line_id,
+      orderNo: data.order_no,
+      returnId: data.return_id,
+      returnNo: data.return_no,
+    };
   }
   if (data.type === "ADJUST") {
     const note = data.note ?? null;
@@ -427,6 +818,24 @@ export function parseReceipt(data: unknown): Receipt | null {
       unitCost === undefined || amount === undefined) {
     return null;
   }
+  // 2.0 I-7: the purchase order part exists only for a linked receipt. One that cannot be read is dropped (the receipt itself was saved).
+  let purchaseOrder: Receipt["purchaseOrder"];
+  const po = data.purchase_order;
+  if (isRecord(po) && isRecord(po.line) && isText(po.id) && isText(po.po_no) && isPurchaseOrderStatus(po.status) && isCount(po.version) &&
+      isText(po.line.id) && isCount(po.line.quantity) && isCount(po.line.received_quantity) && isCount(po.line.remaining_quantity)) {
+    purchaseOrder = {
+      id: po.id,
+      poNo: po.po_no,
+      status: po.status,
+      version: po.version,
+      line: {
+        id: po.line.id,
+        quantity: po.line.quantity,
+        receivedQuantity: po.line.received_quantity,
+        remainingQuantity: po.line.remaining_quantity,
+      },
+    };
+  }
   return {
     id: data.id,
     receiptNo,
@@ -437,6 +846,7 @@ export function parseReceipt(data: unknown): Receipt | null {
     balance: { onHand: balance.on_hand, reserved: balance.reserved, available: balance.available },
     movementId: data.movement_id,
     createdAt: data.created_at,
+    ...(purchaseOrder ? { purchaseOrder } : {}),
   };
 }
 
@@ -462,24 +872,73 @@ export function parseOrderSummary(data: unknown): OrderSummary | null {
   };
 }
 
-function parseOrderLine(data: unknown): OrderLine | null {
+function parseOrderLine(data: unknown, shippedWhole: boolean): OrderLine | null {
   if (!isRecord(data) || !isText(data.id) || !isCount(data.quantity)) return null;
   const product = parseProduct(data.product);
   const unitPrice = nullableMoney(data.unit_price);
   const lineAmount = nullableMoney(data.line_amount);
   if (!product || unitPrice === undefined || lineAmount === undefined) return null;
-  return { id: data.id, product, quantity: data.quantity, unitPrice, lineAmount };
+  // Absent: a body stored before the field existed. Such a body is a whole shipment or nothing shipped.
+  const shippedQuantity = data.shipped_quantity === undefined ? (shippedWhole ? data.quantity : 0) : data.shipped_quantity;
+  if (!isCount(shippedQuantity) || shippedQuantity > data.quantity) return null;
+  // Absent: a body stored before the field existed (nothing was returned then).
+  const returnedQuantity = data.returned_quantity === undefined ? 0 : data.returned_quantity;
+  if (!isCount(returnedQuantity) || returnedQuantity > shippedQuantity) return null;
+  return { id: data.id, product, quantity: data.quantity, shippedQuantity, returnedQuantity, unitPrice, lineAmount };
+}
+
+function parseActor(value: unknown): { userId: string; displayName: string } | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value) || !isText(value.user_id) || typeof value.display_name !== "string") return undefined;
+  return { userId: value.user_id, displayName: value.display_name };
+}
+
+// The shipments of the order detail. Absent (a body from before the field existed) is none; a shipment that cannot be read makes the body unreadable.
+function parseShipments(value: unknown): Shipment[] | undefined {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const shipments: Shipment[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || !isText(row.id) || !isText(row.shipment_no) || !isTimestamp(row.shipped_at) || !Array.isArray(row.lines)) return undefined;
+    const shippedBy = parseActor(row.shipped_by);
+    if (shippedBy === undefined) return undefined;
+    const lines: Shipment["lines"] = [];
+    for (const item of row.lines) {
+      const product = isRecord(item) ? parseProduct(item.product) : null;
+      if (!isRecord(item) || !isText(item.line_id) || !product || !isCount(item.quantity)) return undefined;
+      lines.push({ lineId: item.line_id, product, quantity: item.quantity });
+    }
+    shipments.push({ id: row.id, shipmentNo: row.shipment_no, shippedAt: row.shipped_at, shippedBy, lines });
+  }
+  return shipments;
+}
+
+// The returns of the order detail (2.0 I-5). Absent (a body from before the field existed) is none; a return that cannot be read makes the body unreadable.
+function parseReturns(value: unknown): OrderReturn[] | undefined {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const returns: OrderReturn[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || !isText(row.id) || !isText(row.return_no) || !isTimestamp(row.created_at) || !isReturnReason(row.reason) ||
+        !Array.isArray(row.lines) || (row.note !== null && typeof row.note !== "string")) {
+      return undefined;
+    }
+    const createdBy = parseActor(row.created_by);
+    if (createdBy === undefined) return undefined;
+    const lines: OrderReturn["lines"] = [];
+    for (const item of row.lines) {
+      const product = isRecord(item) ? parseProduct(item.product) : null;
+      if (!isRecord(item) || !isText(item.line_id) || !product || !isCount(item.quantity)) return undefined;
+      lines.push({ lineId: item.line_id, product, quantity: item.quantity });
+    }
+    returns.push({ id: row.id, returnNo: row.return_no, createdAt: row.created_at, reason: row.reason, note: row.note, createdBy, lines });
+  }
+  return returns;
 }
 
 function nullableTimestamp(value: unknown): string | null | undefined {
   if (value === null) return null;
   return isTimestamp(value) ? value : undefined;
-}
-
-function parseCancelledBy(value: unknown): OrderDetail["cancelledBy"] | undefined {
-  if (value === null || value === undefined) return null;
-  if (!isRecord(value) || !isText(value.user_id) || typeof value.display_name !== "string") return undefined;
-  return { userId: value.user_id, displayName: value.display_name };
 }
 
 export function parseOrderDetail(data: unknown): OrderDetail | null {
@@ -493,16 +952,23 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
   if (confirmedAt === undefined || shippedAt === undefined) return null;
   // The cancel fields are absent from a body stored before they existed (an idempotent replay): absent is the same as null.
   const cancelledAt = nullableTimestamp(data.cancelled_at ?? null);
-  const cancelledBy = parseCancelledBy(data.cancelled_by);
+  const cancelledBy = parseActor(data.cancelled_by);
   const cancelNote = data.cancel_note ?? null;
+  // The close fields (2.0 I-4) are absent from a body stored before they existed: absent is the same as null.
+  const closedAt = nullableTimestamp(data.closed_at ?? null);
+  const closedBy = parseActor(data.closed_by);
+  const closeNote = data.close_note ?? null;
+  const shipments = parseShipments(data.shipments);
+  const returns = parseReturns(data.returns);
   const customer = parseOrderCustomer(data.customer);
   const externalOrderNo = parseExternalOrderNo(data.external_order_no);
   const orderTotal = nullableMoney(data.order_total);
   if (customer === undefined || externalOrderNo === undefined || orderTotal === undefined) return null;
   if (cancelledAt === undefined || cancelledBy === undefined || (cancelNote !== null && typeof cancelNote !== "string")) return null;
+  if (closedAt === undefined || closedBy === undefined || (closeNote !== null && typeof closeNote !== "string") || shipments === undefined || returns === undefined) return null;
   const lines: OrderLine[] = [];
   for (const row of data.lines) {
-    const line = parseOrderLine(row);
+    const line = parseOrderLine(row, data.status === "SHIPPED");
     if (!line) return null;
     lines.push(line);
   }
@@ -522,6 +988,11 @@ export function parseOrderDetail(data: unknown): OrderDetail | null {
     cancelledAt,
     cancelledBy,
     cancelNote,
+    closedAt,
+    closedBy,
+    closeNote,
+    shipments,
+    returns,
     movementsUrl: data.movements_url,
   };
 }
@@ -550,6 +1021,8 @@ export function parseSkuPickerPage(data: unknown): SkuPickerPage | null {
 
 export const parseProductPage = (data: unknown) => parsePage(data, parseProductRow);
 export const parseCustomerPage = (data: unknown) => parsePage(data, parseCustomerRow);
+export const parseSupplierPage = (data: unknown) => parsePage(data, parseSupplierRow);
+export const parsePurchaseOrderPage = (data: unknown) => parsePage(data, parsePurchaseOrderSummary);
 export const parseMemberPage = (data: unknown) => parsePage(data, parseMemberRow);
 export const parseStockBalancePage = (data: unknown) => parsePage(data, parseStockBalance);
 export const parseStockMovementPage = (data: unknown) => parsePage(data, parseStockMovement);
@@ -559,13 +1032,16 @@ export const parseOrderPage = (data: unknown) => parsePage(data, parseOrderSumma
 // Write actions
 
 export type WriteActionName =
-  | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "rewrite"
+  | "receipt" | "draft-create" | "draft-update" | "draft-delete" | "confirm" | "cancel" | "ship" | "ship-batch" | "close-remaining" | "return" | "rewrite"
   | "product-create" | "product-update" | "product-delete" | "stock-adjust" | "customer-create" | "customer-update"
-  | "member-create" | "member-update" | "member-reset-password";
+  | "supplier-create" | "supplier-update" | "po-create" | "po-update" | "po-delete" | "po-submit" | "po-approve" | "po-reject" | "po-withdraw" | "po-threshold" | "po-cancel" | "po-close"
+  | "member-create" | "member-update" | "member-reset-password"
+  | "product-import" | "customer-import";
 
 // Where [원래 요청 결과 보기] leads after a confirmed-original key conflict found while rechecking
 // (D16): the stock screen, the order list, or the order's own detail.
-export type ConflictDestination = "stock" | "orders" | "order-detail" | "products" | "customers" | "members";
+export type ConflictDestination =
+  | "stock" | "orders" | "order-detail" | "products" | "customers" | "members" | "suppliers" | "purchase-orders" | "purchase-order-detail";
 
 export type WriteAction = {
   // The word in the alert titles: "{label} 요청을 보내지 못했습니다" and so on (DESIGN write table).
@@ -605,8 +1081,8 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
   },
   confirm: {
     label: "주문 확정", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/confirm/`,
-    // A cancelled order was confirmed first (only a CONFIRMED order is cancelled), so the confirm took effect.
-    recheck: "read-order", doneStatuses: ["CONFIRMED", "SHIPPED", "CANCELLED"], leaveMarker: false, conflictDestination: "order-detail",
+    // A cancelled order was confirmed first (only a CONFIRMED order is cancelled), so the confirm took effect. So did a shipped, a partly shipped and a closed one (2.0 I-4).
+    recheck: "read-order", doneStatuses: ["CONFIRMED", "PARTIALLY_SHIPPED", "SHIPPED", "CLOSED", "CANCELLED"], leaveMarker: false, conflictDestination: "order-detail",
   },
   cancel: {
     label: "확정 취소", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/cancel/`,
@@ -642,6 +1118,69 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
     label: "거래처 수정", method: "PATCH", path: (target) => `customers/${encodeURIComponent(target)}/`, recheck: "resend",
     leaveMarker: false, conflictDestination: "customers",
   },
+  // 2.0 I-9: 엑셀·CSV 일괄 등록(ERP-S18). 본문이 JSON이 아니라 multipart 파일이라 use-write의 저장 요청을 쓰지 않고 대화상자가 같은 키와 같은 파일을 메모리에 쥐고
+  // classifyWrite의 같은 표로 결과를 가른다(저장되는 409 IMPORT_CONFLICT의 재생도 이 표가 settled로 본다). 결과 확인은 같은 키로 같은 파일을 다시 보낸다.
+  "product-import": {
+    label: "일괄 등록", method: "POST", path: () => "products/import/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "products",
+  },
+  "customer-import": {
+    label: "일괄 등록", method: "POST", path: () => "customers/import/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "customers",
+  },
+  // 2.0 I-6: 공급처 등록과 수정(이름, 담당자, 연락처 메모, 사용 여부). 삭제는 없다. 결과 확인은 같은 키로 다시 보낸다.
+  "supplier-create": {
+    label: "공급처 등록", method: "POST", path: () => "suppliers/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "suppliers",
+  },
+  "supplier-update": {
+    label: "공급처 수정", method: "PATCH", path: (target) => `suppliers/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "suppliers",
+  },
+  // 2.0 I-6: 발주 작성(초안 저장), 수정, 삭제, 확정(submit), 취소, 잔량 종료. 결과 확인은 모두 같은 키로 다시 보낸다(서버가 키로 먼저 찾아 같은 응답을 준다).
+  // 작성(po-create)은 대상이 없어 "collection"이고 나머지는 발주 id가 대상이다. 확정 뒤에도 같은 키 재전송이 저장된 200을 되돌려주므로 상태를 읽어 판정하지 않는다.
+  "po-create": {
+    label: "발주 저장", method: "POST", path: () => "purchase-orders/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-orders",
+  },
+  "po-update": {
+    label: "발주 저장", method: "PATCH", path: (target) => `purchase-orders/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  "po-delete": {
+    label: "초안 삭제", method: "DELETE", path: (target) => `purchase-orders/${encodeURIComponent(target)}/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-orders",
+  },
+  "po-submit": {
+    label: "발주 확정", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/submit/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  // 2.0 I-8: 승인, 반려(사유 필수), 철회(승인 대기 -> 초안). 대상은 발주 id이고 결과 확인은 같은 키로 다시 보낸다(저장된 409도 그대로 재생된다).
+  "po-approve": {
+    label: "발주 승인", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/approve/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  "po-reject": {
+    label: "발주 반려", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/reject/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  "po-withdraw": {
+    label: "승인 요청 철회", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/withdraw/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  // 2.0 I-8: 승인 기준 금액 저장(ADMIN). 조직의 값 하나라 대상은 "purchase-approval"이다. 결과 확인은 같은 키로 다시 보낸다.
+  "po-threshold": {
+    label: "승인 기준 저장", method: "PATCH", path: () => "settings/purchase-approval/", recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-orders",
+  },
+  "po-cancel": {
+    label: "발주 취소", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/cancel/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
+  "po-close": {
+    label: "잔량 종료", method: "POST", path: (target) => `purchase-orders/${encodeURIComponent(target)}/close/`, recheck: "resend",
+    leaveMarker: false, conflictDestination: "purchase-order-detail",
+  },
   // 1.0 기능 5: 구성원 추가, 역할 변경과 비활성(수정), 비밀번호 재설정. 대상은 사용자 id다. 결과 확인은 같은 키로 다시 보낸다. 추가와
   // 재설정의 재생은 임시 비밀번호가 null이다(서버가 비밀번호를 저장하지 않는다). 화면이 그 경우를 따로 알린다.
   "member-create": {
@@ -662,9 +1201,21 @@ export const writeActions: Record<WriteActionName, WriteAction> = {
     label: "재고 조정", method: "POST", path: (target) => `stock-balances/${encodeURIComponent(target)}/adjust/`, recheck: "resend",
     leaveMarker: false, conflictDestination: "stock",
   },
+  // 2.0 I-4: a ship leaves the order PARTIALLY_SHIPPED after the first partial shipment and again after the second, so the status alone cannot tell whether a
+  // lost request took effect. The check sends the same key and body again and the server replays the stored answer (2.0 계획 E2-9).
   ship: {
     label: "출고", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/ship/`,
-    recheck: "read-order", doneStatuses: ["SHIPPED"], leaveMarker: false, conflictDestination: "order-detail",
+    recheck: "resend", leaveMarker: false, conflictDestination: "order-detail",
+  },
+  // 2.0 I-4 잔량 취소: PARTIALLY_SHIPPED -> CLOSED. The check sends the same key and body again (the same reason as the ship).
+  "close-remaining": {
+    label: "잔량 취소", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/close-remaining/`,
+    recheck: "resend", leaveMarker: false, conflictDestination: "order-detail",
+  },
+  // 2.0 I-5 반품: SHIPPED, PARTIALLY_SHIPPED, CLOSED 주문의 출고분을 되돌린다. 주문 상태가 그대로라 상태를 읽어서는 반영 여부를 알 수 없다: 같은 키로 다시 보낸다.
+  return: {
+    label: "반품", method: "POST", path: (target) => `orders/${encodeURIComponent(target)}/return/`,
+    recheck: "resend", leaveMarker: false, conflictDestination: "order-detail",
   },
   // Not in the brief's five. Added so the batch ship dialog (T6 of the design plan) uses the
   // same hook. There is no single order to read, so the check resends once.
@@ -762,7 +1313,9 @@ function classifyFirst(result: ApiResult): Cell {
     case "problem": {
       const { problem } = result;
       if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit");
-      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "STOCK_CHANGED")) return settled("business-conflict", "reread");
+      if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "PO_STATE_CONFLICT", "STOCK_CHANGED", "SHIP_QUANTITY_EXCEEDS_REMAINING", "RETURN_EXCEEDS_RETURNABLE", "PO_RECEIPT_EXCEEDS_REMAINING", "IMPORT_CONFLICT")) {
+        return settled("business-conflict", "reread");
+      }
       // User decision 2026-12-08 (SB-09-2 number 4): the first send found the key taken by another body. The stored
       // request is dropped, the form is free with its input, and the next submit is a new request with a new key. This
       // replaces the open-items 75 row for the first send. The result check (below) keeps its own row.
@@ -798,6 +1351,22 @@ function classifyRecheck(result: ApiResult): Cell {
       const { problem } = result;
       if (matches(problem, 400, "INVALID_INPUT")) return settled("invalid-input", "edit"); // D15
       if (matches(problem, 409, "INSUFFICIENT_STOCK", "ORDER_STATE_CONFLICT", "STOCK_CHANGED")) return settled("business-conflict", "reread");
+      // 2.0 I-4: the stored 409 of a ship that asked for more than a line had left is replayed. Nothing was shipped, so it is settled like the first answer: the page reads
+      // the order again for the quantities that are left (the check of a ship is a resend, so a replayed answer is what it gets).
+      if (matches(problem, 409, "SHIP_QUANTITY_EXCEEDS_REMAINING")) return settled("business-conflict", "reread");
+      // 2.0 I-5: the same for the stored 409 of a return that asked for more than a line could still give back (the return's check is a resend too).
+      if (matches(problem, 409, "RETURN_EXCEEDS_RETURNABLE")) return settled("business-conflict", "reread");
+      // 2.0 I-6: the stored 409 of a purchase order write that found another status or version is replayed (the check of these writes is a resend). Nothing changed, so it
+      // is settled like the first answer: the page reads the purchase order again.
+      if (matches(problem, 409, "PO_STATE_CONFLICT")) return settled("business-conflict", "reread");
+      // 2.0 I-7: the stored 409 of a linked receipt that asked for more than the line had left is replayed too. Nothing was received, so it is settled like the first answer:
+      // the screen reads the purchase order again for the quantity that is left.
+      if (matches(problem, 409, "PO_RECEIPT_EXCEEDS_REMAINING")) return settled("business-conflict", "reread");
+      // 2.0 I-9: the stored 409 of an excel import whose rows were taken between the check and the apply is replayed (the key and the file are the same). Nothing was
+      // written, so it is settled like the first answer: the dialog goes back to the first step and the list is read again.
+      if (matches(problem, 409, "IMPORT_CONFLICT")) return settled("business-conflict", "reread");
+      // 2.0 I-6: the stored 409 of a supplier name that was taken is replayed. Nothing was saved, so the form is free as after the first send (the field's sentence shows).
+      if (matches(problem, 409, "SUPPLIER_NAME_ALREADY_EXISTS")) return settled("rejected", "resubmit");
       // D16: the original request is on the server with another body. Show where it can be seen.
       if (matches(problem, 409, "IDEMPOTENCY_KEY_CONFLICT")) {
         return { ...settled("key-conflict", "navigate"), leaveMarker: true };

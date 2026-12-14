@@ -23,8 +23,14 @@ export const problemCodes = [
   "ORDER_STATE_CONFLICT",
   "USERNAME_ALREADY_EXISTS",
   "SKU_ALREADY_EXISTS",
+  "SHIP_QUANTITY_EXCEEDS_REMAINING",
+  "RETURN_EXCEEDS_RETURNABLE",
   "EXTERNAL_ORDER_NO_ALREADY_EXISTS",
   "CUSTOMER_NAME_ALREADY_EXISTS",
+  "SUPPLIER_NAME_ALREADY_EXISTS",
+  "IMPORT_CONFLICT",
+  "PO_STATE_CONFLICT",
+  "PO_RECEIPT_EXCEEDS_REMAINING",
   "PRODUCT_HAS_RESERVATION",
   "PRODUCT_HAS_HISTORY",
   "PRODUCT_INACTIVE",
@@ -45,9 +51,11 @@ export type FieldError = { field: string; message: string; code?: string };
 export type Shortage = { sku: string; requestedQuantity: number; available: number };
 
 // The machine-readable part of ORDER_STATE_CONFLICT (expected_status, current_status,
-// provided_version and current_version in the response body).
+// provided_version and current_version in the response body). PO_STATE_CONFLICT (2.0 I-6, a purchase order) carries the same four fields.
 export type StateConflict = {
   expectedStatus: string;
+  // 2.0 I-4: a ship starts from CONFIRMED or PARTIALLY_SHIPPED, so its conflict also lists every expected status (absent when there is only one).
+  expectedStatuses?: string[];
   currentStatus: string;
   providedVersion: number;
   currentVersion: number;
@@ -68,6 +76,17 @@ export type ExistingOrder = { id: string; orderNo: string };
 // server's current ones and `asOf` is the time it read them (UTC ISO 8601).
 export type StockChange = { expectedOnHand: number; currentOnHand: number; currentReserved: number; asOf: string };
 
+// 409 SHIP_QUANTITY_EXCEEDS_REMAINING (2.0 I-4): a ship asked for more than a line has left. `lines` names each line that went over with the
+// quantity it has left now (the server's number).
+export type ShipRemaining = { lineId: string; remaining: number };
+
+// 409 RETURN_EXCEEDS_RETURNABLE (2.0 I-5): a return asked for more than a line could still give back (someone returned first). `lines` names each line that
+// went over with the quantity that can still be returned now (the server's number).
+export type ReturnReturnable = { lineId: string; returnable: number };
+
+// 409 PO_RECEIPT_EXCEEDS_REMAINING (2.0 I-7): a receipt linked to a purchase order line asked for more than the line has left (someone received first). `remaining` is
+// the quantity the line has left now (the server's number).
+
 // ship-batch reports one StateConflict per order that did not match, in `conflicts`.
 export type BatchConflict = StateConflict & { id: string };
 
@@ -85,30 +104,41 @@ type ProblemText = {
 // field with a wrong shape is dropped as a whole and the problem itself is kept.
 export type Problem =
   // `reservedQuantity`: the 400 BELOW_RESERVED of a stock adjustment says how many confirmed orders reserve (the server's number).
-  | (ProblemText & { code: "INVALID_INPUT"; errors: FieldError[]; reservedQuantity?: number })
+  // `errorCount` and `rowCount`: the 400 of an excel import with row errors (2.0 I-9) lists at most 50 of them in `errors` and says how many there are in all and how
+  // many data rows the file had (the server's numbers).
+  | (ProblemText & { code: "INVALID_INPUT"; errors: FieldError[]; reservedQuantity?: number; errorCount?: number; rowCount?: number })
   | (ProblemText & { code: "INSUFFICIENT_STOCK"; shortages?: Shortage[] })
   | (ProblemText & {
       code: "ORDER_STATE_CONFLICT";
       stateConflict?: StateConflict;
       conflicts?: BatchConflict[];
     })
+  // 409 PO_STATE_CONFLICT (2.0 I-6): the purchase order's status or version is not what the request expected.
+  | (ProblemText & { code: "PO_STATE_CONFLICT"; stateConflict?: StateConflict })
   // 409 PRODUCT_HAS_RESERVATION: confirmed orders still reserve `reservedQuantity` of the product (turning it off is refused).
   | (ProblemText & { code: "PRODUCT_HAS_RESERVATION"; reservedQuantity?: number })
   | (ProblemText & { code: "PRODUCT_INACTIVE"; products?: InactiveProduct[] })
   | (ProblemText & { code: "UNIT_PRICE_REQUIRED"; missingPrices?: MissingPrice[] })
   | (ProblemText & { code: "STOCK_CHANGED"; stockChange?: StockChange })
   | (ProblemText & { code: "EXTERNAL_ORDER_NO_ALREADY_EXISTS"; existingOrder?: ExistingOrder })
+  | (ProblemText & { code: "SHIP_QUANTITY_EXCEEDS_REMAINING"; shipRemaining?: ShipRemaining[] })
+  | (ProblemText & { code: "RETURN_EXCEEDS_RETURNABLE"; returnReturnable?: ReturnReturnable[] })
+  | (ProblemText & { code: "PO_RECEIPT_EXCEEDS_REMAINING"; remaining?: number })
   | (ProblemText & {
       code: Exclude<
         ProblemCode,
         | "INVALID_INPUT"
         | "INSUFFICIENT_STOCK"
         | "ORDER_STATE_CONFLICT"
+        | "PO_STATE_CONFLICT"
         | "PRODUCT_HAS_RESERVATION"
         | "PRODUCT_INACTIVE"
         | "UNIT_PRICE_REQUIRED"
         | "STOCK_CHANGED"
         | "EXTERNAL_ORDER_NO_ALREADY_EXISTS"
+        | "SHIP_QUANTITY_EXCEEDS_REMAINING"
+        | "RETURN_EXCEEDS_RETURNABLE"
+        | "PO_RECEIPT_EXCEEDS_REMAINING"
       >;
     });
 
@@ -135,12 +165,14 @@ type RequestOptions = {
   signal?: AbortSignal;
 };
 
-export type FetchOptions = RequestOptions & { method?: string; body?: string };
+export type FetchOptions = RequestOptions & { method?: string; body?: string | FormData; timeoutMs?: number };
 // method is POST unless the caller asks for PATCH (a draft save) or DELETE (a draft delete).
 export type WriteOptions = RequestOptions & { method?: "POST" | "PATCH" | "DELETE"; body?: unknown; idempotencyKey?: string };
 
 // Applies to each request on its own: apiWrite makes two requests, so it can take up to twice this.
 const timeLimitMs = 8000;
+// An upload carries a file of up to 2 MB and the server reads it before it answers, so it gets longer (the server's own limit is 30 seconds).
+const uploadLimitMs = 30000;
 const csrfPath = "/api/v1/auth/csrf/";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -176,8 +208,13 @@ function parseStateConflict(value: unknown): StateConflict | undefined {
       !isCount(value.provided_version) || !isCount(value.current_version)) {
     return undefined;
   }
+  const expectedStatuses =
+    Array.isArray(value.expected_statuses) && value.expected_statuses.every((item) => typeof item === "string")
+      ? (value.expected_statuses as string[])
+      : undefined;
   return {
     expectedStatus: value.expected_status,
+    ...(expectedStatuses ? { expectedStatuses } : {}),
     currentStatus: value.current_status,
     providedVersion: value.provided_version,
     currentVersion: value.current_version,
@@ -225,6 +262,26 @@ function parseStockChange(body: Record<string, unknown>): StockChange | null {
   return { expectedOnHand: expected, currentOnHand: current, currentReserved: reserved, asOf };
 }
 
+function parseShipRemaining(value: unknown): ShipRemaining[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows: ShipRemaining[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || typeof row.line_id !== "string" || row.line_id === "" || !isCount(row.remaining)) return undefined;
+    rows.push({ lineId: row.line_id, remaining: row.remaining });
+  }
+  return rows;
+}
+
+function parseReturnReturnable(value: unknown): ReturnReturnable[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows: ReturnReturnable[] = [];
+  for (const row of value) {
+    if (!isRecord(row) || typeof row.line_id !== "string" || row.line_id === "" || !isCount(row.returnable)) return undefined;
+    rows.push({ lineId: row.line_id, returnable: row.returnable });
+  }
+  return rows;
+}
+
 function parseExistingOrder(value: unknown): ExistingOrder | undefined {
   if (!isRecord(value) || typeof value.id !== "string" || value.id === "" || typeof value.order_no !== "string" || value.order_no === "") {
     return undefined;
@@ -249,6 +306,8 @@ export function parseProblem(status: number, body: unknown): Problem | null {
       ...text,
       errors: parsed,
       ...(isCount(body.reserved_quantity) ? { reservedQuantity: body.reserved_quantity } : {}),
+      ...(isCount(body.error_count) ? { errorCount: body.error_count } : {}),
+      ...(isCount(body.row_count) ? { rowCount: body.row_count } : {}),
     };
   }
   if (body.code === "INSUFFICIENT_STOCK") {
@@ -264,6 +323,10 @@ export function parseProblem(status: number, body: unknown): Problem | null {
       ...(stateConflict ? { stateConflict } : {}),
       ...(conflicts ? { conflicts } : {}),
     };
+  }
+  if (body.code === "PO_STATE_CONFLICT") {
+    const stateConflict = parseStateConflict(body);
+    return stateConflict ? { code: body.code, ...text, stateConflict } : { code: body.code, ...text };
   }
   if (body.code === "PRODUCT_HAS_RESERVATION") {
     return isCount(body.reserved_quantity)
@@ -281,6 +344,17 @@ export function parseProblem(status: number, body: unknown): Problem | null {
   if (body.code === "EXTERNAL_ORDER_NO_ALREADY_EXISTS") {
     const existingOrder = parseExistingOrder(body.existing_order);
     return existingOrder ? { code: body.code, ...text, existingOrder } : { code: body.code, ...text };
+  }
+  if (body.code === "SHIP_QUANTITY_EXCEEDS_REMAINING") {
+    const shipRemaining = parseShipRemaining(body.lines);
+    return shipRemaining ? { code: body.code, ...text, shipRemaining } : { code: body.code, ...text };
+  }
+  if (body.code === "RETURN_EXCEEDS_RETURNABLE") {
+    const returnReturnable = parseReturnReturnable(body.lines);
+    return returnReturnable ? { code: body.code, ...text, returnReturnable } : { code: body.code, ...text };
+  }
+  if (body.code === "PO_RECEIPT_EXCEEDS_REMAINING") {
+    return isCount(body.remaining) ? { code: body.code, ...text, remaining: body.remaining } : { code: body.code, ...text };
   }
   if (body.code === "STOCK_CHANGED") {
     const stockChange = parseStockChange(body);
@@ -331,9 +405,9 @@ export async function apiFetch(path: string, options: FetchOptions = {}): Promis
 }
 
 async function fetchOnce(path: string, options: FetchOptions): Promise<ApiResult> {
-  const { origin, headers, signal, method, body } = options;
-  // Every request gets its own eight-second limit. A caller's signal cancels in addition to it.
-  const limit = AbortSignal.timeout(timeLimitMs);
+  const { origin, headers, signal, method, body, timeoutMs = timeLimitMs } = options;
+  // Every request gets its own eight-second limit (an upload more). A caller's signal cancels in addition to it.
+  const limit = AbortSignal.timeout(timeoutMs);
   try {
     const response = await fetch(origin ? new URL(path, origin) : path, {
       method,
@@ -393,4 +467,108 @@ export async function apiWrite(path: string, options: WriteOptions = {}): Promis
   const result = await apiFetch(path, { origin, signal, method, headers: writeHeaders, body: json });
   // The POST may have reached the server before the caller cancelled it.
   return result.kind === "aborted" ? { kind: "unavailable" } : result;
+}
+
+export type UploadOptions = RequestOptions & {
+  file: Blob;
+  // The name the server sees (it never trusts or echoes it).
+  fileName?: string;
+  // Absent for the check (?dry_run=1), which writes nothing and needs no key. The apply needs one, and the same key goes with the same file when it is sent again.
+  idempotencyKey?: string;
+};
+
+// Sends one file as multipart/form-data (the two excel import paths only, 2.0 I-9). Like apiWrite it fetches a fresh CSRF token first and returns "not-sent" when
+// the POST never went out. The Content-Type is left to the browser so it writes the boundary. The upload has its own, longer time limit.
+export async function apiUpload(path: string, options: UploadOptions): Promise<ApiResult> {
+  const { origin, headers, signal, file, fileName, idempotencyKey } = options;
+
+  const csrf = await apiFetch(csrfPath, { origin, signal });
+  if (csrf.kind === "aborted") return csrf;
+  if (csrf.kind !== "success" || !isRecord(csrf.data) ||
+      typeof csrf.data.csrf_token !== "string" || !csrf.data.csrf_token) {
+    return { kind: "not-sent" };
+  }
+
+  let uploadHeaders: Headers;
+  let form: FormData;
+  try {
+    uploadHeaders = new Headers(headers);
+    uploadHeaders.set("X-CSRFToken", csrf.data.csrf_token);
+    if (idempotencyKey) uploadHeaders.set("Idempotency-Key", idempotencyKey);
+    form = new FormData();
+    if (fileName === undefined) form.append("file", file);
+    else form.append("file", file, fileName);
+  } catch {
+    return { kind: "not-sent" };
+  }
+
+  if (signal?.aborted) return { kind: "aborted" };
+  const result = await apiFetch(path, { origin, signal, method: "POST", headers: uploadHeaders, body: form, timeoutMs: uploadLimitMs });
+  // The POST may have reached the server before the caller cancelled it.
+  return result.kind === "aborted" ? { kind: "unavailable" } : result;
+}
+
+// An excel export has the time of a read that builds a whole file (the server's limit is 30 seconds), so it gets the upload's limit.
+export type DownloadResult =
+  | { kind: "success"; blob: Blob; fileName: string | null }
+  | Exclude<ApiResult, { kind: "success" } | { kind: "not-sent" }>;
+
+export type DownloadOptions = RequestOptions;
+
+// The file name the server chose, from Content-Disposition (2.0 I-10). `filename*=UTF-8''...` (RFC 5987, the Korean name) wins over the ASCII
+// `filename="..."`. A value that cannot be decoded, or a name with a path in it, is dropped (null): the caller then names the file itself.
+export function parseContentDisposition(value: string | null): string | null {
+  if (!value) return null;
+  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(value);
+  let name: string | null = null;
+  if (extended) {
+    try {
+      name = decodeURIComponent(extended[1].trim());
+    } catch {
+      name = null;
+    }
+  }
+  if (name === null) {
+    const plain = /filename\s*=\s*"([^"]*)"/i.exec(value) ?? /filename\s*=\s*([^;\s]+)/i.exec(value);
+    name = plain ? plain[1] : null;
+  }
+  if (name === null || name === "" || /[\\/\u0000-\u001f]/.test(name)) return null;
+  return name;
+}
+
+// GET a file with the session cookie (no CSRF: a read). A 2xx answer is the file as a Blob and its server-chosen name. Anything else is
+// read as the JSON problem it is, by the same parser as every other call (so a 400 INVALID_INPUT of the row limit keeps its message and a
+// 403 PASSWORD_CHANGE_REQUIRED reaches the shell's listener). No special Accept header goes out: the server's JSON renderer answers `*/*`.
+export async function apiDownload(path: string, options: DownloadOptions = {}): Promise<DownloadResult> {
+  const { origin, headers, signal } = options;
+  const limit = AbortSignal.timeout(uploadLimitMs);
+  try {
+    const response = await fetch(origin ? new URL(path, origin) : path, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
+      signal: signal ? eitherSignal(limit, signal) : limit,
+    });
+    if (response.ok) {
+      const blob = await response.blob();
+      return { kind: "success", blob, fileName: parseContentDisposition(response.headers.get("Content-Disposition")) };
+    }
+    const text = await response.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        return { kind: "unavailable" };
+      }
+    }
+    const problem = parseProblem(response.status, data);
+    const result: ApiResult = problem ? { kind: "problem", problem } : { kind: "unavailable" };
+    notify(result);
+    return result as DownloadResult;
+  } catch {
+    return signal?.aborted && !limit.aborted ? { kind: "aborted" } : { kind: "unavailable" };
+  }
 }

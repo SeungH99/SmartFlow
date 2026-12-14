@@ -1,5 +1,6 @@
 import unicodedata
 
+from django.conf import settings
 from django.db.models import Exists, OuterRef, Q
 from rest_framework.exceptions import NotFound
 from rest_framework.generics import ListAPIView, RetrieveAPIView
@@ -7,7 +8,8 @@ from rest_framework.views import APIView
 
 from catalog.models import normalize_sku
 from config.api_exceptions import InvalidInput
-from config.money import check_unit_amount
+from config.importexport import ExportColumn, ExportSource, ExportView
+from config.money import check_unit_amount, line_amount
 from config.pagination import DATETIME, UUID, Keyset, KeysetPagination
 from config.query_params import is_storable_text, parse_uuid, read_search_text
 from idempotency.service import read_idempotency_key, run_idempotent
@@ -16,11 +18,14 @@ from organizations.models import Role
 from sales import services
 from sales.models import (
     MAX_CANCEL_NOTE,
+    MAX_CLOSE_NOTE,
     MAX_EXTERNAL_ORDER_NO,
     MAX_LINE_QUANTITY,
     MAX_LINES,
+    MAX_RETURN_NOTE,
     OrderLine,
     OrderStatus,
+    ReturnReason,
     SalesOrder,
 )
 from sales.serializers import (
@@ -241,10 +246,165 @@ def read_version_body(data):
     return version
 
 
-def read_cancel_body(data):
-    """확정 취소의 본문 {"version": n, "note": "..."}의 형식을 검증한다(R15). note는 선택이다.
+def read_ship_body(data):
+    """출고의 본문 {"version": n, "lines": [{"line_id", "quantity"}, ...]}의 형식을 검증한다(R15, 2.0 계획 E2-7). lines는 선택이다.
 
-    note는 문자열만 받고(null은 없는 것과 같다) 앞뒤 공백을 뺀 글자 수가 MAX_CANCEL_NOTE 이하여야 한다.
+    lines가 없으면 잔량 전부를 출고한다. 있으면 1~MAX_LINES개이고(빈 배열은 400) 각 항목은 line_id(UUID)와 quantity(JSON 정수 1~MAX_LINE_QUANTITY, 0은 400)만
+    가지며 같은 line_id(대소문자만 달라도 같다)는 두 번째 항목부터 400이다. 그 line_id가 이 주문의 품목인지는 저장된 주문이 필요해 서비스가 본다(400 /lines/n/line_id).
+    돌려주는 값은 (version, lines)이고 lines는 요청 배열 순서의 [(UUID, 수량)]이거나 None이다. 오류는 모아서 한 번에 InvalidInput(JSON Pointer)으로 낸다.
+    """
+    if not isinstance(data, dict):
+        raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
+    errors = [
+        {"field": pointer(key), "message": "허용하지 않는 항목입니다."} for key in data if key not in ("version", "lines")
+    ]
+    version = check_version(data, errors)
+
+    lines = None
+    if "lines" in data:
+        raw_lines = data["lines"]
+        if not isinstance(raw_lines, list):
+            errors.append({"field": "/lines", "message": "출고 품목은 배열로 입력하세요."})
+        elif not 1 <= len(raw_lines) <= MAX_LINES:
+            errors.append({"field": "/lines", "message": f"출고 품목은 1개 이상 {MAX_LINES}개 이하로 입력하세요."})
+        else:
+            lines = []
+            seen = set()
+            for index, item in enumerate(raw_lines):
+                if not isinstance(item, dict):
+                    errors.append({"field": pointer("lines", index), "message": "출고 품목은 객체로 입력하세요."})
+                    continue
+                for key in item:
+                    if key not in ("line_id", "quantity"):
+                        errors.append({"field": pointer("lines", index, key), "message": "허용하지 않는 항목입니다."})
+
+                raw_id = item.get("line_id")
+                line_id = parse_uuid(raw_id) if isinstance(raw_id, str) else None
+                if line_id is None:
+                    message = "품목 ID를 입력하세요." if raw_id is None else "UUID 형식으로 입력하세요."
+                    errors.append({"field": pointer("lines", index, "line_id"), "message": message})
+                elif line_id in seen:
+                    errors.append(
+                        {"field": pointer("lines", index, "line_id"), "message": "같은 품목을 두 번 넣을 수 없습니다."}
+                    )
+                else:
+                    seen.add(line_id)
+
+                quantity = item.get("quantity")
+                if quantity is None:
+                    errors.append({"field": pointer("lines", index, "quantity"), "message": "수량을 입력하세요."})
+                elif type(quantity) is not int:
+                    errors.append({"field": pointer("lines", index, "quantity"), "message": "수량은 정수로 입력하세요."})
+                elif not 1 <= quantity <= MAX_LINE_QUANTITY:
+                    errors.append(
+                        {
+                            "field": pointer("lines", index, "quantity"),
+                            "message": "수량은 1 이상 1,000,000 이하로 입력하세요.",
+                        }
+                    )
+                lines.append((line_id, quantity))
+    if errors:
+        raise InvalidInput(errors)
+    return version, lines
+
+
+def read_return_body(data):
+    """반품의 본문 {"version": n, "reason": "...", "note": "...", "lines": [{"line_id", "quantity"}, ...]}의 형식을 검증한다(R15, 2.0 계획 7절). note는 선택이다.
+
+    reason은 ReturnReason 값 중 하나여야 하고 OTHER(기타)이면 note가 꼭 있어야 한다. note는 문자열만 받고(null은 없는 것과 같다) 앞뒤 공백을 뺀 글자 수가
+    MAX_RETURN_NOTE 이하여야 하며 NUL이나 짝 없는 서로게이트는 400이다. lines는 필수이고 1~MAX_LINES개, 각 항목은 line_id(UUID)와 quantity(JSON 정수
+    1~MAX_LINE_QUANTITY)만 가지며 같은 line_id(대소문자만 달라도 같다)는 두 번째 항목부터 400이다. 그 line_id가 이 주문의 품목인지는 저장된 주문이 필요해 서비스가 본다.
+    돌려주는 값은 (version, reason, note, lines)이고 lines는 요청 배열 순서의 [(UUID, 수량)]이다. 오류는 모아서 한 번에 InvalidInput(JSON Pointer)으로 낸다.
+    """
+    if not isinstance(data, dict):
+        raise InvalidInput([{"field": "", "message": "JSON 객체를 입력하세요."}])
+    errors = [
+        {"field": pointer(key), "message": "허용하지 않는 항목입니다."}
+        for key in data
+        if key not in ("version", "reason", "note", "lines")
+    ]
+    version = check_version(data, errors)
+
+    reason = data.get("reason")
+    if reason is None:
+        errors.append({"field": "/reason", "message": "사유를 고르세요."})
+        reason = None
+    elif not isinstance(reason, str) or reason not in ReturnReason.values:
+        errors.append({"field": "/reason", "message": "고객 변심, 불량·파손, 오배송, 기타 중 하나를 고르세요."})
+        reason = None
+
+    note = data.get("note")
+    note_ok = True
+    if note is not None:
+        if not isinstance(note, str):
+            errors.append({"field": "/note", "message": "메모는 문자열로 입력하세요."})
+            note_ok = False
+            note = None
+        else:
+            note = note.strip()
+            if not is_storable_text(note):
+                errors.append({"field": "/note", "message": "사용할 수 없는 문자가 있습니다."})
+                note_ok = False
+            elif len(note) > MAX_RETURN_NOTE:
+                errors.append({"field": "/note", "message": f"메모는 {MAX_RETURN_NOTE}자 이하로 입력하세요."})
+                note_ok = False
+            note = note or None
+    if note_ok and reason == ReturnReason.OTHER and note is None:
+        errors.append({"field": "/note", "message": "사유가 기타이면 메모를 입력하세요."})
+
+    lines = []
+    if "lines" not in data:
+        errors.append({"field": "/lines", "message": "반품 품목을 입력하세요."})
+    else:
+        raw_lines = data["lines"]
+        if not isinstance(raw_lines, list):
+            errors.append({"field": "/lines", "message": "반품 품목은 배열로 입력하세요."})
+        elif not 1 <= len(raw_lines) <= MAX_LINES:
+            errors.append({"field": "/lines", "message": f"반품 품목은 1개 이상 {MAX_LINES}개 이하로 입력하세요."})
+        else:
+            seen = set()
+            for index, item in enumerate(raw_lines):
+                if not isinstance(item, dict):
+                    errors.append({"field": pointer("lines", index), "message": "반품 품목은 객체로 입력하세요."})
+                    continue
+                for key in item:
+                    if key not in ("line_id", "quantity"):
+                        errors.append({"field": pointer("lines", index, key), "message": "허용하지 않는 항목입니다."})
+
+                raw_id = item.get("line_id")
+                line_id = parse_uuid(raw_id) if isinstance(raw_id, str) else None
+                if line_id is None:
+                    message = "품목 ID를 입력하세요." if raw_id is None else "UUID 형식으로 입력하세요."
+                    errors.append({"field": pointer("lines", index, "line_id"), "message": message})
+                elif line_id in seen:
+                    errors.append(
+                        {"field": pointer("lines", index, "line_id"), "message": "같은 품목을 두 번 넣을 수 없습니다."}
+                    )
+                else:
+                    seen.add(line_id)
+
+                quantity = item.get("quantity")
+                if quantity is None:
+                    errors.append({"field": pointer("lines", index, "quantity"), "message": "수량을 입력하세요."})
+                elif type(quantity) is not int:
+                    errors.append({"field": pointer("lines", index, "quantity"), "message": "수량은 정수로 입력하세요."})
+                elif not 1 <= quantity <= MAX_LINE_QUANTITY:
+                    errors.append(
+                        {
+                            "field": pointer("lines", index, "quantity"),
+                            "message": "수량은 1 이상 1,000,000 이하로 입력하세요.",
+                        }
+                    )
+                lines.append((line_id, quantity))
+    if errors:
+        raise InvalidInput(errors)
+    return version, reason, note, lines
+
+
+def read_cancel_body(data, max_note=MAX_CANCEL_NOTE):
+    """확정 취소와 잔량 취소(2.0 기능 6, 같은 모양)의 본문 {"version": n, "note": "..."}의 형식을 검증한다(R15). note는 선택이다.
+
+    note는 문자열만 받고(null은 없는 것과 같다) 앞뒤 공백을 뺀 글자 수가 max_note(MAX_CANCEL_NOTE, 잔량 취소는 MAX_CLOSE_NOTE) 이하여야 한다.
     NUL이나 짝 없는 서로게이트가 있으면 400(/note)이다. 돌려주는 값은 (version, note)이고 note가 없거나 공백뿐이면 None이다.
     """
     if not isinstance(data, dict):
@@ -263,10 +423,8 @@ def read_cancel_body(data):
             if not is_storable_text(note):
                 # NUL은 PostgreSQL이 문자열로 받지 못하고, 짝 없는 서로게이트(U+D800)는 UTF-8로 쓸 수 없다. 둘 다 UPDATE에서 500이 된다.
                 errors.append({"field": "/note", "message": "사용할 수 없는 문자가 있습니다."})
-            elif len(note) > MAX_CANCEL_NOTE:
-                errors.append(
-                    {"field": "/note", "message": f"사유 메모는 {MAX_CANCEL_NOTE}자 이하로 입력하세요."}
-                )
+            elif len(note) > max_note:
+                errors.append({"field": "/note", "message": f"사유 메모는 {max_note}자 이하로 입력하세요."})
             note = note or None
     if errors:
         raise InvalidInput(errors)
@@ -317,6 +475,87 @@ def canonical_order(lines, customer_id, external_order_no=services.UNCHANGED, *,
     return body
 
 
+def canonical_ship(version, lines):
+    """출고의 멱등 해시용 정규 본문. lines는 있을 때만 넣어(없으면 {"version": v} 그대로) 부분 출고 기능 전에 저장된 키가 재생된다.
+
+    lines는 line_id 오름차순으로 정렬한다. 항목의 순서는 뜻이 없으므로 순서만 다른 재전송은 같은 요청이다(일괄 출고 R32 선례).
+    """
+    body = {"version": version}
+    if lines is not None:
+        body["lines"] = [
+            {"line_id": str(line_id), "quantity": quantity} for line_id, quantity in sorted(lines, key=lambda item: str(item[0]))
+        ]
+    return body
+
+
+def canonical_return(version, reason, note, lines):
+    """반품의 멱등 해시용 정규 본문. lines는 line_id 오름차순으로 정렬한다(항목의 순서는 뜻이 없으므로 순서만 다른 재전송은 같은 요청이다, 출고와 같다).
+
+    note는 다듬은 값(없으면 null)을 항상 넣는다.
+    """
+    return {
+        "version": version,
+        "reason": reason,
+        "note": note,
+        "lines": [
+            {"line_id": str(line_id), "quantity": quantity} for line_id, quantity in sorted(lines, key=lambda item: str(item[0]))
+        ],
+    }
+
+
+def read_status_filter(raw):
+    """목록 쿼리 status를 상태 목록으로 읽는다(2.0 계획 E2-10). 없거나 빈 문자열이면 None(전체).
+
+    쉼표로 이은 여러 값을 받고 각 값은 OrderStatus.values여야 하며 중복은 뺀다(요청 순서 유지). 빈 항목(쉼표 두 개나 끝 쉼표)과 모르는 값은 400(/status)이다.
+    """
+    if raw is None or raw == "":
+        return None
+    statuses = []
+    for part in raw.split(","):
+        if part not in OrderStatus.values:
+            raise InvalidInput(
+                [
+                    {
+                        "field": "/status",
+                        "message": "DRAFT, CONFIRMED, PARTIALLY_SHIPPED, SHIPPED, CLOSED, CANCELLED 중 하나 이상을 쉼표로 이어 입력하세요.",
+                    }
+                ]
+            )
+        if part not in statuses:
+            statuses.append(part)
+    return statuses
+
+
+def order_list_queryset(params, organization_id):
+    """주문 목록과 주문 내보내기가 함께 쓰는 필터 해석(2.0 I-10: 파일과 목록이 같은 주문을 고른다). 형식 오류는 400이다."""
+    statuses = read_status_filter(params.get("status"))
+
+    # 현재 조직으로 먼저 좁힌다.
+    queryset = SalesOrder.objects.filter(org_id=organization_id)
+    if statuses is not None:
+        queryset = queryset.filter(status__in=statuses)
+
+    q = read_search_text(params)
+    if q:
+        # 주문 번호 접두(대소문자 무시), 품목 SKU 접두, 거래처 이름 부분 일치(대소문자 무시, 1.0 기능 4) 또는 원본 주문번호 접두(대소문자 무시, 2.0 기능 5).
+        # startswith, contains 계열은 LIKE 와일드카드를 이스케이프한다. 품목은 EXISTS로 찾으므로 여러 품목이 맞아도 주문은 한 번만 나온다.
+        # 거래처는 주문마다 하나(nullable FK)라 조인해도 행이 늘지 않는다.
+        sku_match = Exists(
+            OrderLine.objects.filter(
+                org_id=organization_id,
+                order=OuterRef("pk"),
+                product__sku__startswith=normalize_sku(q),
+            )
+        )
+        queryset = queryset.filter(
+            Q(order_no__istartswith=q)
+            | Q(sku_match)
+            | Q(customer__name__icontains=q)
+            | Q(external_order_no__istartswith=q)
+        )
+    return queryset
+
+
 class OrderList(OrganizationScopedMixin, ListAPIView):
     allowed_roles = ANY_ROLE
     method_roles = {"GET": ANY_ROLE, "POST": ORDER_WRITE_ROLES}
@@ -330,39 +569,7 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
         return annotate_order_summary(queryset.select_related("customer"))
 
     def get_queryset(self):
-        params = self.request.query_params
-        status = params.get("status")
-        if status == "":
-            status = None
-        if status is not None and status not in OrderStatus.values:
-            raise InvalidInput(
-                [{"field": "/status", "message": "DRAFT, CONFIRMED, SHIPPED, CANCELLED 중 하나를 입력하세요."}]
-            )
-
-        # 현재 조직으로 먼저 좁힌다.
-        queryset = SalesOrder.objects.filter(org_id=self.organization_id)
-        if status is not None:
-            queryset = queryset.filter(status=status)
-
-        q = read_search_text(params)
-        if q:
-            # 주문 번호 접두(대소문자 무시), 품목 SKU 접두, 거래처 이름 부분 일치(대소문자 무시, 1.0 기능 4) 또는 원본 주문번호 접두(대소문자 무시, 2.0 기능 5).
-            # startswith, contains 계열은 LIKE 와일드카드를 이스케이프한다. 품목은 EXISTS로 찾으므로 여러 품목이 맞아도 주문은 한 번만 나온다.
-            # 거래처는 주문마다 하나(nullable FK)라 조인해도 행이 늘지 않는다.
-            sku_match = Exists(
-                OrderLine.objects.filter(
-                    org_id=self.organization_id,
-                    order=OuterRef("pk"),
-                    product__sku__startswith=normalize_sku(q),
-                )
-            )
-            queryset = queryset.filter(
-                Q(order_no__istartswith=q)
-                | Q(sku_match)
-                | Q(customer__name__icontains=q)
-                | Q(external_order_no__istartswith=q)
-            )
-        return queryset
+        return order_list_queryset(self.request.query_params, self.organization_id)
 
     def post(self, request, org_id):
         # R16 순서: 헤더(400) -> 본문 형식(400) -> run_idempotent.
@@ -386,6 +593,76 @@ class OrderList(OrganizationScopedMixin, ListAPIView):
             canonical=canonical_order(lines, customer_id, external_order_no),
             work=work,
         )
+
+
+# 4-G a: 단가·금액 열은 ADMIN과 SALES에게만 있다(대시보드 금액 규칙의 연장). WAREHOUSE의 파일에는 열 자체가 없다.
+ORDER_EXPORT_PRICE_ROLES = (Role.ADMIN, Role.SALES)
+ORDER_EXPORT_COLUMNS = (
+    ExportColumn("주문 번호", "text", 22),
+    ExportColumn("원본 주문번호", "text", 22),
+    ExportColumn("상태", "text", 12),
+    ExportColumn("거래처", "text", 24),
+    ExportColumn("SKU", "text", 20),
+    ExportColumn("수량", "count", 10),
+    ExportColumn("출고", "count", 10),
+    ExportColumn("반품", "count", 10),
+)
+ORDER_EXPORT_PRICE_COLUMNS = (
+    ExportColumn("단가", "money", 14),
+    ExportColumn("금액", "money", 16),
+)
+# 화면의 상태 이름과 같다(frontend lib/orders.ts orderStatusLabels).
+ORDER_STATUS_LABELS = {
+    OrderStatus.DRAFT: "초안",
+    OrderStatus.CONFIRMED: "확정",
+    OrderStatus.PARTIALLY_SHIPPED: "일부 출고",
+    OrderStatus.SHIPPED: "출고 완료",
+    OrderStatus.CLOSED: "종결",
+    OrderStatus.CANCELLED: "취소됨",
+}
+
+
+class OrderExport(ExportView):
+    """주문 내보내기(GET orders/export/, 2.0 I-10). 목록과 같은 필터(status, q)로 고른 주문의 품목마다 한 행이다.
+
+    열: 주문 번호, 원본 주문번호, 상태, 거래처, SKU, 수량, 출고, 반품, 그리고 ADMIN·SALES에게만 단가, 금액(4-G a). 행 순서는 목록과 같은 주문 순서(수정 시각 최신, id 내림차순) 안에서
+    품목 순서(position)다. 상한 EXPORT_MAX_ROWS는 주문 수가 아니라 품목 행 수에 건다. 쿼리 file_format으로 xlsx(기본) 또는 csv를 고른다.
+    """
+
+    sheet_title = "주문"
+    file_stem = "주문"
+    ascii_stem = "orders"
+
+    def export_source(self):
+        with_price = self.membership.role in ORDER_EXPORT_PRICE_ROLES
+        columns = ORDER_EXPORT_COLUMNS + (ORDER_EXPORT_PRICE_COLUMNS if with_price else ())
+        orders = order_list_queryset(self.request.query_params, self.organization_id)
+        lines = OrderLine.objects.filter(org_id=self.organization_id, order__in=orders.values("id"))
+        count = lines.count()
+        if count > settings.EXPORT_MAX_ROWS:
+            return ExportSource(columns, count, ())
+
+        def rows():
+            ordered = lines.select_related("order", "order__customer", "product").order_by(
+                "-order__updated_at", "-order__id", "position", "id"
+            )
+            for line in ordered.iterator(chunk_size=2000):
+                order = line.order
+                row = (
+                    order.order_no,
+                    order.external_order_no,
+                    ORDER_STATUS_LABELS[order.status],
+                    order.customer.name if order.customer else None,
+                    line.product.sku,
+                    line.quantity,
+                    line.shipped_quantity,
+                    line.returned_quantity,
+                )
+                if with_price:
+                    row += (line.unit_price, line_amount(line.quantity, line.unit_price))
+                yield row
+
+        return ExportSource(columns, count, rows())
 
 
 class OrderDetail(OrganizationScopedMixin, RetrieveAPIView):
@@ -508,21 +785,52 @@ class OrderCancel(OrganizationScopedMixin, APIView):
         )
 
 
-class OrderShip(OrganizationScopedMixin, APIView):
-    """POST orders/{id}/ship/: CONFIRMED 주문 전체를 출고한다. 본문은 version만 받는다(전송 수량 필드는 없다)."""
+class OrderCloseRemaining(OrganizationScopedMixin, APIView):
+    """POST orders/{id}/close-remaining/: PARTIALLY_SHIPPED 주문의 남은 예약을 풀고 CLOSED로 바꾼다(2.0 기능 6, 잔량 취소). 출고와 경합하면 한쪽만 성공한다."""
 
     allowed_roles = SHIP_ROLES
 
     def post(self, request, org_id, order_id):
         # R16 순서: 헤더(400) -> 본문 형식(400) -> 경로 주문이 현재 조직에 있는지(404) -> run_idempotent.
         key = read_idempotency_key(request)
-        version = read_version_body(request.data)
+        version, note = read_cancel_body(request.data, MAX_CLOSE_NOTE)
         order_id = read_order_id(order_id)
         if not SalesOrder.objects.filter(org_id=self.organization_id, id=order_id).exists():
             raise NotFound()
 
         def work():
-            services.ship_order(self.organization_id, self.membership, order_id, version)
+            services.close_remaining(self.organization_id, self.membership, order_id, version, note)
+            return 200, order_detail_body(self.organization_id, order_id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="orders.close_remaining",
+            target_key=str(order_id),
+            canonical={"version": version, "note": note},
+            work=work,
+        )
+
+
+class OrderShip(OrganizationScopedMixin, APIView):
+    """POST orders/{id}/ship/: CONFIRMED나 PARTIALLY_SHIPPED 주문을 출고한다. 본문은 version과 선택 lines(품목별 수량)다.
+
+    lines가 없으면 잔량 전부를 출고한다. 있으면 그 수량만 출고하고 나머지 예약은 유지한다(모든 품목이 나가면 SHIPPED, 아니면 PARTIALLY_SHIPPED).
+    """
+
+    allowed_roles = SHIP_ROLES
+
+    def post(self, request, org_id, order_id):
+        # R16 순서: 헤더(400) -> 본문 형식(400) -> 경로 주문이 현재 조직에 있는지(404) -> run_idempotent.
+        key = read_idempotency_key(request)
+        version, lines = read_ship_body(request.data)
+        order_id = read_order_id(order_id)
+        if not SalesOrder.objects.filter(org_id=self.organization_id, id=order_id).exists():
+            raise NotFound()
+
+        def work():
+            services.ship_order(self.organization_id, self.membership, order_id, version, lines)
             return 200, order_detail_body(self.organization_id, order_id)
 
         return run_idempotent(
@@ -531,7 +839,7 @@ class OrderShip(OrganizationScopedMixin, APIView):
             membership=self.membership,
             operation="orders.ship",
             target_key=str(order_id),
-            canonical={"version": version},
+            canonical=canonical_ship(version, lines),
             work=work,
         )
 
@@ -562,5 +870,36 @@ class OrderShipBatch(OrganizationScopedMixin, APIView):
             operation="orders.ship_batch",
             target_key="collection",
             canonical={"orders": [{"id": str(order_id), "version": version} for order_id, version in items]},
+            work=work,
+        )
+
+
+class OrderReturnCreate(OrganizationScopedMixin, APIView):
+    """POST orders/{id}/return/: 출고된 주문(SHIPPED, PARTIALLY_SHIPPED, CLOSED)에서 출고한 만큼 반품해 실재고로 되돌린다(2.0 기능 7, ADMIN과 WAREHOUSE).
+
+    본문은 version, reason, 선택 note, lines(품목별 수량)다. 주문 상태는 바뀌지 않고 version만 오른다. 반품과 출고, 반품과 반품이 경합하면 주문 행 잠금에서 직렬화된다.
+    """
+
+    allowed_roles = SHIP_ROLES
+
+    def post(self, request, org_id, order_id):
+        # R16 순서: 헤더(400) -> 본문 형식(400) -> 경로 주문이 현재 조직에 있는지(404) -> run_idempotent.
+        key = read_idempotency_key(request)
+        version, reason, note, lines = read_return_body(request.data)
+        order_id = read_order_id(order_id)
+        if not SalesOrder.objects.filter(org_id=self.organization_id, id=order_id).exists():
+            raise NotFound()
+
+        def work():
+            services.return_order(self.organization_id, self.membership, order_id, version, reason, note, lines)
+            return 200, order_detail_body(self.organization_id, order_id)
+
+        return run_idempotent(
+            request,
+            key=key,
+            membership=self.membership,
+            operation="orders.return",
+            target_key=str(order_id),
+            canonical=canonical_return(version, reason, note, lines),
             work=work,
         )

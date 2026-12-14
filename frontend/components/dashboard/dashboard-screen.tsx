@@ -15,7 +15,7 @@ import { useNarrow } from "@/components/use-narrow";
 import { Button } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StatusBadge } from "@/components/ui/badge";
+import { StatusBadge, isStatus } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { apiFetch } from "@/lib/api";
@@ -37,13 +37,16 @@ import {
   type LowStockRow,
   type Metric,
   type OrderRow,
+  type PendingApprovalRow,
   type Period,
   type StockRow,
   type Unavailable,
 } from "@/lib/dashboard";
 import { formatCount } from "@/lib/format";
 import { lowStockAreaHref } from "@/lib/inventory";
-import { itemSummary, orderDetailHref } from "@/lib/orders";
+import { formatWon } from "@/lib/money";
+import { purchaseOrderDetailHref, purchaseOrdersListHref } from "@/lib/purchasing";
+import { awaitingShipStatus, itemSummary, orderDetailHref } from "@/lib/orders";
 import { queryKey, ReadError, unwrapRead, useQueryScope } from "@/lib/query";
 import { skeletonDelayMs, useDelayedFlag } from "@/lib/use-delayed-flag";
 
@@ -395,19 +398,20 @@ function TopPanel({ data, money, orgId, narrow, onRetry, retrying }: { data: Das
 
 // ---- 할 일 표 영역 ----------------------------------------------------------------------------------------------------------
 
-type AreaKey = "awaitingShip" | "lowStock" | "outOfStock" | "drafts";
+type AreaKey = "pendingApproval" | "awaitingShip" | "lowStock" | "outOfStock" | "drafts";
 
 // 역할마다 첫째가 그 역할의 다음 행동이다(Decisions 153, 186): WAREHOUSE 출고 대기 -> 재고 부족 -> 판매 불가, SALES 판매 불가 -> 재고 부족 -> 초안,
-// ADMIN 출고 대기 -> 재고 부족 -> 판매 불가 -> 초안(승인 대기 발주 영역은 발주 기능과 함께 앞에 더해진다).
+// ADMIN 승인 대기 -> 출고 대기 -> 재고 부족 -> 판매 불가 -> 초안(승인 대기 발주 영역은 2.0 I-8이 맨 앞에 더했고 ADMIN의 응답에만 있다).
 function areaOrder(role: string): AreaKey[] {
   if (role === "WAREHOUSE") return ["awaitingShip", "lowStock", "outOfStock"];
   if (role === "SALES") return ["outOfStock", "lowStock", "drafts"];
-  return ["awaitingShip", "lowStock", "outOfStock", "drafts"];
+  return ["pendingApproval", "awaitingShip", "lowStock", "outOfStock", "drafts"];
 }
 
-const areaTitles: Record<AreaKey, string> = { awaitingShip: "출고 대기", lowStock: "재고 부족", outOfStock: "판매 불가", drafts: "초안 주문" };
-const areaUnits: Record<AreaKey, string> = { awaitingShip: "건", lowStock: "개", outOfStock: "개", drafts: "건" };
+const areaTitles: Record<AreaKey, string> = { pendingApproval: "승인 대기", awaitingShip: "출고 대기", lowStock: "재고 부족", outOfStock: "판매 불가", drafts: "초안 주문" };
+const areaUnits: Record<AreaKey, string> = { pendingApproval: "건", awaitingShip: "건", lowStock: "개", outOfStock: "개", drafts: "건" };
 const areaEmpty: Record<AreaKey, string> = {
+  pendingApproval: "승인을 기다리는 발주가 없습니다",
   awaitingShip: "출고를 기다리는 주문이 없습니다.",
   lowStock: "안전재고 아래인 상품이 없습니다.",
   outOfStock: "판매 가능 수량이 0인 상품이 없습니다.",
@@ -416,7 +420,10 @@ const areaEmpty: Record<AreaKey, string> = {
 
 function areaListHref(kind: AreaKey, orgId: string): string {
   const id = encodeURIComponent(orgId);
-  if (kind === "awaitingShip") return `/o/${id}/orders?status=CONFIRMED`;
+  // 출고 대기: confirmed and partly shipped orders together (2.0 I-4, E2-10).
+  if (kind === "awaitingShip") return `/o/${id}/orders?status=${awaitingShipStatus}`;
+  // 승인 대기 전체 보기: S15의 승인 대기 필터다(Decisions 186).
+  if (kind === "pendingApproval") return `${purchaseOrdersListHref(orgId)}?status=PENDING_APPROVAL`;
   if (kind === "drafts") return `/o/${id}/orders?status=DRAFT`;
   if (kind === "lowStock") return lowStockAreaHref(orgId);
   return `/o/${id}/inventory?stock_state=OUT_OF_STOCK`;
@@ -453,7 +460,7 @@ function AreaSkeleton({ title }: { title: string }) {
 }
 
 function TodoArea({ kind, data, orgId, onRetry, retrying }: { kind: AreaKey; data: Dashboard; orgId: string; onRetry: () => void; retrying: boolean }) {
-  const block = data[kind] as Block<Area<OrderRow | StockRow | LowStockRow>> | null;
+  const block = data[kind] as Block<Area<OrderRow | StockRow | LowStockRow | PendingApprovalRow>> | null;
   if (!block) return null;
   const title = areaTitles[kind];
   if (!block.ok) {
@@ -470,6 +477,8 @@ function TodoArea({ kind, data, orgId, onRetry, retrying }: { kind: AreaKey; dat
       <AreaHead kind={kind} count={count} href={count > 0 ? areaListHref(kind, orgId) : null} />
       {rows.length === 0 ? (
         <p className="text-muted">{areaEmpty[kind]}</p>
+      ) : kind === "pendingApproval" ? (
+        <PendingApprovalTable rows={rows as PendingApprovalRow[]} orgId={orgId} />
       ) : kind === "lowStock" ? (
         <LowStockTable rows={rows as LowStockRow[]} orgId={orgId} />
       ) : kind === "outOfStock" ? (
@@ -482,6 +491,47 @@ function TodoArea({ kind, data, orgId, onRetry, retrying }: { kind: AreaKey; dat
 }
 
 const linkClass = "inline-block rounded-xs text-link underline decoration-1 underline-offset-4 hover:text-link-hover focus-visible:focus-ring";
+
+// 승인 대기 영역(2.0 I-8, SB-ERP-S09-1440-areas 2번, SB-ERP-S09-390-areas): 발주 번호(링크, S16으로) · 공급처 · 합계 · 요청자 · 요청 시각. 요청이 오래된 순이다.
+// 합계는 서버가 계산한 값이다. 768px 미만은 번호 아래에 공급처, 오른쪽에 합계와 요청 시각을 둔 두 줄 행이다.
+function PendingApprovalTable({ rows, orgId }: { rows: PendingApprovalRow[]; orgId: string }) {
+  return (
+    <Table label="승인 대기 목록">
+      <TableHeader>
+        <TableRow className="hover:bg-transparent">
+          <TableHead>발주 번호</TableHead>
+          <TableHead className="max-md:hidden">공급처</TableHead>
+          <TableHead className="num">합계</TableHead>
+          <TableHead className="max-md:hidden">요청자</TableHead>
+          <TableHead className="w-35 max-md:hidden">요청 시각</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((row) => (
+          <TableRow key={row.id} className="max-md:relative">
+            <TableCell className="max-md:py-2">
+              <a href={purchaseOrderDetailHref(orgId, row.id)} className={`${linkClass} font-mono text-mono-sm whitespace-nowrap max-md:after:absolute max-md:after:inset-0`}>
+                {row.poNo}
+              </a>
+              <span className="block max-w-60 truncate text-caption leading-4 text-muted md:hidden">{`${row.supplierName} · ${row.requestedBy}`}</span>
+            </TableCell>
+            <TableCell className="max-w-0 truncate text-default max-md:hidden" title={row.supplierName}>
+              {row.supplierName}
+            </TableCell>
+            <TableCell className="num max-md:py-2">
+              {formatWon(row.totalAmount)}
+              <KoreaTime value={row.at} style="list" className="block pt-1 text-caption leading-4 text-muted md:hidden" />
+            </TableCell>
+            <TableCell className="max-md:hidden">{row.requestedBy}</TableCell>
+            <TableCell className="text-muted tabular-nums max-md:hidden">
+              <KoreaTime value={row.at} style="list" />
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
 
 function OrderTable({ kind, rows, orgId }: { kind: "awaitingShip" | "drafts"; rows: OrderRow[]; orgId: string }) {
   const awaiting = kind === "awaitingShip";
@@ -511,7 +561,8 @@ function OrderTable({ kind, rows, orgId }: { kind: "awaitingShip" | "drafts"; ro
               </TableCell>
               {awaiting && (
                 <TableCell className="max-md:py-2">
-                  <StatusBadge status="CONFIRMED" />
+                  {/* The row names its status: 확정 or 일부 출고 (a row from before the field existed is a confirmed order). */}
+                  <StatusBadge status={row.status !== null && isStatus(row.status) ? row.status : "CONFIRMED"} />
                   <KoreaTime value={row.at} style="list" className="block pt-1 text-caption leading-4 text-muted md:hidden" />
                 </TableCell>
               )}

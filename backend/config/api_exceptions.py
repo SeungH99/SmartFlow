@@ -80,6 +80,17 @@ def handle_exception(exc, context):
         )
         return problem_response(request, "STORAGE_BUSY")
 
+    if getattr(context.get("view"), "multipart_only", False):
+        # 가져오기 뷰(계획 E2-15)만 JSON이 아니라 multipart 파일을 받으므로 두 오류의 문구가 다르다.
+        if isinstance(exc, exceptions.UnsupportedMediaType):
+            return problem_response(request, "UNSUPPORTED_MEDIA_TYPE", detail="이 경로는 multipart/form-data 파일을 받습니다.")
+        if isinstance(exc, exceptions.ParseError):
+            return problem_response(
+                request,
+                "INVALID_INPUT",
+                errors=[{"field": "/file", "message": "업로드 본문을 읽을 수 없습니다. 파일을 다시 선택해 올려 주세요."}],
+            )
+
     response = exception_handler(exc, context)
     if response is None:
         return None

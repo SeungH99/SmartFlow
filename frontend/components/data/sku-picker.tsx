@@ -52,7 +52,9 @@ import { cn } from "@/lib/utils";
 //            focus is never lost. After a mouse press on a filter or a page button the focus goes back to the search input; a
 //            keyboard press keeps it on the button; on touch (pointer: coarse) it is not moved, so the keyboard stays down
 //            (Decisions 149).
-export type SkuPickerContext = "receipt" | "order";
+// 2.0 I-6: "purchase" is the purchase order editor (ERP-S16). Like "order" it marks the products already on the document 「이미 추가됨」, and like "receipt" it shows the 판매 상태 badge, never a
+// number (a purchase order reserves no stock, so no 판매 가능 (참고) is given, SB-ERP-S16-1440-draft 4번).
+export type SkuPickerContext = "receipt" | "order" | "purchase";
 
 // What a pick hands to the form: the product and the numbers of the page it was read in, with the server's time (as_of).
 // `defaultPrice` (1.0 기능 7): the product's default selling price, which the order editor puts in a new line's unit price (null: none).
@@ -72,6 +74,7 @@ export const skuPickerWords = {
   title: "SKU 선택",
   hintReceipt: "입고할 상품을 고르세요.",
   hintOrder: "주문에 넣을 상품을 고르세요. 이미 넣은 상품은 고를 수 없습니다.",
+  hintPurchase: "발주에 넣을 상품을 고르세요. 이미 넣은 상품은 고를 수 없습니다.",
   search: "SKU 또는 상품명 검색",
   searchPlaceholder: "SKU 앞부분 또는 상품명…",
   status: "판매 상태",
@@ -81,6 +84,7 @@ export const skuPickerWords = {
   noneTitle: "선택할 수 있는 상품이 없습니다",
   noneEmpty: "이 조직에 등록된 상품이 없습니다.",
   noneAdded: "이 조직의 모든 상품이 이미 이 주문에 들어 있습니다.",
+  noneAddedPurchase: "이 조직의 모든 상품이 이미 이 발주에 들어 있습니다.",
   noResultHelp: "SKU는 앞부분부터 입력하세요. 판매 상태 필터가 결과를 줄이고 있을 수도 있습니다.",
   clear: "검색어와 필터 지우기",
   errorTitle: "상품 목록을 불러오지 못했습니다",
@@ -244,6 +248,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   const ids = { list: useId(), option: useId() };
   const optionId = (index: number) => `${ids.option}-o${index}`;
   const order = context === "order";
+  const purchase = context === "purchase";
   const Title = narrow ? SheetTitle : DialogTitle;
   const Description = narrow ? SheetDescription : DialogDescription;
   const Close = narrow ? SheetClose : DialogClose;
@@ -321,7 +326,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
   // Nothing to pick at all: no product in the organization, or (order) every product is already on the draft.
   const noProduct = settled && unfiltered && page.count === 0;
   const allAdded =
-    settled && order && unfiltered && page.count > 0 && page.nextCursor === null && page.previousCursor === null && rows.every(isAdded);
+    settled && (order || purchase) && unfiltered && page.count > 0 && page.nextCursor === null && page.previousCursor === null && rows.every(isAdded);
   const noResult = settled && !noProduct && !allAdded && rows.length === 0;
   const showRows = rows.length > 0 && !alertShown && !skeleton && !allAdded;
   const current = showRows ? Math.min(active, rows.length - 1) : -1;
@@ -423,7 +428,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
       <div className="flex shrink-0 items-start gap-4 px-6 pt-6 pb-4 max-md:pt-[calc(var(--space-2)+env(safe-area-inset-top))] max-md:pr-2 max-md:pb-2 max-md:pl-4">
         <div className="flex min-h-9 min-w-0 flex-1 flex-col justify-center max-md:min-h-11">
           <Title className="text-panel-title text-strong">{skuPickerWords.title}</Title>
-          <Description className="mt-1 text-caption text-muted">{order ? skuPickerWords.hintOrder : skuPickerWords.hintReceipt}</Description>
+          <Description className="mt-1 text-caption text-muted">{order ? skuPickerWords.hintOrder : purchase ? skuPickerWords.hintPurchase : skuPickerWords.hintReceipt}</Description>
         </div>
         <Close asChild>
           <Button variant="ghost" size="icon" aria-label="닫기">
@@ -610,7 +615,7 @@ function PickerBody({ context, addedIds, searchRef, onChoose, narrow, composing 
             {(noProduct || allAdded) && (
               <div className="flex flex-col items-start gap-2 px-6 py-8 max-md:px-4">
                 <p className="text-panel-title text-strong">{skuPickerWords.noneTitle}</p>
-                <p className="text-body text-muted">{noProduct ? skuPickerWords.noneEmpty : skuPickerWords.noneAdded}</p>
+                <p className="text-body text-muted">{noProduct ? skuPickerWords.noneEmpty : purchase ? skuPickerWords.noneAddedPurchase : skuPickerWords.noneAdded}</p>
               </div>
             )}
           </div>

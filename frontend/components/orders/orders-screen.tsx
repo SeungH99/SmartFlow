@@ -8,6 +8,7 @@ import { availableRoutes } from "@/components/app-shell/nav-model";
 import { useShell } from "@/components/app-shell/shell-context";
 import { useNarrow } from "@/components/use-narrow";
 import { BusyRegion } from "@/components/data/busy-region";
+import { ExportAlert, ExportButton, useExport } from "@/components/data/export-button";
 import { FilterBar } from "@/components/data/filter-bar";
 import { ListEmpty, ListError, ListLoading, ListNoResults } from "@/components/data/list-states";
 import { Pagination } from "@/components/data/pagination";
@@ -30,8 +31,10 @@ import {
   type ListState,
 } from "@/lib/list-query";
 import {
+  awaitingShipStatus,
   canCreateOrder,
   orderNewHref,
+  ordersExportPath,
   ordersListPath,
   ordersTotalPath,
   saveOrderReturn,
@@ -66,11 +69,16 @@ type Props = {
   initial: OrdersInitialRead;
 };
 
+// 2.0 I-4 (SB-ERP-S05-1440-external, E2-10): eight options. 「출고 대기」 is the confirmed and the partly shipped orders together (not a status of its own), 「확정」 and
+// 「일부 출고」 are each one status. Below 768px they are a select.
 const statusOptions = [
   { value: "ALL", label: "전체" },
   { value: "DRAFT", label: "초안" },
+  { value: awaitingShipStatus, label: "출고 대기" },
   { value: "CONFIRMED", label: "확정" },
+  { value: "PARTIALLY_SHIPPED", label: "일부 출고" },
   { value: "SHIPPED", label: "출고 완료" },
+  { value: "CLOSED", label: "종결" },
   { value: "CANCELLED", label: "취소됨" },
 ] as const;
 
@@ -109,7 +117,8 @@ function describeFilter(list: ListState): string {
 
 // 초기화 뒤 포커스는 필터 그룹의 눌린 버튼이다(Decisions 51). The [필터 초기화] button is gone by then, so the focus is put there.
 function focusPressedSegment() {
-  document.querySelector<HTMLElement>("[data-slot='toggle-group-item'][data-state='on']")?.focus();
+  // Below 768px the status filter is a select (2.0 I-4), which takes the focus the same way.
+  document.querySelector<HTMLElement>("[data-slot='toggle-group-item'][data-state='on'], [data-slot='filter-bar'] select")?.focus();
 }
 
 export function OrdersScreen({ initialState, initial }: Props) {
@@ -127,6 +136,12 @@ export function OrdersScreen({ initialState, initial }: Props) {
 
   // ---- the list ------------------------------------------------------------------------------------------------
   const [list, setList] = useState<ListState>(initialState);
+  // 2.0 I-10: [엑셀로 내보내기] gets the search and the status as they are now. ADMIN and SALES get the price columns; the server decides, not this screen.
+  const exporter = useExport({
+    path: ordersExportPath(orgId, role, list),
+    fallbackName: "주문.xlsx",
+    fallbackDescription: "파일을 만들지 못했습니다. 필터는 그대로입니다.",
+  });
   const apiQuery = toApiQuery(schema, list);
   const serverQuery = useRef(toApiQuery(schema, initialState));
   // The server's read failed: stay in the error state until the person retries or changes the list.
@@ -278,6 +293,16 @@ export function OrdersScreen({ initialState, initial }: Props) {
   }
 
   // ---- drawing -------------------------------------------------------------------------------------------------
+  // Until the draft page (S06) exists its address would answer with the in-shell 404, so the button waits for it (as 입고 등록).
+  const newOrderButton = (className?: string) =>
+    availableRoutes.ordersNew && canCreateOrder(role) ? (
+      <Button asChild variant="primary" className={className}>
+        <a href={orderNewHref(orgId)}>
+          <Icon icon={Plus} className="max-md:hidden" />
+          주문 초안 작성
+        </a>
+      </Button>
+    ) : null;
   const statusLabel = statusFilterLabel(list.filters.status);
   const status = busy ? (
     "주문 목록을 불러오는 중입니다"
@@ -291,20 +316,26 @@ export function OrdersScreen({ initialState, initial }: Props) {
 
   return (
     <div className="flex min-w-0 flex-col gap-6 max-md:gap-4">
+      {/* SB-ERP-S05-1440-external 2번: [엑셀로 내보내기] (보조) 다음에 [주문 초안 작성](accent, ADMIN과 SALES). 390px는 머리 아래 전폭 44px 버튼(accent가 위). */}
       <PageHead
         title="주문"
         actions={
-          // Until the draft page (S06) exists its address would answer with the in-shell 404, so the button waits for it (as 입고 등록).
-          availableRoutes.ordersNew && canCreateOrder(role) ? (
-            <Button asChild variant="primary">
-              <a href={orderNewHref(orgId)}>
-                <Icon icon={Plus} className="max-md:hidden" />
-                주문 초안 작성
-              </a>
-            </Button>
-          ) : undefined
+          narrow ? undefined : (
+            <div className="flex items-center gap-2">
+              <ExportButton state={exporter} />
+              {newOrderButton()}
+            </div>
+          )
         }
       />
+      {/* 실패 알림은 머리 바로 아래다. 390px에서는 전폭 버튼 둘보다 위다(SB-ERP-S03-390-lowstock 세 번째 그림과 같다). */}
+      <ExportAlert state={exporter} />
+      {narrow && (
+        <div className="flex flex-col gap-2">
+          {newOrderButton("w-full")}
+          <ExportButton state={exporter} className="w-full" />
+        </div>
+      )}
 
 
       <FilterBar
@@ -319,6 +350,7 @@ export function OrdersScreen({ initialState, initial }: Props) {
         segment={{
           label: "주문 상태",
           options: statusOptions,
+          narrowAsSelect: true,
           value: list.filters.status ?? "ALL",
           onChange: (next) => commit(withFilterChange(list, { filters: { status: next } })),
         }}

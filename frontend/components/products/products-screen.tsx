@@ -12,6 +12,7 @@ import { Pagination } from "@/components/data/pagination";
 import { KoreaTime } from "@/components/data/time";
 import { Icon } from "@/components/icon";
 import { useNarrow } from "@/components/use-narrow";
+import { ImportDialog } from "@/components/imports/import-dialog";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { apiFetch, type Problem } from "@/lib/api";
@@ -204,6 +205,17 @@ export function ProductsScreen({ initialState, initial }: Props) {
     setDialogOpen(true);
   }
 
+  // 엑셀로 등록(ERP-S18). 같은 대화상자 자리와 같은 되돌아갈 곳(여는 버튼)을 쓴다.
+  const [importer, setImporter] = useState<{ token: number } | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+
+  function openImport() {
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    tokens.current += 1;
+    setImporter({ token: tokens.current });
+    setImportOpen(true);
+  }
+
   function afterClose(event: Event) {
     event.preventDefault();
     const target = opener.current;
@@ -255,6 +267,12 @@ export function ProductsScreen({ initialState, initial }: Props) {
     <ListStatus label={data.count === 0 && atFirstFilter ? undefined : statusLabel} count={data.count} at={query.dataUpdatedAt} />
   ) : undefined;
 
+  const importButton = (className?: string) => (
+    <Button onClick={openImport} className={className}>
+      엑셀로 등록
+    </Button>
+  );
+
   const createButton = (className?: string) => (
     <Button variant="primary" onClick={() => openDialog("create", null)} className={className}>
       <Icon icon={Plus} className="max-md:hidden" />
@@ -264,8 +282,16 @@ export function ProductsScreen({ initialState, initial }: Props) {
 
   return (
     <div className="flex min-w-0 flex-col gap-6 max-md:gap-4">
-      <PageHead title="상품" actions={narrow ? undefined : createButton()} />
-      {narrow && createButton("w-full")}
+      <PageHead
+        title="상품"
+        actions={narrow ? undefined : <div className="flex items-center gap-2">{importButton()}{createButton()}</div>}
+      />
+      {narrow && (
+        <div className="flex flex-col gap-3">
+          {createButton("w-full")}
+          {importButton("w-full")}
+        </div>
+      )}
 
       <FilterBar
         search={{
@@ -336,6 +362,21 @@ export function ProductsScreen({ initialState, initial }: Props) {
           onOpenChange={setDialogOpen}
           onCloseAutoFocus={afterClose}
           onResult={handleResult}
+        />
+      )}
+
+      {importer && (
+        <ImportDialog
+          key={importer.token}
+          kind="products"
+          open={importOpen}
+          onOpenChange={setImportOpen}
+          onCloseAutoFocus={afterClose}
+          // 닫을 때 목록을 맨 위부터 다시 읽는다. 등록한 행은 최신 등록순으로 맨 위에 있다.
+          onImported={() => {
+            refreshList(true);
+            setImportOpen(false);
+          }}
         />
       )}
     </div>
