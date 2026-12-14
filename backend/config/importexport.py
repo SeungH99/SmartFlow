@@ -20,6 +20,7 @@ import re
 import unicodedata
 import zipfile
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import defusedxml
@@ -29,13 +30,18 @@ from django.conf import settings
 from django.core.files.uploadhandler import FileUploadHandler, StopUpload
 from django.core.files.uploadedfile import InMemoryUploadedFile
 from django.http import HttpResponse, JsonResponse
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 from rest_framework.exceptions import UnsupportedMediaType
 from rest_framework.parsers import MultiPartParser
+from rest_framework.views import APIView
 
 from config.api_exceptions import InvalidInput
+from config.pagination import _consistent_read
 from idempotency.service import DeterministicConflict, read_idempotency_key, run_idempotent
-from organizations.access import OrganizationScopedMixin
+from organizations.access import ANY_ROLE, OrganizationScopedMixin
 from organizations.models import Organization
 
 # openpyxl은 defusedxml이 있을 때만 XML을 안전하게 읽는다. 환경 변수로 꺼져 있거나 설치가 빠졌으면 앱이 뜨지 않게 한다.
@@ -580,9 +586,165 @@ def build_template(columns, widths, sheet_title):
     return buffer.getvalue()
 
 
-def xlsx_response(content, filename):
-    """xlsx 첨부 응답. 한글 파일 이름은 RFC 5987의 filename*에 담고 filename에는 ASCII 대체 이름을 둔다."""
-    response = HttpResponse(content, content_type=XLSX_CONTENT_TYPE)
-    ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename.encode("ascii", "ignore").decode()) or "download.xlsx"
-    response["Content-Disposition"] = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+def download_response(content, content_type, filename, ascii_name=None):
+    """첨부 응답. 한글 파일 이름은 RFC 5987의 filename*에 담고 filename에는 ASCII 대체 이름을 둔다(ascii_name이 없으면 filename의 ASCII 글자만 남긴다)."""
+    response = HttpResponse(content, content_type=content_type)
+    fallback = ascii_name or filename.encode("ascii", "ignore").decode()
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", fallback) or "download"
+    response["Content-Disposition"] = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
     return response
+
+
+def xlsx_response(content, filename):
+    """xlsx 첨부 응답(양식 받기)."""
+    return download_response(content, XLSX_CONTENT_TYPE, filename)
+
+
+# ---------- 파일 쓰기(내보내기, 2.0 I-10, 계획 E2-21·E2-22) ----------
+#
+# 내보내기는 목록과 같은 필터 코드로 고른 행을 한 스냅숏(_consistent_read: REPEATABLE READ, 읽기 전용)에서 읽어 한 파일로 만든다.
+# 파일의 첫 줄은 "기준 시각"이고 그 아래가 머리글이다(0행이어도 두 줄은 있다). 수식 방어는 neutralize_formula와 같은 글자를 쓴다.
+# CSV는 위험한 글자로 시작하는 문자열 칸 앞에 '를 붙이고(숫자 칸은 그대로), xlsx는 문자열 칸의 data_type을 s로 고정해 수식이 되지 못하게 한다.
+
+CSV_CONTENT_TYPE = "text/csv; charset=utf-8"
+EXPORT_FORMATS = ("xlsx", "csv")
+AS_OF_LABEL = "기준 시각"
+# 한국 시간(DST 없음). 파일 이름과 기준 시각에 쓴다.
+KOREA_TIME = timezone(timedelta(hours=9))
+EXPORT_HEADER_FILL = "E7E8EA"
+
+
+@dataclass(frozen=True)
+class ExportColumn:
+    header: str
+    kind: str  # "text", "count"(개수), "money"(원)
+    width: int = 14
+
+
+@dataclass(frozen=True)
+class ExportSource:
+    columns: tuple
+    count: int  # 파일에 들어갈 데이터 행 수(상한 검사에 쓴다)
+    rows: object  # 행(값 튜플)을 내는 반복자. 스냅숏 안에서 다 읽는다.
+
+
+def read_export_format(request):
+    """쿼리 file_format을 읽는다. 없으면 xlsx, xlsx와 csv만 받고 그 밖은 400이다(DRF의 format 쿼리와 겹치지 않게 다른 이름을 쓴다)."""
+    raw = request.query_params.get("file_format", "xlsx")
+    if raw not in EXPORT_FORMATS:
+        raise InvalidInput([{"field": "/file_format", "message": "xlsx 또는 csv를 입력하세요."}])
+    return raw
+
+
+def export_too_many_rows(count):
+    limit = settings.EXPORT_MAX_ROWS
+    return InvalidInput(
+        [
+            {
+                "field": "/rows",
+                "message": f"내보낼 행이 {limit:,}행을 넘습니다({count:,}행). 필터를 좁혀 다시 내보내세요.",
+                "code": "EXPORT_TOO_MANY_ROWS",
+            }
+        ],
+        extra={"row_count": count, "row_limit": limit},
+    )
+
+
+def format_as_of(as_of):
+    return as_of.astimezone(KOREA_TIME).strftime("%Y-%m-%d %H:%M:%S +09:00")
+
+
+def _clean_text(value):
+    """XML(xlsx)에 쓸 수 없는 제어 문자를 뺀다. CSV도 같은 글자를 빼 두 형식의 값이 같게 한다."""
+    return ILLEGAL_CHARACTERS_RE.sub("", str(value))
+
+
+def _is_number(column, value):
+    return column.kind != "text" and isinstance(value, int) and not isinstance(value, bool)
+
+
+def render_csv(columns, rows, as_of):
+    """BOM이 있는 UTF-8 CSV 바이트(한국어 엑셀이 한글을 바로 읽는다)."""
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\r\n")
+    writer.writerow([AS_OF_LABEL, format_as_of(as_of)])
+    writer.writerow([column.header for column in columns])
+    for row in rows:
+        cells = []
+        for column, value in zip(columns, row):
+            if value is None:
+                cells.append("")
+            elif _is_number(column, value):
+                cells.append(str(value))
+            else:
+                cells.append(neutralize_formula(_clean_text(value)))
+        writer.writerow(cells)
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def _text_cell(sheet, value, *, bold=False):
+    cell = WriteOnlyCell(sheet, value=_clean_text(value))
+    # =로 시작하는 값을 대입하면 openpyxl이 수식(f)으로 바꾼다. 문자열(s)로 되돌려 수식이 되지 못하게 한다.
+    cell.data_type = "s"
+    if bold:
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill("solid", fgColor=EXPORT_HEADER_FILL)
+    return cell
+
+
+def render_xlsx(columns, rows, as_of, sheet_title):
+    """write-only 모드로 쓴 xlsx 바이트(행을 메모리에 쌓지 않는다)."""
+    workbook = openpyxl.Workbook(write_only=True)
+    sheet = workbook.create_sheet(sheet_title)
+    for index, column in enumerate(columns, start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = column.width
+    sheet.freeze_panes = "A3"
+    sheet.append([_text_cell(sheet, AS_OF_LABEL, bold=True), _text_cell(sheet, format_as_of(as_of))])
+    sheet.append([_text_cell(sheet, column.header, bold=True) for column in columns])
+    for row in rows:
+        cells = []
+        for column, value in zip(columns, row):
+            if value is None:
+                cells.append(None)
+            elif _is_number(column, value):
+                cell = WriteOnlyCell(sheet, value=value)
+                cell.number_format = "#,##0"
+                cells.append(cell)
+            else:
+                cells.append(_text_cell(sheet, value))
+        sheet.append(cells)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+class ExportView(OrganizationScopedMixin, APIView):
+    """내보내기 뷰의 공통 몸통(GET). 하위 뷰는 export_source에서 목록과 같은 필터로 고른 행을 ExportSource로 준다.
+
+    읽기라서 멱등 키가 없다. 행 수 확인과 행 읽기는 한 스냅숏 안이고 기준 시각은 그 바로 앞에서 잰다.
+    """
+
+    allowed_roles = ANY_ROLE
+    sheet_title = ""
+    file_stem = ""  # 한글 파일 이름 앞부분(예: 재고 -> 재고_20261213-1405.xlsx)
+    ascii_stem = ""  # filename 대체 이름 앞부분
+
+    def export_source(self):
+        raise NotImplementedError
+
+    def get(self, request, org_id):
+        file_format = read_export_format(request)
+        as_of = datetime.now(timezone.utc)
+        with _consistent_read():
+            source = self.export_source()
+            if source.count > settings.EXPORT_MAX_ROWS:
+                raise export_too_many_rows(source.count)
+            if file_format == "csv":
+                content = render_csv(source.columns, source.rows, as_of)
+            else:
+                content = render_xlsx(source.columns, source.rows, as_of, self.sheet_title)
+        stamp = as_of.astimezone(KOREA_TIME).strftime("%Y%m%d-%H%M")
+        content_type = CSV_CONTENT_TYPE if file_format == "csv" else XLSX_CONTENT_TYPE
+        return download_response(
+            content, content_type, f"{self.file_stem}_{stamp}.{file_format}", f"{self.ascii_stem}_{stamp}.{file_format}"
+        )
