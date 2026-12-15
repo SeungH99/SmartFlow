@@ -9,12 +9,16 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 | 파일 | 역할 |
 | --- | --- |
 | `deploy/aws/skeleton.yaml` | EC2, 보안 그룹, Elastic IP, 인스턴스 역할, GitHub OIDC 배포 역할을 만드는 CloudFormation 템플릿 |
-| `deploy/nginx/prod.conf.template` | 80 → 443 리다이렉트, TLS, 모르는 Host 거부 |
-| `deploy/issue-cert.sh` | EC2에서 첫 Let's Encrypt 인증서 발급 |
+| `deploy/nginx/prod.conf.template` | ERP 호스트의 80 → 443 리다이렉트, TLS, 모르는 Host 거부 |
+| `deploy/nginx/kh/` | KnowledgeHub(KH) 호스트의 서버 블록 템플릿(80, 443). 호스트 이름이 있을 때만 쓴다 |
+| `deploy/nginx/30-kh-server.sh` | 컨테이너를 시작할 때 KH 템플릿을 설정(`conf.d/kh.conf`)으로 만든다. 인증서가 있을 때만 443 블록을 쓴다 |
+| `deploy/nginx/40-reload-certificates.sh` | 12시간마다 KH 설정을 다시 만들고 nginx 설정을 다시 읽는다 |
+| `deploy/issue-cert.sh` | EC2에서 Let's Encrypt 인증서 발급. 기본은 게이트웨이를 띄우기 전(standalone), `--webroot`는 게이트웨이가 떠 있는 상태 |
 | `deploy/deploy.sh` | 한 커밋 배포: `deploy.lock` 잠금 → DB 스냅샷 → 이미지 받기 → migrate와 기동 → smoke → `LAST_GOOD` 기록, 실패하면 되돌리기 |
 | `deploy/smoke.sh` | 배포된 스택을 바깥에서 확인 |
 | `deploy/dev-cert.sh` | 로컬과 CI용 자체 서명 인증서 |
-| `deploy/tests/test_deploy.sh` | `deploy.sh`의 순서와 되돌리기 테스트(가짜 docker와 git 사용) |
+| `deploy/tests/test_deploy.sh` | `deploy.sh`의 순서와 되돌리기, `issue-cert.sh`의 인자 처리 테스트(가짜 docker와 git 사용) |
+| `deploy/tests/test_gateway.sh` | 실제 nginx 이미지에 게이트웨이 설정을 올려 KH 호스트 설정을 확인(업스트림은 같은 이미지의 대역, `deploy/tests/gateway/`) |
 | `.github/workflows/deploy.yml` | main push의 CI가 성공하면 자동 실행(수동 실행도 가능). 이미지 빌드, 비밀값 검사, GHCR push, SSM으로 `deploy.sh` 실행 |
 | `.github/workflows/demo-reset.yml` | 매일 04:00 KST에 SSM으로 `manage.py reset_demo --yes` 실행(공개 데모 초기화) |
 
@@ -66,6 +70,8 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 | `DJANGO_ALLOWED_HOSTS` | `<호스트 이름>,127.0.0.1,backend` (`127.0.0.1`은 컨테이너 안의 상태 검사용, `backend`는 화면 서버가 내부에서 부르는 이름) |
 | `DJANGO_SECURE_COOKIES` | `1` |
 | `DJANGO_HSTS_SECONDS` | 처음에는 `300`. HTTPS가 안정된 뒤 늘립니다 |
+| `SMARTFLOW_KH_HOST` | (선택) KH 호스트 이름. 비어 있거나 없으면 게이트웨이는 ERP 호스트만 받습니다. 값을 넣는 순서는 "KnowledgeHub 호스트" 절 |
+| `SMARTFLOW_EDGE_NETWORK` | (선택) 게이트웨이와 KH가 만나는 공용 Docker 네트워크 이름. 기본값 `portfolio-edge` |
 | `DJANGO_DEBUG` | `0` |
 | `DEMO_PASSWORD` | 데모 계정 공통 비밀번호. 공개 데모라 포트폴리오 페이지에 공개하는 값이지만 저장소에는 적지 않습니다. 없으면 `reset_demo`가 실패합니다 |
 
@@ -104,7 +110,7 @@ sudo SMARTFLOW_TAG=$(sudo cat /opt/smartflow/state/LAST_GOOD) docker compose ps
 
 ### 게이트웨이 설정 확인
 
-nginx 설정 템플릿(`deploy/nginx/prod.conf.template`)은 gateway 컨테이너가 시작할 때만 설정으로 바뀝니다. 배포가 backend를 새로 만들면 gateway도 다시 시작해(`compose.yaml`의 `depends_on ... restart: true`) 새 템플릿이 반영됩니다. 반영됐는지는 SSM 세션에서 실행 중인 설정으로 확인합니다.
+nginx 설정 템플릿(`deploy/nginx/prod.conf.template`과 `deploy/nginx/kh/`)은 gateway 컨테이너가 시작할 때만 설정으로 바뀝니다(KH 설정은 12시간마다, 또는 아래 `--webroot` 발급 뒤에도 다시 만듭니다). 배포가 backend를 새로 만들면 gateway도 다시 시작해(`compose.yaml`의 `depends_on ... restart: true`) 새 템플릿이 반영됩니다. 반영됐는지는 SSM 세션에서 실행 중인 설정으로 확인합니다.
 
 ```sh
 sudo docker exec $(sudo docker ps -qf name=gateway) nginx -T | grep client_max_body_size
@@ -137,13 +143,99 @@ cd /opt/smartflow/app
 sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD) docker compose run --rm backend python manage.py reset_demo --yes'
 ```
 
+## KnowledgeHub 호스트
+
+같은 EC2의 KH 컨테이너로 가는 요청도 이 게이트웨이가 80과 443에서 받습니다. 호스트 이름(`Host`)으로 ERP와 KH를 나누고, 모르는 Host는 그대로 거부합니다. KH의 운영 구성과 배포는 KH 저장소가 맡습니다.
+
+### 공용 네트워크
+
+- 이름은 `portfolio-edge`입니다(`SMARTFLOW_EDGE_NETWORK`로 바꿀 수 있습니다). 외부(`external`) 네트워크라서 Compose가 만들거나 지우지 않습니다.
+- 만드는 쪽은 이 저장소의 `deploy/deploy.sh`입니다. `release`가 `up` 전에 네트워크가 없으면 만들고, 있으면 그대로 둡니다. 배포 스크립트 없이 직접 올릴 때는 `docker network create portfolio-edge`를 먼저 실행합니다.
+- 이 저장소에서는 게이트웨이만 이 네트워크에 붙습니다. ERP의 backend, frontend, db는 붙지 않습니다.
+- 게이트웨이를 띄우지 않는 명령(`docker compose run --rm backend ...`, 매일 도는 데모 초기화)은 이 네트워크가 없어도 실행됩니다.
+
+### KH 쪽이 맞춰야 하는 것
+
+- KH의 backend와 frontend 둘만 공용 네트워크에 붙고, 별칭은 `kh-backend`(포트 8000)와 `kh-frontend`(포트 3000)입니다. DB와 워커는 붙이지 않습니다.
+- Compose는 서비스가 붙은 모든 네트워크에 서비스 이름을 별칭으로 올립니다. KH의 서비스 이름도 `backend`, `frontend`라서 공용 네트워크에서는 이 이름이 ERP와 KH 두 주소로 풀릴 수 있습니다. 그래서 이 저장소의 게이트웨이는 ERP를 ERP 내부 네트워크(`app`)에만 있는 별칭 `erp-backend`, `erp-frontend`로 부릅니다(`compose.prod.yaml`). KH 쪽은 이 이름을 쓰지 않으면 됩니다.
+- 요청의 `Host`는 바꾸지 않고 넘깁니다. KH의 `DJANGO_ALLOWED_HOSTS`와 `DJANGO_CSRF_TRUSTED_ORIGINS`에 KH 호스트 이름(`https://<KH 호스트>`)이 들어 있어야 합니다.
+- 게이트웨이와 KH 사이의 프록시는 1단입니다. KH의 `KH_NUM_PROXIES=1`로 둡니다.
+
+게이트웨이가 KH로 넘기는 헤더는 ERP 블록과 같습니다.
+
+| 헤더 | 값 |
+| --- | --- |
+| `Host`, `X-Forwarded-Host` | 클라이언트가 보낸 `Host`(포트를 포함) |
+| `X-Forwarded-Proto` | `https` |
+| `X-Forwarded-For` | 연결한 클라이언트의 주소 하나(클라이언트가 보낸 값은 덮어씀) |
+| `X-Real-IP` | 연결한 클라이언트의 주소 |
+| `X-Forwarded-Port`, `X-Forwarded-Prefix`, `Forwarded` | 비움 |
+
+경로는 `/api/v1/`이 `kh-backend:8000`, 그 밖은 `kh-frontend:3000`입니다. 업스트림 이름은 요청 시점에 Docker의 DNS(`127.0.0.11`, 캐시 10초)로 찾습니다. 그래서 KH가 없어도 게이트웨이는 뜨고, KH가 내려가 있는 동안 KH 호스트의 요청만 502가 됩니다(ERP 호스트는 영향이 없습니다). KH를 다시 띄우면 게이트웨이를 다시 시작하지 않아도 이름 캐시가 지나는 대로(수 초) 응답합니다.
+
+### 한도와 시간
+
+값은 모두 측정 전의 잠정값입니다.
+
+| 항목 | 값 | 적용 |
+| --- | --- | --- |
+| 본문 크기 | `client_max_body_size 26m` | KH 호스트의 `/api/v1/`. 가장 큰 파일 상한(25 MiB)에 multipart 경계와 필드 여유 1 MiB를 더한 값. 질의 경로와 화면 경로는 nginx 기본값(1m) |
+| 읽기 시간 | `proxy_read_timeout 300s` | KH 호스트 전체. KH gunicorn의 `--timeout 240`보다 길어서, 앱의 시간 제한이 먼저 걸려 앱이 응답을 냄 |
+| 일반 요청 제한 | IP당 `20r/s`, `burst=100 nodelay` | KH 호스트의 모든 경로 |
+| 로그인 제한 | IP당 `30r/m`, `burst=10 nodelay` | `/api/v1/auth/login/`. 일반 제한에 더해 둘 다 걸림 |
+| 시연 로그인 제한 | IP당 `30r/m`, `burst=10 nodelay` | `/api/v1/auth/demo-login/`. 로그인과 따로 셈. 일반 제한에 더해 둘 다 걸림 |
+| 질의 경로 | `proxy_buffering off`, `gzip off` | `POST /api/v1/organizations/<조직 ID>/queries/`만(SSE) |
+
+근거:
+
+- KH 앱은 로그인과 시연 로그인을 IP당 분당 10회로 제한합니다. 앞단은 그 3배(분당 30회)로 두어 평소에는 앱의 429가 먼저 나오게 하고, 그보다 많은 요청은 gunicorn 스레드(프로세스당 8개)를 쓰기 전에 nginx가 끊습니다. burst 10은 한 번에 몰린 재시도를 받아 줍니다.
+- 일반 제한의 burst 100은 화면 첫 로드의 정적 파일 묶음과 묶음 업로드를 받아 주는 값입니다. 묶음 하나의 최대 파일 수는 50개(KH `UPLOAD_BATCH_MAX_FILES`)이고 파일마다 요청이 하나라서, 화면이 동시에 내는 요청을 더해도 100 안에 들어옵니다. 초당 20회는 한 IP의 지속 사용량보다 충분히 큽니다. KH의 묶음 상한이 50개보다 커지면 burst를 다시 정합니다.
+- 질의 경로만 버퍼링을 끄는 이유는 응답이 SSE라서 조각이 도착하는 대로 브라우저에 가야 하기 때문입니다. 지금은 압축(`gzip`)을 켜지 않았지만, 나중에 켜도 이 경로는 빠지도록 `gzip off`를 적어 둡니다.
+- 한도는 측정 전 값이라 바꿀 수 있습니다. 바꾸면 `deploy/nginx/kh/kh-https.conf.template`과 이 표를 함께 고칩니다.
+
+### nginx가 직접 내는 413과 429
+
+두 응답 모두 `Content-Type: application/problem+json`, `Cache-Control: no-store`, 화면 응답과 같은 `Strict-Transport-Security`, 그리고 `X-Request-ID`(본문 `request_id`와 같은 nginx의 `$request_id`)를 붙입니다. 본문 필드는 KH `problem_body`가 내는 것(`type`, `title`, `status`, `detail`, `code`, `request_id`, `recovery`)과 같습니다.
+
+| 상태 | `code` | 언제 | 추가 |
+| --- | --- | --- | --- |
+| 413 | `FILE_TOO_LARGE` | `/api/v1/` 요청 본문이 26 MiB를 넘음 | `next_action: REPLACE_FILE`, `type: urn:knowledgehub:problem:file-too-large` |
+| 429 | `RATE_LIMITED` | 위 요청 제한을 넘음 | `Retry-After: 10`(초), `type: urn:knowledgehub:problem:rate-limited` |
+
+`title`, `detail`, `recovery`의 문구는 KH의 `FILE_TOO_LARGE`, `RATE_LIMITED`와 같습니다. KH 앱이 낸 413과 429는 가로채지 않고 그대로 넘깁니다. KH가 이 코드의 문구나 필드를 바꾸면 `deploy/nginx/kh/kh-https.conf.template`의 `@kh_413`, `@kh_429`도 맞춥니다.
+
+### 처음 여는 순서
+
+1. 도메인 등록업체에서 KH 호스트 이름의 A 레코드를 Elastic IP로 설정합니다.
+2. EC2의 `.env`에 `SMARTFLOW_KH_HOST=<KH 호스트>`를 더합니다.
+3. 게이트웨이가 새 환경 변수로 다시 만들어지는 배포를 합니다(Deploy 워크플로 실행). `.env` 값이 바뀌면 `docker compose up`이 게이트웨이를 다시 만들고, 그때 KH의 80 블록이 생깁니다. 인증서가 아직 없으므로 443 블록은 없고, 시작 로그에 이유가 한 줄 남습니다.
+4. 게이트웨이가 떠 있는 상태에서 KH 인증서를 받습니다. DNS가 Elastic IP를 가리킨 뒤에 실행해야 합니다.
+
+   ```sh
+   cd /opt/smartflow/app
+   sudo SMARTFLOW_STATE_DIR=/opt/smartflow/state deploy/issue-cert.sh --webroot <KH 호스트>
+   ```
+
+   발급되면 게이트웨이 컨테이너에서 KH 설정을 다시 만들고 `nginx -t` 뒤에 설정을 다시 읽습니다. 게이트웨이를 찾지 못하거나 다시 읽기가 실패하면 직접 실행할 명령을 출력하고 1로 끝납니다(인증서는 이미 발급된 뒤입니다). 이 단계를 건너뛰어도 다음 12시간 주기에 게이트웨이가 새 인증서를 읽습니다.
+5. KH 저장소의 배포로 KH를 올립니다. KH가 공용 네트워크에 붙으면 게이트웨이가 이름 캐시가 지나는 대로 찾습니다.
+
+ERP 호스트의 인증서는 지금처럼 게이트웨이를 띄우기 전에 `deploy/issue-cert.sh <호스트>`로 받습니다(위 "처음 한 번 하는 준비").
+
+### 이전 커밋으로 되돌릴 때
+
+공용 네트워크에 붙는 설정은 이 변경이 들어간 커밋의 `compose.prod.yaml`에 있습니다. 이 변경 이전의 커밋으로 되돌리면(`deploy.sh`의 자동 되돌리기 포함) 게이트웨이가 공용 네트워크에서 빠지고 KH 서버 블록도 없는 설정으로 다시 만들어집니다. ERP는 그대로 동작하고, KH 호스트는 모르는 Host로 처리되어 응답하지 않습니다. 네트워크 자체와 KH 컨테이너는 그대로 남습니다. 이 변경 이후의 커밋으로 다시 배포하면 돌아옵니다.
+
 ## 인증서 갱신
 
-`certbot` 서비스가 12시간마다 갱신을 시도하고, 게이트웨이가 12시간마다 설정을 다시 읽습니다. 갱신 확인 요청(`/.well-known/acme-challenge/`)만 80 포트에서 평문으로 받습니다.
+`certbot` 서비스가 12시간마다 갱신을 시도하고, 게이트웨이가 12시간마다 KH 설정을 다시 만들고 설정을 다시 읽습니다. 갱신 대상은 ERP 호스트와 KH 호스트의 인증서 둘 다입니다(`certbot renew`가 상태 디렉터리의 인증서를 모두 확인합니다). 갱신 확인 요청(`/.well-known/acme-challenge/`)만 80 포트에서 평문으로 받습니다. 두 호스트가 같은 `acme` 폴더를 씁니다.
 
 ## 알려진 한계
 
 - DB 스냅샷은 인스턴스 디스크에만 있습니다. S3 백업은 아직 없습니다.
+- KH 호스트의 요청 한도와 시간 값은 측정 전의 잠정값입니다. ERP 호스트의 로그인 경로에는 요청 제한이 없고, 보안 헤더(CSP 등)와 정적 파일 캐시도 아직 없습니다.
+- KH 호스트의 요청 제한은 IP 단위입니다. 같은 공인 IP(회사, 학교 등 NAT 뒤)의 사용자는 한도를 함께 씁니다.
+- 게이트웨이의 ERP 업스트림 이름은 시작할 때 한 번 풀립니다. ERP의 backend나 frontend 컨테이너가 다시 만들어지면 게이트웨이도 다시 시작합니다(`compose.yaml`의 `depends_on ... restart: true`).
+- KH 컨테이너가 내려가 있는 동안 KH 호스트의 요청은 nginx 기본 502 화면입니다(problem+json이 아닙니다).
 - smoke는 로그인에 성공한 뒤의 세션 쿠키를 확인하지 않습니다. 같은 설정을 쓰는 CSRF 쿠키의 속성과, 없는 계정의 로그인 거부만 확인합니다.
 - CloudFormation 스택을 지우면 인스턴스 디스크의 DB 데이터도 사라집니다.
 - `ImageId`나 루트 볼륨(크기, 유형)을 바꾸는 업데이트는 인스턴스를 교체합니다. 옛 인스턴스는 지워지지 않고 남아 계속 과금되므로, 업데이트 전에 change set을 확인하고 교체된 뒤에는 데이터를 옮기고 직접 종료합니다.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # EC2에서 한 커밋을 배포한다. GitHub Actions가 SSM으로 실행한다(.github/workflows/deploy.yml).
 #   deploy/deploy.sh <커밋 SHA>
-# 순서: DB 스냅샷 → 코드와 이미지 받기 → migrate와 기동 → smoke → LAST_GOOD 기록.
+# 순서: DB 스냅샷 → 코드와 이미지 받기 → 공용 네트워크 확인 → migrate와 기동 → smoke → LAST_GOOD 기록.
 # 기동이나 smoke가 실패하면 LAST_GOOD 커밋으로 되돌리고 0이 아닌 코드로 끝난다.
 # DB는 되돌리지 않는다. 그래서 마이그레이션은 직전 배포의 코드와 호환돼야 한다.
 # 설정은 저장소 디렉터리의 .env에서 읽는다(deploy/README.md).
@@ -90,7 +90,17 @@ release() {
   git fetch --quiet origin &&
     git checkout --quiet --detach "$sha" &&
     SMARTFLOW_TAG=$sha docker compose pull --quiet backend frontend &&
+    ensure_edge_network &&
     SMARTFLOW_TAG=$sha docker compose up --detach --no-build --wait --wait-timeout 180
+}
+
+# gateway가 KnowledgeHub(KH)와 만나는 공용 외부 네트워크(compose.prod.yaml의 edge). 없으면 up이 실패하므로 만든다.
+# 이름은 compose와 같은 우선순위(환경 변수, .env, 기본값)로 정한다. 지우거나 바꾸지 않고 없을 때만 만든다.
+ensure_edge_network() {
+  local name=${SMARTFLOW_EDGE_NETWORK:-}
+  if [ -z "$name" ]; then name=$(setting SMARTFLOW_EDGE_NETWORK); fi
+  name=${name:-portfolio-edge}
+  docker network inspect "$name" > /dev/null 2>&1 || docker network create "$name" > /dev/null
 }
 
 # 새 커밋을 올린 뒤에만 실행한다(LAST_GOOD으로 되돌릴 때는 부르지 않는다. 옛 이미지에는 이 명령이 없을 수 있다).
