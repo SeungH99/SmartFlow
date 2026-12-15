@@ -7,7 +7,7 @@
 # - certbot이 12시간마다 인증서 갱신을 시도한다.
 # EC2에서는 SMARTFLOW_IMAGE_PREFIX와 SMARTFLOW_TAG로 GHCR 이미지를 가리킨다(deploy/README.md).
 # 서버가 재부팅돼도 서비스가 다시 뜨도록 재시작 정책을 둔다. 한 번 실행하고 끝나는 migrate는 뺀다.
-# DB 백업은 이 파일에 아직 없다.
+# DB 백업은 이 파일이 아니라 deploy/backup-db.sh가 한다(매일 S3에 올린다. deploy/README.md "DB 백업").
 
 services:
   db:

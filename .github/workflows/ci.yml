@@ -115,6 +115,9 @@ jobs:
       - name: 배포 스크립트 테스트
         run: bash deploy/tests/test_deploy.sh
 
+      - name: DB 백업 스크립트 테스트
+        run: bash deploy/tests/test_backup_db.sh
+
       # 여기부터 운영 오버라이드를 겹쳐 쓴다. backend와 migrate가 prod 타깃 이미지로 바뀌고
       # 게이트웨이가 HTTPS로 응답한다. 호스트 이름과 인증서는 CI 전용 가상 값이다.
       - name: 운영 구성 값 설정

@@ -8,15 +8,18 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 
 | 파일 | 역할 |
 | --- | --- |
-| `deploy/aws/skeleton.yaml` | EC2, 보안 그룹, Elastic IP, 인스턴스 역할, GitHub OIDC 배포 역할을 만드는 CloudFormation 템플릿 |
+| `deploy/aws/skeleton.yaml` | EC2, 보안 그룹, Elastic IP, 인스턴스 역할, DB 백업 S3 버킷, GitHub OIDC 배포 역할을 만드는 CloudFormation 템플릿 |
 | `deploy/nginx/prod.conf.template` | 80 → 443 리다이렉트, TLS, 모르는 Host 거부 |
 | `deploy/issue-cert.sh` | EC2에서 첫 Let's Encrypt 인증서 발급 |
 | `deploy/deploy.sh` | 한 커밋 배포: `deploy.lock` 잠금 → DB 스냅샷 → 이미지 받기 → migrate와 기동 → smoke → `LAST_GOOD` 기록, 실패하면 되돌리기 |
+| `deploy/backup-db.sh` | DB를 `pg_dump`로 받아 S3 버킷의 `erp/db/`에 올림: `deploy.lock` 잠금 → 덤프 → 업로드 → 올린 크기 확인 |
 | `deploy/smoke.sh` | 배포된 스택을 바깥에서 확인 |
 | `deploy/dev-cert.sh` | 로컬과 CI용 자체 서명 인증서 |
 | `deploy/tests/test_deploy.sh` | `deploy.sh`의 순서와 되돌리기 테스트(가짜 docker와 git 사용) |
+| `deploy/tests/test_backup_db.sh` | `backup-db.sh`의 성공과 실패 경로 테스트(가짜 docker, aws, flock 사용) |
 | `.github/workflows/deploy.yml` | main push의 CI가 성공하면 자동 실행(수동 실행도 가능). 이미지 빌드, 비밀값 검사, GHCR push, SSM으로 `deploy.sh` 실행 |
 | `.github/workflows/demo-reset.yml` | 매일 04:00 KST에 SSM으로 `manage.py reset_demo --yes` 실행(공개 데모 초기화) |
+| `.github/workflows/db-backup.yml` | 매일 02:30 KST(17:30 UTC)에 SSM으로 `deploy/backup-db.sh` 실행(DB 백업, 수동 실행도 가능) |
 
 ## 처음 한 번 하는 준비
 
@@ -39,6 +42,8 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
    - `ImageId`는 최신 AMI를 다시 조회하지 말고 실행 중인 인스턴스의 값(`aws ec2 describe-instances --instance-ids <ID> --query 'Reservations[].Instances[].ImageId' --output text`)을 넘깁니다. 값이 달라지면 인스턴스가 교체됩니다.
    - `aws cloudformation deploy`는 넘기지 않은 파라미터에 이전 값을 씁니다. 인스턴스 유형을 바꾸려면 `InstanceType=t3.medium`을 명시합니다. 유형만 바뀌면 교체 없이 중지 후 시작합니다.
    - 루트 볼륨 크기를 바꾸는 업데이트(이 템플릿에서는 20GB에서 30GB로)는 인스턴스를 교체합니다. 데이터를 옮기는 계획 없이 적용하지 않습니다. 실행할 때는 `--no-execute-changeset`로 change set을 먼저 만들고 Instance의 Replacement 값을 확인합니다.
+
+   백업 버킷을 더하는 업데이트는 인스턴스를 교체하지 않습니다(역할의 인라인 정책과 새 리소스만 바뀝니다). 그래도 `--no-execute-changeset`로 만든 change set에서 Instance의 Replacement가 없는지 확인한 뒤 실행합니다. 확인 방법은 "DB 백업"의 "처음 켜는 순서"에 있습니다.
 
    인스턴스의 첫 부팅 스크립트(docker, Compose, 저장소 clone)는 실패해도 스택 생성이 성공으로 끝납니다. SSM 세션에서 `/var/log/cloud-init-output.log`를 확인합니다.
 2. 도메인 등록업체에서 배포할 호스트 이름의 A 레코드를 Elastic IP로 설정합니다.
@@ -67,6 +72,8 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 | `DJANGO_SECURE_COOKIES` | `1` |
 | `DJANGO_HSTS_SECONDS` | 처음에는 `300`. HTTPS가 안정된 뒤 늘립니다 |
 | `DJANGO_DEBUG` | `0` |
+| `SMARTFLOW_BACKUP_BUCKET` | DB 백업을 올릴 S3 버킷 이름. 스택 출력 `BackupBucketName` 값입니다. 없으면 `deploy/backup-db.sh`가 실패합니다 |
+| `SMARTFLOW_BACKUP_REGION` | (선택) 버킷의 리전. `ap-southeast-2`. 있으면 `backup-db.sh`가 `AWS_DEFAULT_REGION`으로 넘깁니다 |
 | `DEMO_PASSWORD` | 데모 계정 공통 비밀번호. 공개 데모라 포트폴리오 페이지에 공개하는 값이지만 저장소에는 적지 않습니다. 없으면 `reset_demo`가 실패합니다 |
 
 `.env.example`의 값은 로컬 가상 데이터용이므로 운영에 쓰지 않습니다.
@@ -137,13 +144,89 @@ cd /opt/smartflow/app
 sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD) docker compose run --rm backend python manage.py reset_demo --yes'
 ```
 
+## DB 백업
+
+`.github/workflows/db-backup.yml`이 매일 17:30 UTC(02:30 KST)에 실행됩니다. 데모 초기화(19:00 UTC)보다 앞이라 초기화 전의 DB를 올립니다. Deploy 워크플로와 같은 Secrets(`AWS_DEPLOY_ROLE_ARN`, `DEPLOY_INSTANCE_ID`)와 OIDC 역할을 쓰고 `main`에서만 돕니다. 새 Secrets는 없습니다. SSM으로 아래 명령을 실행하고 종료 코드가 0이 아니면 작업이 실패합니다.
+
+```sh
+cd /opt/smartflow/app && deploy/backup-db.sh
+```
+
+- **무엇을 어디에 올리나:** `pg_dump --format=custom`으로 받은 DB 전체를 S3 버킷의 `erp/db/<UTC 시각>.dump`에 올립니다(예: `erp/db/20260101T173000Z.dump`). 덤프는 상태 디렉터리의 임시 파일(권한 0600)로 받고, 성공하고 크기가 0보다 클 때만 올립니다. 올린 뒤 `head-object`로 S3의 크기가 로컬 파일과 같은지 확인하고, 임시 파일은 성공하든 실패하든 지웁니다. 덤프, 업로드, 크기 확인 중 하나라도 실패하면 0이 아닌 코드로 끝나고 실패한 덤프는 올리지 않습니다.
+- **DB가 실행 중이 아니면 실패합니다.** 배포 전 스냅샷과 달리 건너뛰지 않습니다. 백업이 조용히 빠지면 안 되기 때문입니다.
+- **배포와 겹치지 않습니다.** `deploy/deploy.sh`, 데모 초기화와 같은 `deploy.lock`을 `flock -w 600`으로 잡으므로 서로 최대 10분 기다립니다. 워크플로의 `concurrency` 그룹은 `db-backup`이고 진행 중인 실행을 취소하지 않습니다.
+- **로그에는 버킷 이름이 남지 않습니다.** 저장소가 공개라서 스크립트는 객체 키와 크기만 한 줄로 출력하고, 실패 메시지에서는 버킷 이름을 가립니다.
+- **7일 보관은 버킷의 수명 주기 규칙이 지킵니다.** `erp/db/`와 `kh/db/` 접두의 객체를 만든 지 7일 뒤에 만료하고, 끝나지 않은 multipart 업로드는 1일 뒤 정리합니다. S3는 만료를 하루에 한 번쯤 비동기로 처리하므로 7일을 조금 넘겨 남을 수 있습니다. 스크립트와 인스턴스 역할은 객체를 지우지 못합니다(`s3:DeleteObject` 없음). 인스턴스가 침해돼도 지난 백업을 지울 수 없게 한 것입니다. 버전 관리는 켜지 않았습니다(켜면 이전 버전을 만료하는 규칙이 따로 필요합니다).
+- **버킷은 KnowledgeHub AI와 같이 씁니다.** KnowledgeHub AI는 같은 버킷의 `kh/` 접두를 쓰고, `kh/db/`에는 같은 7일 만료 규칙이 이미 걸려 있습니다. `kh/` 아래 다른 접두에는 만료 규칙이 없습니다.
+- **버킷은 스택을 지워도 남습니다**(`DeletionPolicy: Retain`). 필요 없어지면 객체를 비우고 직접 지웁니다.
+
+### 처음 켜는 순서
+
+1. 이 변경을 `main`에 병합하고 Deploy를 한 번 실행합니다. 서버의 저장소에 `deploy/backup-db.sh`가 있어야 합니다. 그전에는 스케줄 실행이 파일이 없어 실패합니다.
+2. CloudFormation 스택을 업데이트합니다. 먼저 change set을 만들어 인스턴스가 교체되지 않는지 확인합니다. 기존 "이미 있는 스택을 업데이트할 때" 안내와 같은 방법입니다.
+
+   ```sh
+   # 템플릿에 한글이 있으므로 Windows에서는 AWS_CLI_FILE_ENCODING=UTF-8을 먼저 설정합니다.
+   # ImageId는 실행 중인 인스턴스의 값을 넘깁니다. 나머지 파라미터는 이전 값을 씁니다.
+   aws cloudformation deploy --region ap-southeast-2 --stack-name <스택 이름> \
+     --template-file deploy/aws/skeleton.yaml --capabilities CAPABILITY_IAM \
+     --parameter-overrides ImageId=<실행 중인 인스턴스의 AMI ID> \
+     --no-execute-changeset
+
+   # change set 이름은 위 명령이 출력합니다. Instance의 Replacement가 없어야 합니다.
+   aws cloudformation describe-change-set --region ap-southeast-2 --stack-name <스택 이름> --change-set-name <change set 이름> \
+     --query 'Changes[].ResourceChange.[LogicalResourceId,Action,Replacement]' --output table
+   ```
+
+   기대하는 변경은 `BackupBucket`과 `BackupBucketPolicy`의 Add, `InstanceRole`의 Modify입니다. `Instance`가 보이면 실행하지 말고 원인을 찾습니다. 확인한 뒤 같은 명령에서 `--no-execute-changeset`만 빼고 실행하거나, 콘솔에서 change set을 실행합니다.
+3. 스택 출력의 `BackupBucketName`을 확인합니다.
+
+   ```sh
+   aws cloudformation describe-stacks --region ap-southeast-2 --stack-name <스택 이름> \
+     --query 'Stacks[0].Outputs[?OutputKey==`BackupBucketName`].OutputValue' --output text
+   ```
+4. SSM 세션에서 `/opt/smartflow/app/.env`에 `SMARTFLOW_BACKUP_BUCKET=<위에서 확인한 버킷 이름>`과 `SMARTFLOW_BACKUP_REGION=ap-southeast-2`를 더합니다. 리전을 적지 않으면 인스턴스의 AWS CLI 기본 리전 설정을 씁니다. 설정돼 있지 않으면 업로드가 실패합니다.
+5. Actions에서 DB backup을 `main`으로 수동 실행해 확인합니다. 로그에 `백업 완료: erp/db/<시각>.dump (<크기> 바이트)`가 나오면 성공입니다. 객체는 "복원"의 목록 명령으로도 볼 수 있습니다.
+
+수동 실행은 Actions의 DB backup(`workflow_dispatch`)이나, SSM 세션에서 `cd /opt/smartflow/app && sudo deploy/backup-db.sh`입니다.
+
+### 복원
+
+복원은 운영 DB를 덮어쓰는 수동 작업입니다. 복원 연습은 자동으로 하지 않습니다. 필요할 때만 SSM 세션에서 root 셸(`sudo -i`)을 열어 실행합니다. 먼저 지금 상태의 백업을 한 번 더 받아 둡니다(`cd /opt/smartflow/app && deploy/backup-db.sh`).
+
+```sh
+sudo -i
+cd /opt/smartflow/app
+
+# 1. 객체 목록을 봅니다. 파일 이름의 시각이 UTC 백업 시각입니다.
+aws s3 ls s3://<버킷 이름>/erp/db/ --region ap-southeast-2
+
+# 2. 복원할 객체를 상태 디렉터리로 내려받고, 덤프 파일이 읽히는지 확인합니다.
+aws s3 cp s3://<버킷 이름>/erp/db/<시각>.dump /opt/smartflow/state/restore.dump --region ap-southeast-2
+docker compose exec -T db pg_restore --list < /opt/smartflow/state/restore.dump | head
+
+# 3. backend를 멈춥니다. DB에 붙은 연결이 있으면 --clean이 실패합니다.
+#    docker compose 명령에는 배포한 이미지의 태그를 함께 줍니다("배포와 되돌리기" 참고).
+export SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD)
+docker compose stop backend
+
+# 4. 복원합니다. --clean --if-exists는 덤프에 있는 객체를 지우고 다시 만듭니다.
+docker compose exec -T db sh -c 'pg_restore --clean --if-exists --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < /opt/smartflow/state/restore.dump
+
+# 5. backend를 다시 올리고, 내려받은 파일을 지우고, root 셸에서 나옵니다.
+docker compose up --detach --no-build --wait backend
+rm /opt/smartflow/state/restore.dump
+exit
+```
+
 ## 인증서 갱신
 
 `certbot` 서비스가 12시간마다 갱신을 시도하고, 게이트웨이가 12시간마다 설정을 다시 읽습니다. 갱신 확인 요청(`/.well-known/acme-challenge/`)만 80 포트에서 평문으로 받습니다.
 
 ## 알려진 한계
 
-- DB 스냅샷은 인스턴스 디스크에만 있습니다. S3 백업은 아직 없습니다.
+- 배포 전 DB 스냅샷은 인스턴스 디스크에만 있습니다(최근 5개). 하루 한 번의 S3 백업("DB 백업")은 7일치만 남습니다. 백업을 더 자주 하거나 더 오래 두려면 워크플로의 시각과 버킷의 수명 주기 규칙을 바꿔야 합니다.
+- 백업 복원 연습은 자동으로 하지 않습니다. 백업이 실제로 복원되는지는 사람이 확인해야 하고, 복원은 운영 DB를 덮어쓰는 수동 작업입니다. 스크립트는 올린 객체의 크기만 확인하고 덤프의 내용은 검증하지 않습니다.
 - smoke는 로그인에 성공한 뒤의 세션 쿠키를 확인하지 않습니다. 같은 설정을 쓰는 CSRF 쿠키의 속성과, 없는 계정의 로그인 거부만 확인합니다.
 - CloudFormation 스택을 지우면 인스턴스 디스크의 DB 데이터도 사라집니다.
 - `ImageId`나 루트 볼륨(크기, 유형)을 바꾸는 업데이트는 인스턴스를 교체합니다. 옛 인스턴스는 지워지지 않고 남아 계속 과금되므로, 업데이트 전에 change set을 확인하고 교체된 뒤에는 데이터를 옮기고 직접 종료합니다.
