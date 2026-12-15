@@ -19,7 +19,7 @@ setup() {
   touch "$work/stub/db_running"
 
   # 받은 인자 전체를 calls 파일에 적는다. ps는 DB 컨테이너가 있을 때만 ID를 돌려준다.
-  # exec는 덤프 내용을 표준 출력으로 내고, pg_restore --list는 표준 입력을 list_input에 저장한 뒤 list_fails 파일이 있으면 잘린 덤프처럼 실패한다.
+  # exec는 덤프 내용을 표준 출력으로 내고, pg_restore --file=/dev/null은 표준 입력을 restore_input에 저장한 뒤 restore_fails 파일이 있으면 잘린 덤프처럼 실패한다.
   cat > "$work/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB/calls"
@@ -28,8 +28,8 @@ case "$2" in
     if [ -f "$STUB/db_running" ]; then echo db-container; fi ;;
   exec)
     if [ "$5" = pg_restore ]; then
-      cat > "$STUB/list_input"
-      if [ -f "$STUB/list_fails" ]; then
+      cat > "$STUB/restore_input"
+      if [ -f "$STUB/restore_fails" ]; then
         echo "pg_restore: error: unexpected end of file" >&2
         exit 1
       fi
@@ -115,8 +115,8 @@ key=$(uploaded_key)
 check "성공: 객체 키는 erp/db/<UTC 시각>.dump" "$(printf '%s' "$key" | grep -cE '^erp/db/[0-9]{8}T[0-9]{6}Z\.dump$')" 1
 check "성공: 올리기 대상 버킷" "$(grep -c "^aws s3 cp .* s3://$bucket/$key " "$work/stub/calls")" 1
 check "성공: 올린 뒤 같은 키를 head-object로 확인" "$(grep -c "^aws s3api head-object --bucket $bucket --key $key " "$work/stub/calls")" 1
-check "성공: 호출 순서와 인자(확인 → 덤프 → 목차 → 올리기 → 확인)" "$(calls | sed -E 's#s3://[^ ]*#s3://B/K#; s#--key [^ ]*#--key K#; s#cp [^ ]*#cp F#; s/ region=[^;]*//g')" "docker compose ps --quiet --status running db;docker compose exec -T db sh -c pg_dump --format=custom -U \"\$POSTGRES_USER\" \"\$POSTGRES_DB\";docker compose exec -T db pg_restore --list;aws s3 cp F s3://B/K --only-show-errors;aws s3api head-object --bucket $bucket --key K --query ContentLength --output text;"
-check "성공: 목차 확인에 덤프 파일을 표준 입력으로 넘김" "$(cat "$work/stub/list_input")" "pg_dump custom format data"
+check "성공: 호출 순서와 인자(확인 → 덤프 → 전체 읽기 → 올리기 → 확인)" "$(calls | sed -E 's#s3://[^ ]*#s3://B/K#; s#--key [^ ]*#--key K#; s#cp [^ ]*#cp F#; s/ region=[^;]*//g')" "docker compose ps --quiet --status running db;docker compose exec -T db sh -c pg_dump --format=custom -U \"\$POSTGRES_USER\" \"\$POSTGRES_DB\";docker compose exec -T db pg_restore --file=/dev/null;aws s3 cp F s3://B/K --only-show-errors;aws s3api head-object --bucket $bucket --key K --query ContentLength --output text;"
+check "성공: 덤프 전체 읽기 확인에 덤프 파일을 표준 입력으로 넘김" "$(cat "$work/stub/restore_input")" "pg_dump custom format data"
 check "성공: 올린 파일은 덤프 내용 그대로" "$(cat "$work/stub/uploaded")" "pg_dump custom format data"
 check "성공: 올린 파일은 상태 디렉터리 아래에 있었음" "$(case "$(cat "$work/stub/uploaded_from")" in "$work/state"/*) echo yes ;; *) echo no ;; esac)" yes
 check "성공: 임시 파일을 남기지 않음" "$(leftovers)" 0
@@ -144,12 +144,12 @@ setup
 touch "$work/stub/dump_empty"
 check_failed "빈 덤프: 0이 아닌 종료 코드" "$(backup)"
 check "빈 덤프: 올리지 않음" "$(aws_calls)" 0
-check "빈 덤프: 목차 확인까지 가지 않음" "$(grep -c pg_restore "$work/stub/calls" || true)" 0
+check "빈 덤프: 전체 읽기 확인까지 가지 않음" "$(grep -c pg_restore "$work/stub/calls" || true)" 0
 check "빈 덤프: 임시 파일을 남기지 않음" "$(leftovers)" 0
 
-# 잘린 덤프(크기는 0보다 크지만 pg_restore --list가 목차를 못 읽음)
+# 잘린 덤프(크기는 0보다 크지만 pg_restore가 끝까지 읽지 못함)
 setup
-touch "$work/stub/list_fails"
+touch "$work/stub/restore_fails"
 check_failed "잘린 덤프: 0이 아닌 종료 코드" "$(backup)"
 check "잘린 덤프: 올리지 않음" "$(aws_calls)" 0
 check "잘린 덤프: 임시 파일을 남기지 않음" "$(leftovers)" 0

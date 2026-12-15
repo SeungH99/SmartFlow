@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ERP DB를 pg_dump(custom 형식)로 받아 S3에 올린다. GitHub Actions가 SSM으로 실행한다(.github/workflows/db-backup.yml).
 #   deploy/backup-db.sh
-# 순서: deploy.lock 잠금 → DB 실행 확인 → 덤프(임시 파일) → 크기 확인 → pg_restore --list로 목차 확인 → 업로드 → head-object로 올린 크기 확인.
-# 목차 확인은 디스크가 차서 잘린 덤프를 거른다. 목차만 읽을 뿐 복원해 보지는 않는다.
+# 순서: deploy.lock 잠금 → DB 실행 확인 → 덤프(임시 파일) → 크기 확인 → pg_restore로 덤프 전체 읽기 확인 → 업로드 → head-object로 올린 크기 확인.
+# 전체 읽기 확인은 디스크가 차서 끝이 잘린 덤프를 거른다. 덤프 전체가 읽히는지만 보고 DB에 복원해 보지는 않는다.
+# custom 형식은 목차가 앞에 있어서 pg_restore --list는 뒤가 잘린 덤프도 통과시킨다. 그래서 --file=/dev/null로 끝까지 읽는다.
 # 객체 키는 erp/db/<UTC 시각>.dump다. 덤프나 업로드가 실패하면 0이 아닌 코드로 끝나고, 실패한 덤프는 올리지 않는다.
 # 배포 전 스냅샷(deploy.sh)과 달리 DB가 실행 중이 아니면 건너뛰지 않고 실패한다. 백업이 조용히 빠지면 안 된다.
 # 보관 기간(7일)은 이 스크립트가 아니라 버킷의 수명 주기 규칙이 지킨다. 이 스크립트는 지우지 않는다.
@@ -58,9 +59,9 @@ main() {
     echo "덤프가 비어 있다. 올리지 않는다." >&2
     return 1
   fi
-  # 아카이브의 목차가 읽히는지 확인한다. 끝이 잘린 덤프는 여기서 실패한다. pg_restore의 표준 오류는 그대로 보여 준다.
-  if ! docker compose exec -T db pg_restore --list < "$tmp_file" > /dev/null; then
-    echo "덤프의 목차를 읽지 못했다. 올리지 않는다." >&2
+  # 아카이브 전체를 읽어 SQL로 바꾼 결과를 버린다(DB에는 쓰지 않는다). 끝이 잘린 덤프는 여기서 실패한다. pg_restore의 표준 오류는 그대로 보여 준다.
+  if ! docker compose exec -T db pg_restore --file=/dev/null < "$tmp_file" > /dev/null; then
+    echo "덤프를 끝까지 읽지 못했다. 올리지 않는다." >&2
     return 1
   fi
 
