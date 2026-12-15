@@ -23,7 +23,7 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 | `deploy/tests/test_gateway.sh` | 실제 nginx 이미지에 게이트웨이 설정을 올려 KH 호스트 설정과 ERP 호스트의 요청 제한, 보안 헤더를 확인(업스트림은 같은 이미지의 대역, `deploy/tests/gateway/`) |
 | `.github/workflows/deploy.yml` | main push의 CI가 성공하면 자동 실행(수동 실행도 가능). 이미지 빌드, 비밀값 검사, GHCR push, SSM으로 `deploy.sh` 실행 |
 | `.github/workflows/demo-reset.yml` | 매일 04:00 KST에 SSM으로 `manage.py reset_demo --yes` 실행(공개 데모 초기화) |
-| `.github/workflows/db-backup.yml` | 매일 02:30 KST(17:30 UTC)에 SSM으로 `deploy/backup-db.sh` 실행(DB 백업, 수동 실행도 가능) |
+| `.github/workflows/db-backup.yml` | 매일 01:30 KST(16:30 UTC)에 SSM으로 `deploy/backup-db.sh` 실행(DB 백업, 수동 실행도 가능) |
 
 ## 처음 한 번 하는 준비
 
@@ -152,7 +152,7 @@ sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$
 
 ## DB 백업
 
-`.github/workflows/db-backup.yml`이 매일 17:30 UTC(02:30 KST)에 실행됩니다. 데모 초기화(19:00 UTC)보다 앞이라 초기화 전의 DB를 올립니다. Deploy 워크플로와 같은 Secrets(`AWS_DEPLOY_ROLE_ARN`, `DEPLOY_INSTANCE_ID`)와 OIDC 역할을 쓰고 `main`에서만 돕니다. 새 Secrets는 없습니다. SSM으로 아래 명령을 실행하고 종료 코드가 0이 아니면 작업이 실패합니다.
+`.github/workflows/db-backup.yml`이 매일 16:30 UTC(01:30 KST)에 실행됩니다. 데모 초기화(19:00 UTC)보다 앞이라 초기화 전의 DB를 올립니다. 같은 EC2에서 도는 KnowledgeHub의 백업(17:30 UTC)과는 한 시간 띄웠습니다. GitHub의 예약 실행은 늦게 시작할 수 있어 간격을 넉넉히 둡니다. Deploy 워크플로와 같은 Secrets(`AWS_DEPLOY_ROLE_ARN`, `DEPLOY_INSTANCE_ID`)와 OIDC 역할을 쓰고 `main`에서만 돕니다. 새 Secrets는 없습니다. SSM으로 아래 명령을 실행하고 종료 코드가 0이 아니면 작업이 실패합니다.
 
 ```sh
 cd /opt/smartflow/app && deploy/backup-db.sh

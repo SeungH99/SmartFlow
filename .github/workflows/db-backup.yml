@@ -1,6 +1,7 @@
 name: DB backup
 
-# ERP DB를 매일 한 번 S3에 올린다(이슈 #119). 17:30 UTC는 02:30 KST이고 데모 초기화(19:00 UTC)보다 앞이다.
+# ERP DB를 매일 한 번 S3에 올린다(이슈 #119). 16:30 UTC는 01:30 KST이고 데모 초기화(19:00 UTC)보다 앞이다.
+# 같은 EC2에서 도는 KnowledgeHub의 백업(17:30 UTC)과 겹치지 않게 한 시간 띄운다. 예약 실행은 늦게 시작할 수 있다.
 # SSM으로 EC2에서 deploy/backup-db.sh를 실행한다. 스크립트가 pg_dump(custom 형식)를 받아 버킷의 erp/db/ 아래에 올린다.
 # 보관 7일은 이 워크플로가 아니라 버킷의 수명 주기 규칙이 지킨다(deploy/aws/skeleton.yaml).
 # 필요한 저장소 Secrets는 deploy.yml과 같다: AWS_DEPLOY_ROLE_ARN, DEPLOY_INSTANCE_ID(deploy/README.md "DB 백업").
@@ -8,7 +9,7 @@ name: DB backup
 # 장기 AWS 키는 쓰지 않는다. GitHub OIDC 토큰으로 역할을 잠시 맡는다.
 on:
   schedule:
-    - cron: "30 17 * * *"
+    - cron: "30 16 * * *"
   workflow_dispatch:
 
 permissions:
