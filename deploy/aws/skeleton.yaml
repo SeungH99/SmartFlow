@@ -107,7 +107,8 @@ Resources:
 
   # 인스턴스가 SSM에 등록되어 Run Command와 Session Manager를 받게 한다.
   # 권한은 AmazonSSMManagedInstanceCore와 백업 버킷의 올리기, 내려받기, 목록이다(인라인 정책 BackupBucketAccess).
-  # s3:DeleteObject는 주지 않는다. 인스턴스가 침해돼도 지난 백업을 지우지 못하게 하고, 만료는 버킷의 수명 주기 규칙이 맡는다.
+  # s3:DeleteObject는 주지 않는다. 인스턴스에서는 백업을 지울 수 없고, 만료는 버킷의 수명 주기 규칙이 맡는다.
+  # 다만 s3:PutObject로 같은 키를 덮어쓸 수는 있다. 버전 관리가 꺼져 있어 덮어쓴 내용은 되돌릴 수 없다.
   # 객체 권한은 버킷 전체(/*)에 준다. 이 버킷은 백업 전용이고 KnowledgeHub AI도 kh/ 접두로 쓴다.
   InstanceRole:
     Type: AWS::IAM::Role
@@ -148,7 +149,8 @@ Resources:
   # 스택을 지워도 버킷과 백업은 남는다(DeletionPolicy와 UpdateReplacePolicy가 Retain).
   # 필요 없으면 객체를 비운 뒤 버킷을 직접 지운다.
   # 보관 기간은 수명 주기 규칙이 지킨다. 객체를 만든 지 7일 뒤에 만료한다. 만료는 하루에 한 번쯤 비동기로 처리돼서
-  # 7일을 조금 넘겨 남을 수 있다. erp/db/는 ERP, kh/db/는 같은 인스턴스에 올리는 KnowledgeHub AI가 쓰는 접두다.
+  # 7일을 조금 넘겨 남을 수 있다. erp/db/는 ERP가 쓰는 접두다.
+  # kh/는 같은 인스턴스에 올리는 KnowledgeHub AI가 쓰는 접두다(DB는 kh/db/, 원본 문서 묶음은 kh/originals/). kh/ 아래 전체에 같은 만료를 건다.
   # 끝나지 않은 multipart 업로드는 접두와 관계없이 1일 뒤 정리한다.
   # 버전 관리는 켜지 않는다(CloudFormation 템플릿 작성 기본값과 다른 점). 켜면 만료가 삭제 표시만 남기고 이전 버전은 그대로 있어서
   # 이전 버전을 지우는 규칙(NoncurrentVersionExpiration)이 따로 필요하다. 7일 보관을 만료 규칙 하나로 지키려고 끈다.
@@ -173,9 +175,9 @@ Resources:
             Status: Enabled
             Prefix: erp/db/
             ExpirationInDays: 7
-          - Id: ExpireKhDb
+          - Id: ExpireKh
             Status: Enabled
-            Prefix: kh/db/
+            Prefix: kh/
             ExpirationInDays: 7
           - Id: AbortIncompleteMultipartUpload
             Status: Enabled
