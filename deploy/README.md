@@ -9,7 +9,7 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 | 파일 | 역할 |
 | --- | --- |
 | `deploy/aws/skeleton.yaml` | EC2, 보안 그룹, Elastic IP, 인스턴스 역할, GitHub OIDC 배포 역할을 만드는 CloudFormation 템플릿 |
-| `deploy/nginx/prod.conf.template` | ERP 호스트의 80 → 443 리다이렉트, TLS, 모르는 Host 거부 |
+| `deploy/nginx/prod.conf.template` | ERP 호스트의 80 → 443 리다이렉트, TLS, 모르는 Host 거부, 로그인 경로의 요청 제한, 화면 응답의 고정 보안 헤더 |
 | `deploy/nginx/kh/` | KnowledgeHub(KH) 호스트의 서버 블록 템플릿(80, 443). 호스트 이름이 있을 때만 쓴다 |
 | `deploy/nginx/30-kh-server.sh` | 컨테이너를 시작할 때 KH 템플릿을 설정(`conf.d/kh.conf`)으로 만든다. 인증서가 있을 때만 443 블록을 쓴다 |
 | `deploy/nginx/40-reload-certificates.sh` | 12시간마다 KH 설정을 다시 만들고 nginx 설정을 다시 읽는다 |
@@ -18,7 +18,7 @@ EC2 한 대에서 Docker Compose로 `compose.yaml`과 `compose.prod.yaml`을 겹
 | `deploy/smoke.sh` | 배포된 스택을 바깥에서 확인 |
 | `deploy/dev-cert.sh` | 로컬과 CI용 자체 서명 인증서 |
 | `deploy/tests/test_deploy.sh` | `deploy.sh`의 순서와 되돌리기, `issue-cert.sh`의 인자 처리 테스트(가짜 docker와 git 사용) |
-| `deploy/tests/test_gateway.sh` | 실제 nginx 이미지에 게이트웨이 설정을 올려 KH 호스트 설정을 확인(업스트림은 같은 이미지의 대역, `deploy/tests/gateway/`) |
+| `deploy/tests/test_gateway.sh` | 실제 nginx 이미지에 게이트웨이 설정을 올려 KH 호스트 설정과 ERP 호스트의 요청 제한, 보안 헤더를 확인(업스트림은 같은 이미지의 대역, `deploy/tests/gateway/`) |
 | `.github/workflows/deploy.yml` | main push의 CI가 성공하면 자동 실행(수동 실행도 가능). 이미지 빌드, 비밀값 검사, GHCR push, SSM으로 `deploy.sh` 실행 |
 | `.github/workflows/demo-reset.yml` | 매일 04:00 KST에 SSM으로 `manage.py reset_demo --yes` 실행(공개 데모 초기화) |
 
@@ -143,6 +143,35 @@ cd /opt/smartflow/app
 sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD) docker compose run --rm backend python manage.py reset_demo --yes'
 ```
 
+## ERP 호스트
+
+ERP 호스트의 443 서버 블록(`deploy/nginx/prod.conf.template`)이 아래를 맡습니다. 로컬 개발용 게이트웨이(`deploy/nginx/default.conf`)에는 요청 제한도 보안 헤더도 없습니다. E2E가 한 IP에서 로그인을 되풀이하기 때문입니다.
+
+### 로그인 요청 제한
+
+| 항목 | 값 | 적용 |
+| --- | --- | --- |
+| 로그인 제한 | IP당 `30r/m`, `burst=10 nodelay`, 존 `erp_login` | `/api/v1/auth/login/`만. 다른 API와 화면 경로에는 제한이 없음 |
+
+- 사람은 비밀번호를 분당 몇 번 칩니다. 분당 30회와 burst 10은 그보다 훨씬 넉넉해서 정상 사용은 걸리지 않고, 비밀번호 무차별 대입은 느려집니다. 값은 KH 호스트의 로그인 제한과 같습니다.
+- 값은 측정 전의 잠정값입니다. 바꾸면 `deploy/nginx/prod.conf.template`과 이 절을 함께 고칩니다.
+- 존 이름은 KH의 `kh_*`와 겹치지 않게 `erp_`로 시작합니다. 같은 IP가 ERP와 KH를 쓰더라도 한도는 따로 셉니다.
+- `limit_req_status 429`와 `error_page 429 @erp_429`는 server 수준에 한 번만 적습니다. location 안에 `error_page`를 하나라도 적으면 server 수준의 것이 상속되지 않아 그 location의 429가 nginx 기본 HTML이 되므로, location 안에는 적지 않습니다.
+- 한도를 넘으면 nginx가 직접 429를 냅니다. `Content-Type: application/problem+json`, `Cache-Control: no-store`, `Retry-After: 10`(초), 화면 응답과 같은 `Strict-Transport-Security`, `X-Request-ID`(본문 `request_id`와 같은 nginx의 `$request_id`, 하이픈 없는 32자 16진수)를 붙입니다. 본문은 ERP `problem_response`와 같은 필드(`type`, `title`, `status`, `detail`, `code`, `request_id`, `recovery`)이고 `code`는 `RATE_LIMITED`, `type`은 `urn:smartflow:problem:rate-limited`입니다. `title`, `detail`, `recovery`의 문구는 `backend/config/problems.py`의 `RATE_LIMITED`와 같습니다(`frontend/tests/api.test.mjs`가 두 곳이 같은지 확인합니다). 문구를 바꾸면 `@erp_429`도 함께 바꿉니다.
+- 로그인 화면은 이 429를 비밀번호 오류와 따로 다룹니다. 서버의 `title`, `detail`, `recovery`를 그대로 보이고 입력한 계정과 비밀번호는 지우지 않습니다.
+- 앱이 낸 429는 가로채지 않습니다(`proxy_intercept_errors`를 켜지 않습니다).
+
+### 화면 응답의 보안 헤더
+
+- `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `X-Frame-Options: DENY`는 화면 경로(`location /`)의 응답에 nginx가 `always`로 붙입니다. `add_header`는 location에 하나라도 적으면 바깥 수준의 것이 상속되지 않으므로 HSTS와 같은 location에 모두 적습니다. API(`/api/v1/`) 응답의 같은 종류 헤더는 Django가 붙이므로 nginx는 붙이지 않습니다.
+- Content-Security-Policy는 nginx가 아니라 Next.js의 `frontend/proxy.ts`가 화면 응답마다 붙입니다. Next의 인라인 스크립트에 요청마다 다른 nonce가 필요한데 nginx는 그 값을 알 수 없고, nonce는 Next가 렌더링할 때 요청 헤더의 CSP에서 읽어 스크립트에 붙입니다. 정책은 `frontend/lib/csp.ts`가 만들고 `script-src 'self' 'nonce-<값>' 'strict-dynamic'`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' blob: data:`, `connect-src 'self'`, `frame-ancestors 'none'` 등을 둡니다. 개발 서버(`next dev`)에서만 `script-src`에 `'unsafe-eval'`이 더해집니다. `upgrade-insecure-requests`는 두지 않습니다(로컬 스택과 E2E가 평문 http로 돕니다).
+- nonce는 동적으로 그린 화면에만 붙으므로 모든 화면이 요청마다 그려져야 합니다. 루트 레이아웃이 쿠키를 읽어 지금은 그렇습니다(빌드 출력에서 모든 라우트가 동적(`ƒ`)입니다). 쿠키나 헤더를 읽지 않는 정적 화면을 더하면 그 화면은 nonce 없이 나가 스크립트가 막힙니다.
+- `/api`, `/healthz`, `/_next/static`, `/_next/image`, `favicon.ico`와 미리 가져오기 요청에는 CSP를 붙이지 않습니다(`proxy.ts`의 `matcher`).
+
+### 정적 파일 캐시
+
+`/_next/static/` 파일은 Next가 `Cache-Control: public, max-age=31536000, immutable`로 내보냅니다(파일 이름에 내용 해시가 들어 있습니다). nginx는 이 헤더를 그대로 넘기고 따로 캐시 설정을 두지 않습니다. `frontend/tests/e2e/a29-csp.spec.ts`가 이 헤더를 확인합니다.
+
 ## KnowledgeHub 호스트
 
 같은 EC2의 KH 컨테이너로 가는 요청도 이 게이트웨이가 80과 443에서 받습니다. 호스트 이름(`Host`)으로 ERP와 KH를 나누고, 모르는 Host는 그대로 거부합니다. KH의 운영 구성과 배포는 KH 저장소가 맡습니다.
@@ -252,8 +281,10 @@ ERP 호스트의 인증서는 지금처럼 게이트웨이를 띄우기 전에 `
 ## 알려진 한계
 
 - DB 스냅샷은 인스턴스 디스크에만 있습니다. S3 백업은 아직 없습니다.
-- KH 호스트의 요청 한도와 시간 값은 측정 전의 잠정값입니다. ERP 호스트의 로그인 경로에는 요청 제한이 없고, 보안 헤더(CSP 등)와 정적 파일 캐시도 아직 없습니다.
-- KH 호스트의 요청 제한은 IP 단위입니다. 같은 공인 IP(회사, 학교 등 NAT 뒤)의 사용자는 한도를 함께 씁니다.
+- KH 호스트의 요청 한도와 시간 값, ERP 호스트의 로그인 한도는 측정 전의 잠정값입니다.
+- KH 호스트의 요청 제한과 ERP 호스트의 로그인 제한은 IP 단위입니다. 같은 공인 IP(회사, 학교 등 NAT 뒤)의 사용자는 한도를 함께 씁니다. ERP 로그인은 분당 30회(burst 10)라서, 한 IP에서 로그인이 한꺼번에 몰리는 행사나 교육에서는 429가 날 수 있습니다.
+- ERP 화면의 CSP는 `style-src`에 `'unsafe-inline'`을 둡니다. React가 `style` 속성을 쓰고 Radix가 스타일을 넣기 때문이며, nonce를 `style-src`에 두면 브라우저가 `'unsafe-inline'`을 무시해 이들이 막힙니다. 스크립트는 nonce와 `'strict-dynamic'`으로만 실행되지만, 스타일 주입은 막지 못합니다.
+- ERP 화면의 CSP는 Next.js가 붙이므로 화면 서버(frontend 컨테이너)를 거치지 않고 nginx가 직접 내는 응답(429, 502 등)에는 붙지 않습니다.
 - 게이트웨이의 ERP 업스트림 이름은 시작할 때 한 번 풀립니다. ERP의 backend나 frontend 컨테이너가 다시 만들어지면 게이트웨이도 다시 시작합니다(`compose.yaml`의 `depends_on ... restart: true`).
 - KH 컨테이너가 내려가 있는 동안 KH 호스트의 요청은 nginx 기본 502 화면입니다(problem+json이 아닙니다).
 - `SMARTFLOW_KH_HOST` 값이나 KH 인증서가 잘못되면 게이트웨이는 ERP만 받고 뜨며, KH 호스트가 응답하지 않는 이유는 시작 로그에서 확인합니다("KH 설정이 잘못됐을 때"). 이 경우 배포 smoke는 ERP 호스트만 확인하므로 통과합니다.
