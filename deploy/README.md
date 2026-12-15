@@ -192,32 +192,53 @@ cd /opt/smartflow/app && deploy/backup-db.sh
 
 ### 복원
 
-복원은 운영 DB를 덮어쓰는 수동 작업입니다. 복원 연습은 자동으로 하지 않습니다. 필요할 때만 SSM 세션에서 root 셸(`sudo -i`)을 열어 실행합니다. 먼저 지금 상태의 백업을 한 번 더 받아 둡니다(`cd /opt/smartflow/app && deploy/backup-db.sh`).
+복원은 운영 DB를 백업 시점의 내용으로 바꾸는 수동 작업입니다. 백업 뒤에 생긴 데이터는 사라집니다. 복원 연습은 자동으로 하지 않습니다. 필요할 때만 SSM 세션에서 root 셸(`sudo -i`)을 열어 실행합니다.
+
+덤프를 새 DB에 먼저 복원하고, 성공했을 때만 운영 DB와 이름을 바꿔 끼웁니다. 복원이 실패하면 운영 DB는 그대로이고, 끼운 뒤에도 이전 DB가 `<DB 이름>_before_restore`로 남아 되돌릴 수 있습니다. 운영 DB 위에 바로 `pg_restore --clean`을 하지 않습니다. 백업 뒤에 배포된 마이그레이션이 만든 표가 있으면 일부만 지워진 채 실패하고, 마이그레이션 기록과 실제 표가 어긋난 DB가 남습니다.
+
+새 DB를 만드는 동안 DB가 쓰는 디스크가 잠시 두 배가 됩니다.
 
 ```sh
 sudo -i
 cd /opt/smartflow/app
 
-# 1. 객체 목록을 봅니다. 파일 이름의 시각이 UTC 백업 시각입니다.
+# 1. 지금 상태를 한 번 더 백업합니다. 2단계보다 먼저 합니다(이 스크립트도 같은 잠금을 잡습니다).
+deploy/backup-db.sh
+
+# 2. 배포, 데모 초기화, 예약 백업이 끼어들지 않게 잠급니다. 이 셸에서 나가면(exit) 풀립니다.
+exec 9> /opt/smartflow/state/deploy.lock
+flock -w 600 9
+
+# 3. 객체 목록을 보고(파일 이름의 시각이 UTC 백업 시각입니다) 복원할 객체를 내려받습니다.
+#    내려받은 덤프 전체가 읽히는지 확인합니다. 0이 아닌 코드로 끝나면 다른 객체를 고릅니다.
 aws s3 ls s3://<버킷 이름>/erp/db/ --region ap-southeast-2
-
-# 2. 복원할 객체를 상태 디렉터리로 내려받고, 덤프 파일이 읽히는지 확인합니다.
 aws s3 cp s3://<버킷 이름>/erp/db/<시각>.dump /opt/smartflow/state/restore.dump --region ap-southeast-2
-docker compose exec -T db pg_restore --list < /opt/smartflow/state/restore.dump | head
+docker compose exec -T db pg_restore --file=/dev/null < /opt/smartflow/state/restore.dump
 
-# 3. backend를 멈춥니다. DB에 붙은 연결이 있으면 --clean이 실패합니다.
+# 4. 새 DB(restore_new)에 복원합니다. 0이 아닌 코드로 끝나면 여기서 멈춥니다. 운영 DB는 바뀌지 않았습니다.
+#    다시 하려면 먼저 dropdb로 restore_new를 지웁니다.
+docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" restore_new'
+docker compose exec -T db sh -c 'pg_restore --no-owner --single-transaction --exit-on-error -U "$POSTGRES_USER" -d restore_new' < /opt/smartflow/state/restore.dump
+
+# 5. backend를 멈춥니다. DB에 붙은 연결이 있으면 6단계가 실패합니다.
 #    docker compose 명령에는 배포한 이미지의 태그를 함께 줍니다("배포와 되돌리기" 참고).
 export SMARTFLOW_TAG=$(cat /opt/smartflow/state/LAST_GOOD)
 docker compose stop backend
 
-# 4. 복원합니다. --clean --if-exists는 덤프에 있는 객체를 지우고 다시 만듭니다.
-docker compose exec -T db sh -c 'pg_restore --clean --if-exists --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < /opt/smartflow/state/restore.dump
+# 6. 이름을 바꿔 끼웁니다. 두 문장이 한 트랜잭션이라 둘 다 되거나 둘 다 안 됩니다.
+#    "being accessed by other users" 오류가 나면 운영 DB는 바뀌지 않았습니다. 연결을 끊고 다시 실행합니다.
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO \"${POSTGRES_DB}_before_restore\"; ALTER DATABASE restore_new RENAME TO \"$POSTGRES_DB\";"'
 
-# 5. backend를 다시 올리고, 내려받은 파일을 지우고, root 셸에서 나옵니다.
+# 7. backend를 다시 올립니다. 백업이 지금 코드보다 앞선 스키마이면 migrate가 그 뒤의 마이그레이션을 적용합니다.
 docker compose up --detach --no-build --wait backend
+
+# 8. 화면에서 데이터를 확인한 뒤 내려받은 파일과 이전 DB를 지우고 root 셸에서 나옵니다.
 rm /opt/smartflow/state/restore.dump
+docker compose exec -T db sh -c 'dropdb -U "$POSTGRES_USER" "${POSTGRES_DB}_before_restore"'
 exit
 ```
+
+8단계에서 이전 DB를 지우기 전이라면 되돌릴 수 있습니다. backend를 멈추고, 6단계의 명령에서 이름만 바꿔(지금 DB를 다른 이름으로, `<DB 이름>_before_restore`를 원래 이름으로) 실행한 뒤 backend를 다시 올립니다.
 
 ## 인증서 갱신
 
