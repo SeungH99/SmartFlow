@@ -44,7 +44,12 @@ server {
     # 로그인 경로는 일반 제한을 다시 적는다. 초과하면 아래 @kh_429가 problem+json으로 응답한다.
     limit_req_status 429;
     limit_req zone=kh_general burst=100 nodelay;
+
+    # nginx가 직접 내는 429와 413을 problem+json으로 바꾼다(아래 @kh_429, @kh_413).
+    # error_page도 limit_req처럼 location에 하나라도 적으면 server 수준의 것이 상속되지 않는다.
+    # 그래서 location 안에는 error_page를 두지 않는다(두면 그 location의 429나 413이 nginx 기본 HTML이 된다).
     error_page 429 @kh_429;
+    error_page 413 @kh_413;
 
     location = /api/v1/auth/login/ {
         limit_req zone=kh_general burst=100 nodelay;
@@ -68,9 +73,8 @@ server {
     # API 응답의 HSTS 헤더는 KH의 Django가 붙인다.
     location /api/v1/ {
         # 가장 큰 파일 상한(25 MiB)에 multipart 경계와 필드 여유 1 MiB를 더한 값이다. 넘으면 nginx가 413을 내고,
-        # @kh_413이 KH의 FILE_TOO_LARGE와 같은 problem+json으로 바꾼다.
+        # 413은 server 수준의 @kh_413이 KH의 FILE_TOO_LARGE와 같은 problem+json으로 바꾼다.
         client_max_body_size 26m;
-        error_page 413 @kh_413;
         proxy_pass $kh_backend;
     }
 

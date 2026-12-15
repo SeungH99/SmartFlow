@@ -296,6 +296,18 @@ check "업로드: 업스트림(KH backend)까지 간다" "$(first_word < "$work/
 check_has "업로드: 업스트림이 받은 메서드" "$(cat "$work/upload.out")" "method=POST"
 check "업로드: ERP의 /api/v1/ 한도(3m)는 그대로다" "$(tls "$erp_host" /api/v1/upload/ -X POST --data-binary "@$work/file25m.bin" --output /dev/null --write-out '%{http_code}' 2> /dev/null || true)" 413
 
+# 본문 한도(1m)가 기본값인 경로의 413도 같은 problem+json이다: 질의 경로와 화면 경로(location 안에 error_page를 두지 않고 server 수준에 둔다).
+head -c 1100000 /dev/zero > "$work/over1m.bin"
+for target in "질의 경로:/api/v1/organizations/8c1f0b9e-0000-4000-8000-000000000001/queries/" "화면 경로:/" "로그인 경로:/api/v1/auth/login/"; do
+  label=${target%%:*}
+  path=${target#*:}
+  tls "$kh_host" "$path" -X POST --data-binary "@$work/over1m.bin" -H 'Content-Type: application/octet-stream' \
+    --dump-header "$work/413b.headers" --output "$work/413b.json" --write-out '%{http_code}' > "$work/413b.code" 2> /dev/null
+  check "413(본문 1m 초과, $label): 상태" "$(cat "$work/413b.code")" 413
+  check "413(본문 1m 초과, $label): Content-Type" "$(header "$work/413b.headers" content-type)" "application/problem+json"
+  check "413(본문 1m 초과, $label): 본문 code" "$(jq -r .code "$work/413b.json" 2> /dev/null)" FILE_TOO_LARGE
+done
+
 check "앱이 낸 413은 가로채지 않는다(상태)" "$(tls_status "$kh_host" /api/v1/app-413/)" 413
 check "앱이 낸 413은 가로채지 않는다(본문)" "$(tls "$kh_host" /api/v1/app-413/)" "app-413"
 check "앱이 낸 429는 가로채지 않는다(상태)" "$(tls_status "$kh_host" /api/v1/app-429/)" 429
@@ -369,6 +381,17 @@ else
   echo "실패: 일반 제한: 600회 중 200이 ${general_ok}회, 429가 ${general_limited}회다(200이 100회 이상, 429가 50회 이상이어야 한다)" >&2
   failures=$((failures + 1))
 fi
+# 일반 제한이 /api/v1/ 아래 일반 경로(로그인과 질의가 아닌 경로)에서도 problem+json 429를 낸다.
+# location에 error_page가 하나라도 있으면 server 수준의 error_page 429가 상속되지 않아 nginx 기본 HTML이 나온다.
+mkdir -p "$work/api429"
+tls "$kh_host" '/api/v1/documents/[1-400]' --parallel --parallel-max 50 --output "$work/api429/#1.out" \
+  --write-out '%{http_code} %{content_type} %header{retry-after} %{filename_effective}\n' 2> /dev/null | tr -d '\r' > "$work/api429.lines"
+grep '^429 ' "$work/api429.lines" > "$work/api429.limited" || true
+check "일반 제한(/api/v1/ 일반 경로): 429가 있다" "$([ "$(wc -l < "$work/api429.limited")" -ge 1 ] && echo yes || echo no)" yes
+check "일반 제한(/api/v1/ 일반 경로): 429 응답의 Content-Type이 모두 problem+json" "$(awk '$2 != "application/problem+json"' "$work/api429.limited" | wc -l | tr -d ' ')" 0
+check "일반 제한(/api/v1/ 일반 경로): 429 응답의 Retry-After가 모두 10" "$(awk '$3 != "10"' "$work/api429.limited" | wc -l | tr -d ' ')" 0
+check "일반 제한(/api/v1/ 일반 경로): 429 본문 code" "$(jq -r .code "$(awk 'NR == 1 { print $4 }' "$work/api429.limited")" 2> /dev/null)" RATE_LIMITED
+
 check "일반 제한: ERP 호스트에는 요청 제한이 없다" "$(tls "$erp_host" '/static/[1-150]' --parallel --parallel-max 50 --output /dev/null --write-out '%{http_code}\n' 2> /dev/null | tr -d '\r' | sort -u | tr '\n' ' ')" "200 "
 
 if [ "$failures" -gt 0 ]; then

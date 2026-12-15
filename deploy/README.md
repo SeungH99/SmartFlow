@@ -179,7 +179,7 @@ sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$
 
 | 항목 | 값 | 적용 |
 | --- | --- | --- |
-| 본문 크기 | `client_max_body_size 26m` | KH 호스트의 `/api/v1/`. 가장 큰 파일 상한(25 MiB)에 multipart 경계와 필드 여유 1 MiB를 더한 값. 질의 경로와 화면 경로는 nginx 기본값(1m) |
+| 본문 크기 | `client_max_body_size 26m` | KH 호스트의 `/api/v1/`. 가장 큰 파일 상한(25 MiB)에 multipart 경계와 필드 여유 1 MiB를 더한 값. 로그인, 시연 로그인, 질의 경로와 화면 경로는 nginx 기본값(1m) |
 | 읽기 시간 | `proxy_read_timeout 300s` | KH 호스트 전체. KH gunicorn의 `--timeout 240`보다 길어서, 앱의 시간 제한이 먼저 걸려 앱이 응답을 냄 |
 | 일반 요청 제한 | IP당 `20r/s`, `burst=100 nodelay` | KH 호스트의 모든 경로 |
 | 로그인 제한 | IP당 `30r/m`, `burst=10 nodelay` | `/api/v1/auth/login/`. 일반 제한에 더해 둘 다 걸림 |
@@ -199,10 +199,10 @@ sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$
 
 | 상태 | `code` | 언제 | 추가 |
 | --- | --- | --- | --- |
-| 413 | `FILE_TOO_LARGE` | `/api/v1/` 요청 본문이 26 MiB를 넘음 | `next_action: REPLACE_FILE`, `type: urn:knowledgehub:problem:file-too-large` |
-| 429 | `RATE_LIMITED` | 위 요청 제한을 넘음 | `Retry-After: 10`(초), `type: urn:knowledgehub:problem:rate-limited` |
+| 413 | `FILE_TOO_LARGE` | 요청 본문이 그 경로의 한도를 넘음(`/api/v1/`은 26 MiB, 로그인·시연 로그인·질의·화면 경로는 1 MiB) | `next_action: REPLACE_FILE`, `type: urn:knowledgehub:problem:file-too-large` |
+| 429 | `RATE_LIMITED` | 위 요청 제한을 넘음(KH 호스트의 모든 경로) | `Retry-After: 10`(초), `type: urn:knowledgehub:problem:rate-limited` |
 
-`title`, `detail`, `recovery`의 문구는 KH의 `FILE_TOO_LARGE`, `RATE_LIMITED`와 같습니다. KH 앱이 낸 413과 429는 가로채지 않고 그대로 넘깁니다. KH가 이 코드의 문구나 필드를 바꾸면 `deploy/nginx/kh/kh-https.conf.template`의 `@kh_413`, `@kh_429`도 맞춥니다.
+`title`, `detail`, `recovery`의 문구는 KH의 `FILE_TOO_LARGE`, `RATE_LIMITED`와 같습니다. 413과 429의 `error_page`는 KH 서버 블록 수준에 한 번만 적습니다. location 안에 `error_page`를 하나라도 적으면 서버 수준의 것이 상속되지 않아 그 location의 429나 413이 nginx 기본 HTML이 되므로, location 안에는 적지 않습니다. 화면 경로의 413도 같은 problem+json입니다. KH 앱이 낸 413과 429는 가로채지 않고 그대로 넘깁니다. KH가 이 코드의 문구나 필드를 바꾸면 `deploy/nginx/kh/kh-https.conf.template`의 `@kh_413`, `@kh_429`도 맞춥니다.
 
 ### 처음 여는 순서
 
