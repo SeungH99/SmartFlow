@@ -1,0 +1,105 @@
+# KnowledgeHub(KH) 호스트의 443 서버 블록. 30-kh-server.sh가 KH 인증서가 있을 때만 kh.conf에 이어 붙인다.
+# 치환하는 변수는 SMARTFLOW_KH_HOST와 SMARTFLOW_HSTS_SECONDS 둘뿐이다. $host 같은 nginx 변수는 그대로 남는다.
+#
+# 요청 한도 값은 모두 측정 전 잠정값이다(deploy/README.md "KnowledgeHub 호스트").
+limit_req_zone $binary_remote_addr zone=kh_general:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=kh_login:10m rate=30r/m;
+limit_req_zone $binary_remote_addr zone=kh_demo_login:10m rate=30r/m;
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${SMARTFLOW_KH_HOST};
+
+    ssl_certificate /etc/letsencrypt/live/${SMARTFLOW_KH_HOST}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${SMARTFLOW_KH_HOST}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:smartflow:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    absolute_redirect off;
+
+    # 업스트림 이름은 요청 시점에 Docker의 DNS(127.0.0.11)로 찾는다. KH가 떠 있지 않아도 gateway는 뜨고,
+    # KH 호스트 요청만 502가 된다. KH를 나중에 띄우면 gateway를 다시 시작하지 않아도 이름이 풀린다.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $kh_backend http://kh-backend:8000;
+    set $kh_frontend http://kh-frontend:3000;
+
+    proxy_http_version 1.1;
+    # ERP 블록과 같은 헤더다. 클라이언트가 보낸 X-Forwarded-For는 덮어쓰고(프록시 1단), 쓰지 않는 헤더는 비운다.
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header Forwarded "";
+
+    # KH gunicorn의 --timeout 240보다 길게 둔다. 앱의 시간 제한이 먼저 걸려 앱이 응답을 낸다.
+    proxy_read_timeout 300s;
+
+    # IP 단위 요청 제한. location에 limit_req를 하나라도 적으면 바깥 수준의 것이 상속되지 않으므로
+    # 로그인 경로는 일반 제한을 다시 적는다. 초과하면 아래 @kh_429가 problem+json으로 응답한다.
+    limit_req_status 429;
+    limit_req zone=kh_general burst=100 nodelay;
+
+    # nginx가 직접 내는 429와 413을 problem+json으로 바꾼다(아래 @kh_429, @kh_413).
+    # error_page도 limit_req처럼 location에 하나라도 적으면 server 수준의 것이 상속되지 않는다.
+    # 그래서 location 안에는 error_page를 두지 않는다(두면 그 location의 429나 413이 nginx 기본 HTML이 된다).
+    error_page 429 @kh_429;
+    error_page 413 @kh_413;
+
+    location = /api/v1/auth/login/ {
+        limit_req zone=kh_general burst=100 nodelay;
+        limit_req zone=kh_login burst=10 nodelay;
+        proxy_pass $kh_backend;
+    }
+
+    location = /api/v1/auth/demo-login/ {
+        limit_req zone=kh_general burst=100 nodelay;
+        limit_req zone=kh_demo_login burst=10 nodelay;
+        proxy_pass $kh_backend;
+    }
+
+    # 질의 생성(SSE). 이 경로만 응답을 버퍼링하지 않고 압축에서 뺀다.
+    location ~ ^/api/v1/organizations/[^/]+/queries/$ {
+        gzip off;
+        proxy_buffering off;
+        proxy_pass $kh_backend;
+    }
+
+    # API 응답의 HSTS 헤더는 KH의 Django가 붙인다.
+    location /api/v1/ {
+        # 가장 큰 파일 상한(25 MiB)에 multipart 경계와 필드 여유 1 MiB를 더한 값이다. 넘으면 nginx가 413을 내고,
+        # 413은 server 수준의 @kh_413이 KH의 FILE_TOO_LARGE와 같은 problem+json으로 바꾼다.
+        client_max_body_size 26m;
+        proxy_pass $kh_backend;
+    }
+
+    # 화면 응답에는 nginx가 같은 값으로 붙인다. 0이면 브라우저가 기억한 HSTS를 지운다.
+    location / {
+        proxy_pass $kh_frontend;
+        add_header Strict-Transport-Security "max-age=${SMARTFLOW_HSTS_SECONDS}; includeSubDomains" always;
+    }
+
+    # nginx가 직접 내는 413과 429. 본문 필드는 KH의 problem_body와 같다. request_id는 nginx의 $request_id이고
+    # X-Request-ID 헤더도 같은 값이다. 앱이 낸 413과 429는 가로채지 않는다(proxy_intercept_errors를 켜지 않는다).
+    location @kh_413 {
+        default_type application/problem+json;
+        add_header Cache-Control "no-store" always;
+        add_header X-Request-ID $request_id always;
+        add_header Strict-Transport-Security "max-age=${SMARTFLOW_HSTS_SECONDS}; includeSubDomains" always;
+        return 413 '{"type": "urn:knowledgehub:problem:file-too-large", "title": "파일이 너무 큽니다", "status": 413, "detail": "파일 하나의 크기가 이 형식의 상한을 넘었습니다.", "code": "FILE_TOO_LARGE", "request_id": "$request_id", "recovery": "파일을 줄이거나 나누어 다시 올리세요.", "next_action": "REPLACE_FILE"}';
+    }
+
+    location @kh_429 {
+        default_type application/problem+json;
+        add_header Cache-Control "no-store" always;
+        add_header Retry-After 10 always;
+        add_header X-Request-ID $request_id always;
+        add_header Strict-Transport-Security "max-age=${SMARTFLOW_HSTS_SECONDS}; includeSubDomains" always;
+        return 429 '{"type": "urn:knowledgehub:problem:rate-limited", "title": "요청이 너무 많습니다", "status": 429, "detail": "짧은 시간에 요청이 너무 많아 잠시 제한했습니다.", "code": "RATE_LIMITED", "request_id": "$request_id", "recovery": "잠시 뒤 다시 시도하세요."}';
+    }
+}

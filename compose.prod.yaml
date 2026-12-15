@@ -5,6 +5,9 @@
 #   로컬과 CI는 deploy/dev-cert.sh로 자체 서명 인증서를 만들고, EC2는 deploy/issue-cert.sh로
 #   Let's Encrypt 인증서를 받는다.
 # - certbot이 12시간마다 인증서 갱신을 시도한다.
+# - SMARTFLOW_KH_HOST가 있으면 gateway가 KnowledgeHub(KH) 호스트도 받아 KH 컨테이너로 넘긴다(deploy/README.md "KnowledgeHub 호스트").
+#   KH 컨테이너와 만나는 공용 외부 네트워크는 SMARTFLOW_EDGE_NETWORK(기본 portfolio-edge)이고, 기동 전에 있어야 한다.
+#   deploy/deploy.sh가 없으면 만든다. 직접 올릴 때는 docker network create portfolio-edge를 먼저 실행한다.
 # EC2에서는 SMARTFLOW_IMAGE_PREFIX와 SMARTFLOW_TAG로 GHCR 이미지를 가리킨다(deploy/README.md).
 # 서버가 재부팅돼도 서비스가 다시 뜨도록 재시작 정책을 둔다. 한 번 실행하고 끝나는 migrate는 뺀다.
 # DB 백업은 이 파일이 아니라 deploy/backup-db.sh가 한다(매일 S3에 올린다. deploy/README.md "DB 백업").
@@ -21,6 +24,12 @@ services:
       target: prod
     image: *django-prod-image
     restart: unless-stopped
+    networks:
+      app:
+        # 공용 네트워크에 붙은 다른 스택도 서비스 이름(backend)을 별칭으로 올려서 gateway에서 이름이 여러 주소로 풀릴 수 있다.
+        # gateway는 ERP 내부 네트워크(app)에만 있는 이 별칭으로 ERP를 부른다.
+        aliases:
+          - erp-backend
     # gunicorn은 종료 신호를 받으면 처리 중인 요청을 최대 30초 기다린다. Compose 기본값 10초보다 길게 둔다.
     stop_grace_period: 35s
     environment:
@@ -31,11 +40,21 @@ services:
   frontend:
     image: ${SMARTFLOW_IMAGE_PREFIX:-smartflow-erp}-frontend:${SMARTFLOW_TAG:-prod}
     restart: unless-stopped
+    networks:
+      app:
+        aliases:
+          - erp-frontend
 
   gateway:
     restart: unless-stopped
+    # 공용 네트워크에도 붙는다. 이 서비스만 붙는다. ERP의 backend, frontend, db는 붙지 않는다.
+    networks:
+      - app
+      - edge
     environment:
       SMARTFLOW_HOST: ${SMARTFLOW_HOST:?Set SMARTFLOW_HOST to the public host name}
+      # KH 호스트 이름. 비어 있으면 KH 서버 블록이 없고 ERP만 받는다.
+      SMARTFLOW_KH_HOST: ${SMARTFLOW_KH_HOST:-}
       SMARTFLOW_HSTS_SECONDS: ${DJANGO_HSTS_SECONDS:-0}
       NGINX_ENVSUBST_FILTER: ^SMARTFLOW_
     # !override: compose.yaml의 값에 더하지 않고 바꾼다. 로컬용 127.0.0.1:3000과 로컬용 default.conf를 뺀다.
@@ -45,7 +64,10 @@ services:
     volumes: !override
       # default.conf.template으로 마운트해야 이미지의 기본 default.conf를 덮어쓴다.
       - ./deploy/nginx/prod.conf.template:/etc/nginx/templates/default.conf.template:ro
-      # 갱신된 인증서를 읽도록 12시간마다 설정을 다시 읽는다. 이미지의 시작 스크립트가 실행한다.
+      # KH 서버 설정을 만든다. 템플릿은 이미지의 치환 단계가 읽지 않는 /etc/nginx/kh-templates에 둔다.
+      - ./deploy/nginx/30-kh-server.sh:/docker-entrypoint.d/30-kh-server.sh:ro
+      - ./deploy/nginx/kh:/etc/nginx/kh-templates:ro
+      # 갱신된 인증서와 나중에 받은 KH 인증서를 읽도록 12시간마다 설정을 다시 만들고 다시 읽는다. 이미지의 시작 스크립트가 실행한다.
       - ./deploy/nginx/40-reload-certificates.sh:/docker-entrypoint.d/40-reload-certificates.sh:ro
       - ${SMARTFLOW_STATE_DIR:-./deploy/.state}/letsencrypt:/etc/letsencrypt:ro
       - ${SMARTFLOW_STATE_DIR:-./deploy/.state}/acme:/var/www/certbot:ro
@@ -72,3 +94,9 @@ services:
     volumes:
       - ${SMARTFLOW_STATE_DIR:-./deploy/.state}/letsencrypt:/etc/letsencrypt
       - ${SMARTFLOW_STATE_DIR:-./deploy/.state}/acme:/var/www/certbot
+
+networks:
+  # 두 스택(ERP, KH)의 앞단이 만나는 외부 네트워크. gateway만 붙는다.
+  edge:
+    external: true
+    name: ${SMARTFLOW_EDGE_NETWORK:-portfolio-edge}

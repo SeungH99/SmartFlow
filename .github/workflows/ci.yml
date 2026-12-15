@@ -118,6 +118,11 @@ jobs:
       - name: DB 백업 스크립트 테스트
         run: bash deploy/tests/test_backup_db.sh
 
+      # 실제 nginx 이미지에 게이트웨이 설정을 올려 KnowledgeHub 호스트 설정을 확인한다. ERP, KH 업스트림은 같은 이미지의 대역이다.
+      # 프로젝트, 네트워크, 포트 이름이 위의 개발 스택과 겹치지 않고, 끝나면 만든 것만 지운다.
+      - name: 게이트웨이 시험
+        run: bash deploy/tests/test_gateway.sh
+
       # 여기부터 운영 오버라이드를 겹쳐 쓴다. backend와 migrate가 prod 타깃 이미지로 바뀌고
       # 게이트웨이가 HTTPS로 응답한다. 호스트 이름과 인증서는 CI 전용 가상 값이다.
       - name: 운영 구성 값 설정
@@ -132,8 +137,10 @@ jobs:
             echo "DJANGO_HSTS_SECONDS=300"
           } >> "$GITHUB_ENV"
 
+      # 게이트웨이는 KnowledgeHub와 만나는 공용 외부 네트워크(portfolio-edge)에도 붙는다. 없으면 기동이 실패한다.
       - name: 운영 구성으로 스택 기동
         run: |
+          docker network create portfolio-edge
           deploy/dev-cert.sh "$SMARTFLOW_HOST"
           docker compose up --build --detach --wait --wait-timeout 180
 
