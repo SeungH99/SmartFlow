@@ -60,6 +60,32 @@ test("the frontend problem codes are exactly the backend PROBLEMS keys", () => {
   assert.deepEqual([...problemCodes].sort(), backendCodes.sort());
 });
 
+// RATE_LIMITED is not raised by Django. The gateway's nginx answers it (deploy/nginx/prod.conf.template, @erp_429) and has to word it
+// exactly like PROBLEMS, because the login screen shows that wording and the code is documented there.
+test("the gateway's 429 body carries the RATE_LIMITED strings of the backend PROBLEMS", () => {
+  const source = readFileSync(new URL("../../backend/config/problems.py", import.meta.url), "utf8");
+  const entry = source.match(/^ {4}"RATE_LIMITED": \(\r?\n\s+(\d+),\r?\n\s+"([^"]+)",\r?\n\s+"([^"]+)",\r?\n\s+"([^"]+)",\r?\n\s+\),/m);
+  assert.ok(entry, "RATE_LIMITED entry not found in backend/config/problems.py");
+  const [, status, title, detail, recovery] = entry;
+  const template = readFileSync(new URL("../../deploy/nginx/prod.conf.template", import.meta.url), "utf8");
+  const block = template.match(/location @erp_429 \{[\s\S]*?\n {4}\}/);
+  assert.ok(block, "location @erp_429 not found in deploy/nginx/prod.conf.template");
+  const returned = block[0].match(/return (\d+) '(\{.*\})';/);
+  assert.ok(returned, "return of @erp_429 not found");
+  assert.equal(returned[1], status);
+  // nginx fills $request_id when it answers; the rest of the body is a fixed JSON document.
+  const body = JSON.parse(returned[2].replace("$request_id", "0".repeat(32)));
+  assert.deepEqual(body, {
+    type: "urn:smartflow:problem:rate-limited",
+    title,
+    status: Number(status),
+    detail,
+    code: "RATE_LIMITED",
+    request_id: "0".repeat(32),
+    recovery,
+  });
+});
+
 test("a 2xx response is a success that carries the parsed JSON body, or null when there is no body", async () => {
   serve(json(200, { organizations: [] }));
   assert.deepEqual(await apiFetch("/api/v1/auth/session/", { origin: serverUrl }), {

@@ -39,11 +39,16 @@ ready=$(request "${https[@]}" --output /dev/null --write-out '%{http_code}' "htt
 [ "$ready" = "200" ] || fail "ready가 200이 아니다: $ready"
 pass "ready 200"
 
-# 4. 화면이 응답하고 HSTS 헤더가 붙는다.
+# 4. 화면이 응답하고 HSTS 헤더와 보안 헤더가 붙는다.
+#    CSP는 화면 서버(Next.js의 proxy.ts)가 요청마다 nonce와 함께 붙이고, 나머지 셋은 게이트웨이가 붙인다.
 request "${https[@]}" --dump-header "$work/login.headers" --output /dev/null "https://$host/login"
 grep -qi '^HTTP/[0-9.]* 200' "$work/login.headers" || fail "/login이 200이 아니다"
 grep -qi '^strict-transport-security:' "$work/login.headers" || fail "/login 응답에 HSTS 헤더가 없다"
-pass "/login 200, HSTS 헤더"
+grep -qi "^content-security-policy:.*script-src[^;]*'nonce-" "$work/login.headers" || fail "/login 응답에 nonce가 든 CSP 헤더가 없다"
+for name in x-content-type-options referrer-policy x-frame-options; do
+  grep -qi "^$name:" "$work/login.headers" || fail "/login 응답에 $name 헤더가 없다"
+done
+pass "/login 200, HSTS 헤더, CSP와 보안 헤더"
 
 # 5. 화면 서버가 내부 주소로 백엔드에서 세션을 읽는다. 세션이 없으면 로그인으로 보낸다.
 #    백엔드가 화면 서버의 요청을 거부하면 리다이렉트가 아니라 오류 화면(200)이 온다.

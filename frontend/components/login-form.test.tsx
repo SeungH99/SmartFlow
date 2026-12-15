@@ -332,3 +332,57 @@ test("연결 실패도 알림이 포커스를 받는다", async () => {
 
   expect(document.activeElement).toBe(await screen.findByRole("alert"));
 });
+
+test("요청 제한(429 RATE_LIMITED)은 서버의 설명과 안내를 보이고 인증 실패 문구와 도움말은 보이지 않는다", async () => {
+  const user = userEvent.setup();
+  auth.login.mockResolvedValue({
+    kind: "rate-limited",
+    title: "요청이 너무 많습니다",
+    detail: "짧은 시간에 요청이 너무 많아 잠시 제한했습니다.",
+    recovery: "잠시 뒤 다시 시도하세요.",
+  });
+  render(<LoginForm />);
+  await fill(user);
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  const alert = await screen.findByRole("alert");
+
+  expect(alert.querySelector("p")!.textContent).toBe("요청이 너무 많습니다");
+  expect(alert.textContent).toContain("짧은 시간에 요청이 너무 많아 잠시 제한했습니다. 잠시 뒤 다시 시도하세요.");
+  expect(screen.queryByText("계정 또는 비밀번호가 맞지 않습니다")).toBeNull();
+  expect(screen.queryByText("비밀번호를 다시 입력하세요.")).toBeNull();
+  expect(screen.queryByText("연결 상태를 확인한 후 다시 시도하세요.")).toBeNull();
+  expect(screen.queryByText("보안을 위해 비밀번호를 지웠습니다.")).toBeNull();
+  expect(document.activeElement).toBe(alert);
+});
+
+test("요청 제한이어도 입력한 비밀번호는 남기고 가린 채로 두며 다시 시도할 수 있다", async () => {
+  const user = userEvent.setup();
+  auth.login.mockResolvedValueOnce({ kind: "rate-limited", detail: "d", recovery: "r" }).mockResolvedValueOnce("network");
+  render(<LoginForm />);
+  await fill(user);
+  await user.click(toggle());
+
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  await screen.findByText("d r");
+
+  expect(password().value).toBe("secret");
+  expect(password().getAttribute("type")).toBe("password");
+  expect(account().value).toBe("admin");
+  expect(password().getAttribute("aria-describedby")).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  await screen.findByText("연결 상태를 확인한 후 다시 시도하세요.");
+  expect(auth.login).toHaveBeenCalledTimes(2);
+});
+
+test("요청 제한의 본문이 문구를 싣지 않으면 기본 문구를 보인다", async () => {
+  const user = userEvent.setup();
+  auth.login.mockResolvedValue({ kind: "rate-limited" });
+  render(<LoginForm />);
+  await fill(user);
+  await user.click(screen.getByRole("button", { name: "로그인" }));
+  const alert = await screen.findByRole("alert");
+
+  expect(alert.querySelector("p")!.textContent).toBe("요청이 너무 많습니다");
+  expect(alert.textContent).toContain("잠시 뒤 다시 시도하세요.");
+});

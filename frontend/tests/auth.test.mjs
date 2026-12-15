@@ -240,6 +240,41 @@ test("changePassword sends both passwords once, and maps each answer to a fixed 
   }
 });
 
+// The gateway answers a login over its limit with 429 RATE_LIMITED (deploy/nginx/prod.conf.template). That is not a wrong
+// password, so login reports it as its own result and carries the server's wording. A 429 on logout stays "unavailable".
+test("login reports a 429 RATE_LIMITED with the server's wording, and a body without wording or any other 429 does not", async () => {
+  let body;
+  const limited = createServer((request, response) => {
+    request.resume();
+    if (request.url === "/api/v1/auth/csrf/") {
+      return response.writeHead(200).end(JSON.stringify({ csrf_token: "virtual-token" }));
+    }
+    response.writeHead(429, { "Content-Type": "application/problem+json" }).end(JSON.stringify(body));
+  });
+  await new Promise((resolve) => limited.listen(0, "127.0.0.1", resolve));
+  const limitedUrl = `http://127.0.0.1:${limited.address().port}`;
+
+  try {
+    body = {
+      type: "urn:smartflow:problem:rate-limited", title: "요청이 너무 많습니다", status: 429,
+      detail: "짧은 시간에 요청이 너무 많아 잠시 제한했습니다.", code: "RATE_LIMITED", request_id: "abc", recovery: "잠시 뒤 다시 시도하세요.",
+    };
+    assert.deepEqual(await login("operator", "test password", limitedUrl), {
+      kind: "rate-limited", title: "요청이 너무 많습니다", detail: "짧은 시간에 요청이 너무 많아 잠시 제한했습니다.", recovery: "잠시 뒤 다시 시도하세요.",
+    });
+    assert.equal(await logout(limitedUrl), "unavailable");
+
+    body = { code: "RATE_LIMITED" };
+    assert.deepEqual(await login("operator", "test password", limitedUrl), { kind: "rate-limited" });
+
+    // Another code on a 429, or a 429 that is not a problem document, is not a rate limit the screen can word.
+    body = { code: "INTERNAL_ERROR" };
+    assert.equal(await login("operator", "test password", limitedUrl), "unavailable");
+  } finally {
+    await new Promise((resolve) => limited.close(resolve));
+  }
+});
+
 // D17 regression contract, committed before lib/auth.ts is rebuilt on lib/api.ts.
 // Each row is the response to the final request: the POST for login and logout, the GET for
 // readSession. The CSRF request always succeeds. A rewrite must keep every cell.
