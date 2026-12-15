@@ -1,0 +1,26 @@
+# gateway 시험용 업스트림 대역. nginx 이미지의 템플릿 치환이 STUB_ 변수만 바꾼다(NGINX_ENVSUBST_FILTER).
+# 응답 본문의 첫 낱말이 표식이고, 게이트웨이가 넘긴 요청 헤더를 이어서 적는다.
+server {
+    listen ${STUB_PORT};
+    client_max_body_size 100m;
+    default_type text/plain;
+
+    # 질의 경로(SSE) 대역과 버퍼링 대조용 경로. sse-handler.sh가 첫 조각을 보내고 2초 뒤 둘째 조각을 보낸다.
+    location ~ ^/api/v1/(organizations/[^/]+/queries|slow)/$ {
+        proxy_pass http://127.0.0.1:9000;
+        proxy_buffering off;
+    }
+
+    # 앱이 낸 413과 429를 게이트웨이가 가로채지 않는지 확인하는 경로.
+    location = /api/v1/app-413/ {
+        return 413 "app-413\n";
+    }
+
+    location = /api/v1/app-429/ {
+        return 429 "app-429\n";
+    }
+
+    location / {
+        return 200 "${STUB_MARKER} method=$request_method uri=$request_uri host=$http_host xfh=$http_x_forwarded_host xfp=$http_x_forwarded_proto xff=$http_x_forwarded_for xri=$http_x_real_ip xfport=$http_x_forwarded_port fwd=$http_forwarded\n";
+    }
+}

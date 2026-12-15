@@ -2,11 +2,18 @@
 # /etc/nginx/conf.d/default.conf로 쓴다(compose.prod.yaml의 NGINX_ENVSUBST_FILTER). 이미지에 든
 # 기본 default.conf(localhost에 환영 페이지로 응답)를 이 파일이 덮어쓴다.
 # $host 같은 nginx 변수는 그대로 남는다.
+# 업스트림은 ERP 내부 네트워크에만 붙는 별칭(erp-backend, erp-frontend)으로 부른다. gateway가 붙은 공용 네트워크에
+# 다른 스택의 backend, frontend가 있어도 이름이 섞이지 않는다(compose.prod.yaml).
+# KnowledgeHub 호스트의 서버 블록은 deploy/nginx/kh/에 있고 30-kh-server.sh가 conf.d/kh.conf로 쓴다.
 
 log_format smartflow '$request_method $status $request_time $upstream_http_x_request_id';
 
 access_log /dev/stdout smartflow;
 error_log /dev/stderr crit;
+
+# ERP 로그인 경로의 IP 단위 요청 제한. 값은 측정 전 잠정값이다(deploy/README.md "ERP 호스트").
+# 존 이름은 KH 설정(kh_*)과 겹치지 않게 erp_로 시작한다.
+limit_req_zone $binary_remote_addr zone=erp_login:10m rate=30r/m;
 
 # 모르는 Host로 온 평문 요청은 응답 없이 끊는다.
 server {
@@ -60,17 +67,48 @@ server {
     proxy_set_header X-Forwarded-Prefix "";
     proxy_set_header Forwarded "";
 
+    # nginx가 직접 내는 429를 problem+json으로 바꾼다(아래 @erp_429).
+    # error_page도 limit_req처럼 location에 하나라도 적으면 server 수준의 것이 상속되지 않는다.
+    # 그래서 location 안에는 error_page를 두지 않는다(두면 그 location의 429가 nginx 기본 HTML이 된다).
+    # limit_req_status는 server 수준에 둔다. 아래 로그인 경로 말고는 요청 제한이 없다.
+    limit_req_status 429;
+    error_page 429 @erp_429;
+
+    # 로그인 경로만 IP 단위로 제한한다. 사람은 비밀번호를 분당 몇 번 치는 정도라 분당 30회(burst 10)면 충분하고,
+    # 무차별 대입은 막는다. 일반 API와 화면 경로에는 제한을 두지 않는다.
+    # = 일치는 접두 일치(아래 /api/v1/)보다 우선한다.
+    location = /api/v1/auth/login/ {
+        limit_req zone=erp_login burst=10 nodelay;
+        proxy_pass http://erp-backend:8000;
+    }
+
     # API 응답의 HSTS 헤더는 Django가 붙인다(DJANGO_HSTS_SECONDS).
     location /api/v1/ {
         # 엑셀 가져오기의 2MB 파일이 multipart 여유를 더해도 통과하도록 한다(기본 1MB는 HTML 413으로 막는다, 계획 E2-16).
         client_max_body_size 3m;
-        proxy_pass http://backend:8000;
+        proxy_pass http://erp-backend:8000;
     }
 
     # 화면 응답에는 Nginx가 같은 값으로 붙인다. 0이면 브라우저가 기억한 HSTS를 지운다.
+    # 고정 보안 헤더도 여기서 붙인다(add_header는 location에 하나라도 적으면 바깥 것을 상속하지 않으므로 이 location에 모두 적는다).
+    # CSP는 요청마다 달라지는 nonce가 필요해서 nginx가 아니라 Next.js의 proxy.ts가 붙인다. API 응답의 같은 헤더는 Django가 붙인다.
     location / {
-        proxy_pass http://frontend:3000;
+        proxy_pass http://erp-frontend:3000;
         add_header Strict-Transport-Security "max-age=${SMARTFLOW_HSTS_SECONDS}; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "same-origin" always;
+        add_header X-Frame-Options "DENY" always;
+    }
+
+    # nginx가 직접 내는 429. 본문 필드는 ERP의 problem_response와 같고 문구는 backend/config/problems.py의 RATE_LIMITED와 같다.
+    # request_id는 nginx의 $request_id이고 X-Request-ID 헤더도 같은 값이다. 앱이 낸 429는 가로채지 않는다(proxy_intercept_errors를 켜지 않는다).
+    location @erp_429 {
+        default_type application/problem+json;
+        add_header Cache-Control "no-store" always;
+        add_header Retry-After 10 always;
+        add_header X-Request-ID $request_id always;
+        add_header Strict-Transport-Security "max-age=${SMARTFLOW_HSTS_SECONDS}; includeSubDomains" always;
+        return 429 '{"type": "urn:smartflow:problem:rate-limited", "title": "요청이 너무 많습니다", "status": 429, "detail": "짧은 시간에 요청이 너무 많아 잠시 제한했습니다.", "code": "RATE_LIMITED", "request_id": "$request_id", "recovery": "잠시 뒤 다시 시도하세요."}';
     }
 }
 
@@ -83,10 +121,10 @@ server {
     proxy_set_header X-Forwarded-Proto https;
 
     location = /healthz {
-        proxy_pass http://frontend:3000;
+        proxy_pass http://erp-frontend:3000;
     }
 
     location = /api/v1/health/ready/ {
-        proxy_pass http://backend:8000;
+        proxy_pass http://erp-backend:8000;
     }
 }

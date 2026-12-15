@@ -169,18 +169,26 @@ export async function readSession({ origin, cookie }: AuthOptions = {}): Promise
   return requestId ? { status: "unavailable", requestId } : { status: "unavailable" };
 }
 
-async function writeAuth(endpoint: "login" | "logout", origin?: string, body?: unknown): Promise<AuthResult> {
-  const result = await apiWrite(authPath(endpoint), { origin, body });
+function authOutcome(endpoint: "login" | "logout", result: ApiResult): AuthResult {
   if (result.kind === "success") return result.status === (endpoint === "login" ? 200 : 204) ? "ok" : "unavailable";
   return authProblem(result);
 }
 
-export function login(username: string, password: string, origin?: string) {
-  return writeAuth("login", origin, { username, password });
+// 게이트웨이가 로그인 경로의 요청 제한에서 내는 429(RATE_LIMITED)다. 비밀번호가 틀린 것이 아니므로 인증 실패와 따로 둔다.
+// detail과 recovery는 서버가 사람이 읽도록 쓴 문구이고 화면이 그대로 보인다. 본문이 모양을 지키지 않으면 없다.
+export type LoginRateLimited = { kind: "rate-limited"; title?: string; detail?: string; recovery?: string };
+
+export async function login(username: string, password: string, origin?: string): Promise<AuthResult | LoginRateLimited> {
+  const result = await apiWrite(authPath("login"), { origin, body: { username, password } });
+  if (result.kind === "problem" && result.problem.status === 429 && result.problem.code === "RATE_LIMITED") {
+    const { title, detail, recovery } = result.problem;
+    return { kind: "rate-limited", ...(title ? { title } : {}), ...(detail ? { detail } : {}), ...(recovery ? { recovery } : {}) };
+  }
+  return authOutcome("login", result);
 }
 
-export function logout(origin?: string) {
-  return writeAuth("logout", origin);
+export async function logout(origin?: string): Promise<AuthResult> {
+  return authOutcome("logout", await apiWrite(authPath("logout"), { origin }));
 }
 
 // ERP-S13: 현재 비밀번호와 새 비밀번호를 보낸다. 비밀번호는 쓰기 보관(useWrite, localStorage)에 넣지 않으므로 이 함수가 apiWrite를 직접 부른다.

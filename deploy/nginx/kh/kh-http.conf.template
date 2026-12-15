@@ -1,0 +1,15 @@
+# KnowledgeHub(KH) 호스트의 80 서버 블록. 30-kh-server.sh가 SMARTFLOW_KH_HOST를 치환해 /etc/nginx/conf.d/kh.conf에 쓴다.
+# 인증서 확인 경로만 평문으로 받고 나머지는 443으로 돌린다. 인증서가 없어도 이 블록은 항상 있다(첫 인증서를 받는 데 필요).
+server {
+    listen 80;
+    server_name ${SMARTFLOW_KH_HOST};
+
+    # Let's Encrypt 확인 요청. certbot이 ERP 호스트와 같은 디렉터리에 쓴다.
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}

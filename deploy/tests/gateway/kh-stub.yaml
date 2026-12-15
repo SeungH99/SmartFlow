@@ -1,0 +1,49 @@
+# KnowledgeHub 대역 스택. 실제 KH(compose.yaml)처럼 서비스 이름이 backend, frontend이고
+# 공용 네트워크에는 kh-backend, kh-frontend 별칭으로 붙는다. Compose는 서비스 이름도 별칭으로 올리므로
+# 공용 네트워크에서 backend, frontend 이름도 풀린다(deploy/tests/test_gateway.sh가 이 섞임을 확인한다).
+x-stub: &stub
+  image: nginx:1.28-alpine
+  pull_policy: missing
+  command:
+    - sh
+    - -c
+    - nc -lk -p 9000 -e sh /sse-handler.sh & exec /docker-entrypoint.sh nginx -g 'daemon off;'
+  volumes:
+    - ./stub.conf.template:/etc/nginx/templates/default.conf.template:ro
+    - ./sse-handler.sh:/sse-handler.sh:ro
+  healthcheck:
+    test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$$STUB_PORT/"]
+    interval: 1s
+    timeout: 3s
+    retries: 20
+
+services:
+  backend:
+    <<: *stub
+    environment:
+      STUB_MARKER: kh-backend
+      STUB_PORT: "8000"
+      NGINX_ENVSUBST_FILTER: ^STUB_
+    networks:
+      app:
+      edge:
+        aliases:
+          - kh-backend
+
+  frontend:
+    <<: *stub
+    environment:
+      STUB_MARKER: kh-frontend
+      STUB_PORT: "3000"
+      NGINX_ENVSUBST_FILTER: ^STUB_
+    networks:
+      app:
+      edge:
+        aliases:
+          - kh-frontend
+
+networks:
+  app:
+  edge:
+    external: true
+    name: ${SMARTFLOW_EDGE_NETWORK:?공용 네트워크 이름}

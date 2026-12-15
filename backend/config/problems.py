@@ -86,6 +86,14 @@ PROBLEMS = {
         "이 경로는 JSON 본문을 받습니다.",
         "요청 본문과 Content-Type 헤더를 확인하세요.",
     ),
+    # Django가 내지 않고 게이트웨이의 nginx가 로그인 경로의 요청 제한에서 낸다. deploy/nginx/prod.conf.template의
+    # @erp_429가 같은 문구를 쓰므로 여기를 바꾸면 그 파일도 바꾼다.
+    "RATE_LIMITED": (
+        429,
+        "요청이 너무 많습니다",
+        "짧은 시간에 요청이 너무 많아 잠시 제한했습니다.",
+        "잠시 뒤 다시 시도하세요.",
+    ),
     "IDEMPOTENCY_KEY_CONFLICT": (
         409,
         "요청 키를 다시 확인하세요",

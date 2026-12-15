@@ -8,7 +8,7 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { ValidationLive, useValidationFeedback } from "@/components/validation-feedback";
 import { entryPath, login, passwordPath, readSession } from "@/lib/auth";
 
-type LoginError = "username" | "password" | "credentials" | "csrf" | "network" | "session" | null;
+type LoginError = "username" | "password" | "credentials" | "csrf" | "network" | "session" | "rate-limited" | null;
 
 // 인증 실패의 제목과 본문은 시안(SB ERP-S01 7번)의 문구다. 나머지는 시안이 그리지 않는 상태라 기존 문구를 둔다.
 const messages = {
@@ -18,9 +18,15 @@ const messages = {
   csrf: "로그인 요청을 확인하지 못했습니다. 다시 시도하면 보안 정보를 새로 받아옵니다.",
   network: "연결 상태를 확인한 후 다시 시도하세요.",
   session: "로그인했습니다. 소속을 불러오지 못했습니다.",
+  // 요청 제한(429 RATE_LIMITED)은 서버 문구를 그대로 보인다. 아래는 본문이 문구를 싣지 않았을 때만 쓴다.
+  "rate-limited": "요청이 너무 많습니다",
 };
 
 const credentialsBody = "비밀번호를 다시 입력하세요.";
+const rateLimitedBody = "잠시 뒤 다시 시도하세요.";
+
+// 서버가 요청 제한을 알린 문구(제목, 설명, 안내). 없으면 위의 기본 문구를 쓴다.
+type RateLimitText = { title?: string; detail?: string; recovery?: string };
 
 // 라벨 뒤의 "필수"는 눈으로 보는 표시다. 입력에 required가 있어 보조 기술은 이미 필수로 읽으므로 이름에서 뺀다.
 function Label({ htmlFor, children }: { htmlFor: string; children: string }) {
@@ -36,6 +42,7 @@ export function LoginForm() {
   const [phase, setPhase] = useState<"form" | "login" | "session" | "retry">("form");
   const [error, setError] = useState<LoginError>(null);
   const [showPassword, setShowPassword] = useState(false);
+  const [limitText, setLimitText] = useState<RateLimitText>({});
   const busy = useRef(false);
   const username = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
@@ -97,6 +104,12 @@ export function LoginForm() {
     if (result === "ok") {
       clearPassword();
       await finishSession();
+    } else if (typeof result === "object") {
+      // 429 RATE_LIMITED: 비밀번호가 틀린 것이 아니므로 입력은 지우지 않는다(가린 채로 남는다).
+      setLimitText({ title: result.title, detail: result.detail, recovery: result.recovery });
+      setPhase("form");
+      setError("rate-limited");
+      busy.current = false;
     } else {
       const credentials = result === "signed-out" || result === "invalid";
       if (credentials) clearPassword();
@@ -121,8 +134,10 @@ export function LoginForm() {
   return (
     <>
       {error && (
-        <InlineAlert tone="danger" id="login-error" ref={feedback} title={messages[error]} announcedElsewhere={error === "username" || error === "password"}>
+        <InlineAlert tone="danger" id="login-error" ref={feedback} title={error === "rate-limited" ? limitText.title ?? messages[error] : messages[error]}
+          announcedElsewhere={error === "username" || error === "password"}>
           {error === "credentials" && credentialsBody}
+          {error === "rate-limited" && ([limitText.detail, limitText.recovery].filter(Boolean).join(" ") || rateLimitedBody)}
         </InlineAlert>
       )}
       <ValidationLive announcement={validation.announcement} />
