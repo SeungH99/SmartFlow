@@ -115,6 +115,9 @@ jobs:
       - name: 배포 스크립트 테스트
         run: bash deploy/tests/test_deploy.sh
 
+      - name: DB 백업 스크립트 테스트
+        run: bash deploy/tests/test_backup_db.sh
+
       # 실제 nginx 이미지에 게이트웨이 설정을 올려 KnowledgeHub 호스트 설정을 확인한다. ERP, KH 업스트림은 같은 이미지의 대역이다.
       # 프로젝트, 네트워크, 포트 이름이 위의 개발 스택과 겹치지 않고, 끝나면 만든 것만 지운다.
       - name: 게이트웨이 시험
