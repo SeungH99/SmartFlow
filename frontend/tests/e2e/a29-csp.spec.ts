@@ -82,7 +82,7 @@ test("로그인 화면에서 들어가 업무 화면을 돌아다녀도 CSP 위�
   await page.goto(`${orgBase}/purchase-orders`);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 
-  // 테마 메뉴(서버 액션)도 돌려 본다.
+  // 사용자 메뉴(Radix 메뉴)를 열어 본다. 테마를 바꾸는 서버 액션은 a17-theme이 같은 감시 아래에서 실행한다.
   const userMenu = page.locator("[data-slot='side-nav']").getByRole("button", { name: /^사용자 메뉴, / });
   await userMenu.click();
   await expect(page.getByRole("menuitemradio", { name: "시스템" })).toBeVisible();

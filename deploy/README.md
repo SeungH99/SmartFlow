@@ -248,7 +248,7 @@ exit
 
 ## ERP 호스트
 
-ERP 호스트의 443 서버 블록(`deploy/nginx/prod.conf.template`)이 아래를 맡습니다. 로컬 개발용 게이트웨이(`deploy/nginx/default.conf`)에는 요청 제한도 보안 헤더도 없습니다. E2E가 한 IP에서 로그인을 되풀이하기 때문입니다.
+ERP 호스트의 443 서버 블록(`deploy/nginx/prod.conf.template`)이 아래를 맡습니다. 로컬 개발용 게이트웨이(`deploy/nginx/default.conf`)에는 요청 제한과 고정 보안 헤더가 없습니다. 요청 제한은 E2E가 한 IP에서 로그인을 되풀이하므로 두지 않습니다. CSP는 Next.js가 붙이므로 로컬에서도 붙습니다.
 
 ### 로그인 요청 제한
 
@@ -268,7 +268,8 @@ ERP 호스트의 443 서버 블록(`deploy/nginx/prod.conf.template`)이 아래�
 
 - `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `X-Frame-Options: DENY`는 화면 경로(`location /`)의 응답에 nginx가 `always`로 붙입니다. `add_header`는 location에 하나라도 적으면 바깥 수준의 것이 상속되지 않으므로 HSTS와 같은 location에 모두 적습니다. API(`/api/v1/`) 응답의 같은 종류 헤더는 Django가 붙이므로 nginx는 붙이지 않습니다.
 - Content-Security-Policy는 nginx가 아니라 Next.js의 `frontend/proxy.ts`가 화면 응답마다 붙입니다. Next의 인라인 스크립트에 요청마다 다른 nonce가 필요한데 nginx는 그 값을 알 수 없고, nonce는 Next가 렌더링할 때 요청 헤더의 CSP에서 읽어 스크립트에 붙입니다. 정책은 `frontend/lib/csp.ts`가 만들고 `script-src 'self' 'nonce-<값>' 'strict-dynamic'`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' blob: data:`, `connect-src 'self'`, `frame-ancestors 'none'` 등을 둡니다. 개발 서버(`next dev`)에서만 `script-src`에 `'unsafe-eval'`이 더해집니다. `upgrade-insecure-requests`는 두지 않습니다(로컬 스택과 E2E가 평문 http로 돕니다).
-- nonce는 동적으로 그린 화면에만 붙으므로 모든 화면이 요청마다 그려져야 합니다. 루트 레이아웃이 쿠키를 읽어 지금은 그렇습니다(빌드 출력에서 모든 라우트가 동적(`ƒ`)입니다). 쿠키나 헤더를 읽지 않는 정적 화면을 더하면 그 화면은 nonce 없이 나가 스크립트가 막힙니다.
+- nonce는 동적으로 그린 화면에만 붙으므로 모든 화면이 요청마다 그려져야 합니다. 루트 레이아웃이 쿠키를 읽어 지금은 그렇습니다(빌드 출력에서 앱의 라우트가 모두 동적(`ƒ`)입니다). 쿠키나 헤더를 읽지 않는 정적 화면을 더하면 그 화면은 nonce 없이 나가 스크립트가 막힙니다. 예외는 Next.js가 빌드할 때 만들어 두는 500 화면(`_global-error`)입니다. 이 화면은 정적이라 스크립트에 nonce가 없고, 고정 문구만 보입니다.
+- 배포 smoke(`deploy/smoke.sh`)가 `/login` 응답에 nonce가 든 CSP와 고정 보안 헤더가 있는지 확인합니다.
 - `/api`, `/healthz`, `/_next/static`, `/_next/image`, `favicon.ico`와 미리 가져오기 요청에는 CSP를 붙이지 않습니다(`proxy.ts`의 `matcher`).
 
 ### 정적 파일 캐시
