@@ -353,8 +353,10 @@ check "앱이 낸 429는 가로채지 않는다(본문)" "$(tls "$kh_host" /api/
 # 7. 질의 경로는 버퍼링 없이 흐른다. 대역이 첫 조각을 보내고 2초 뒤 둘째 조각을 보낸다.
 #    같은 대역을 거치는 다른 /api/v1/ 경로(slow)는 버퍼링되어 둘이 함께 도착한다.
 # ---------------------------------------------------------------------------
+# 대조는 HTTP/1.1로 한다. HTTP/2 클라이언트에는 nginx가 버퍼링하는 경로에서도 작은 조각을 바로 보내서
+# (nginx 1.28에서 확인) curl이 HTTP/2를 고르는 환경에서는 두 경로의 차이가 보이지 않는다.
 stream_times() { # <경로> <결과 파일>
-  tls "$kh_host" "$1" -N -X POST -d '' | while IFS= read -r line; do
+  tls "$kh_host" "$1" --http1.1 -N -X POST -d '' | while IFS= read -r line; do
     case "$line" in
       'data: one') echo "one $(date +%s.%N)" ;;
       'data: two') echo "two $(date +%s.%N)" ;;
@@ -408,6 +410,8 @@ check "시연 로그인 제한: 16회 중 429가 있다" "$([ "$(grep -c '^429$'
 check "시연 로그인 제한: 로그인과 별도로 처음 요청은 통과" "$(head -n 1 "$work/demo.codes")" 200
 
 # 일반 제한: 초당 20회, burst 100. 한 연결에서 600개를 동시에 보내면 burst와 그동안 채워진 몫을 넘는 요청은 429다.
+# 앞의 시험이 같은 IP로 쓴 몫이 남아 있으면 통과하는 수가 burst보다 적게 나온다. 다 비워질 시간(100 / 20 = 5초)을 기다린다.
+sleep 6
 tls "$kh_host" '/static/[1-600]' --parallel --parallel-max 50 --output /dev/null --write-out '%{http_code}\n' 2> /dev/null | tr -d '\r' > "$work/general.codes"
 general_ok=$(grep -c '^200$' "$work/general.codes")
 general_limited=$(grep -c '^429$' "$work/general.codes")
