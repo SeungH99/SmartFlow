@@ -94,7 +94,12 @@ export async function tabToLocator(page: Page, target: Locator, options: { back?
 }
 
 // 가로 스크롤이 생기지 않았는지(390px에서 화면이 잘리거나 넘치지 않는지) 확인한다.
+// 좁은 화면의 배치는 하이드레이션 뒤에 그려진다(components/use-narrow.ts: 서버 렌더와 하이드레이션 동안은 "넓음").
+// page.goto는 load 이벤트에서 돌아오고 하이드레이션은 그 뒤에 끝날 수 있다. 그 전의 넓은 배치를 재지 않게 넘침이 없어질 때까지 기다린다.
 export async function expectNoHorizontalScroll(page: Page): Promise<void> {
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  expect(overflow, "가로 스크롤이 생기면 안 된다").toBeLessThanOrEqual(0);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), {
+      message: "가로 스크롤이 생기면 안 된다",
+    })
+    .toBeLessThanOrEqual(0);
 }
