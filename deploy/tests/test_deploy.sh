@@ -47,7 +47,10 @@ case "$2" in
   inspect) grep -qx "$3" "$STUB/networks" 2>/dev/null ;;
   create)
     echo "network-create $3" >> "$STUB/calls"
-    [ ! -f "$STUB/network_create_fails" ] && echo "$3" >> "$STUB/networks" ;;
+    # network_race: 다른 배포가 먼저 만들어서 이 생성은 "already exists"로 실패한다.
+    if [ -f "$STUB/network_race" ]; then echo "$3" >> "$STUB/networks"; echo "network $3 already exists" >&2; exit 1; fi
+    if [ -f "$STUB/network_create_fails" ]; then exit 1; fi
+    echo "$3" >> "$STUB/networks" ;;
   pull)
     echo "pull $SMARTFLOW_TAG" >> "$STUB/calls"
     ! grep -qx "$SMARTFLOW_TAG" "$STUB/pull_fails" 2>/dev/null ;;
@@ -167,6 +170,13 @@ setup
 touch "$work/stub/network_create_fails"
 check "공용 네트워크 생성 실패: 0이 아닌 종료 코드" "$(deploy aaa)" 1
 check "공용 네트워크 생성 실패: up을 실행하지 않는다" "$(calls | tr ';' '\n' | grep -c '^up ')" 0
+
+# 다른 스택의 배포(KH의 deploy.sh)가 같은 이름을 동시에 만들면 create는 실패하지만 네트워크는 있다. 있으면 성공으로 본다.
+setup
+touch "$work/stub/network_race"
+check "공용 네트워크 경합: 종료 코드" "$(deploy aaa)" 0
+check "공용 네트워크 경합: 만들기를 시도한 뒤 배포를 이어 간다" "$(calls)" "pull aaa;network-create portfolio-edge;up aaa;backfill aaa;smoke aaa erp.demo.example;prune;"
+check "공용 네트워크 경합: LAST_GOOD 기록" "$(last_good)" aaa
 
 # issue-cert.sh: 인자 처리와 --webroot 방식의 호출 순서를 가짜 docker로 확인한다. 실제 Let's Encrypt는 부르지 않는다.
 cert_setup() {

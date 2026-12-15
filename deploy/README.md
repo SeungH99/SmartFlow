@@ -150,7 +150,7 @@ sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$
 ### 공용 네트워크
 
 - 이름은 `portfolio-edge`입니다(`SMARTFLOW_EDGE_NETWORK`로 바꿀 수 있습니다). 외부(`external`) 네트워크라서 Compose가 만들거나 지우지 않습니다.
-- 만드는 쪽은 이 저장소의 `deploy/deploy.sh`입니다. `release`가 `up` 전에 네트워크가 없으면 만들고, 있으면 그대로 둡니다. 배포 스크립트 없이 직접 올릴 때는 `docker network create portfolio-edge`를 먼저 실행합니다.
+- 만드는 쪽은 이 저장소의 `deploy/deploy.sh`입니다. `release`가 `up` 전에 네트워크가 없으면 만들고, 있으면 그대로 둡니다. KH의 배포 스크립트도 같은 이름을 같은 방식으로 만들므로 동시에 실행돼 만들기가 겹쳐도(이미 있다는 오류) 네트워크가 있으면 성공으로 봅니다. 배포 스크립트 없이 직접 올릴 때는 `docker network create portfolio-edge`를 먼저 실행합니다.
 - 이 저장소에서는 게이트웨이만 이 네트워크에 붙습니다. ERP의 backend, frontend, db는 붙지 않습니다.
 - 게이트웨이를 띄우지 않는 명령(`docker compose run --rm backend ...`, 매일 도는 데모 초기화)은 이 네트워크가 없어도 실행됩니다.
 
@@ -172,6 +172,20 @@ sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$
 | `X-Forwarded-Port`, `X-Forwarded-Prefix`, `Forwarded` | 비움 |
 
 경로는 `/api/v1/`이 `kh-backend:8000`, 그 밖은 `kh-frontend:3000`입니다. 업스트림 이름은 요청 시점에 Docker의 DNS(`127.0.0.11`, 캐시 10초)로 찾습니다. 그래서 KH가 없어도 게이트웨이는 뜨고, KH가 내려가 있는 동안 KH 호스트의 요청만 502가 됩니다(ERP 호스트는 영향이 없습니다). KH를 다시 띄우면 게이트웨이를 다시 시작하지 않아도 이름 캐시가 지나는 대로(수 초) 응답합니다.
+
+### KH 설정이 잘못됐을 때
+
+KH 쪽 문제로 게이트웨이가 뜨지 못하면 안 됩니다. 아래 경우에 게이트웨이는 시작을 멈추지 않고, ERP만 받으면서 이유를 시작 로그에 남깁니다.
+
+- `SMARTFLOW_KH_HOST`가 호스트 이름 형식이 아니거나 `SMARTFLOW_HOST`와 같은 값이면 KH 서버 블록을 쓰지 않습니다(값이 비었을 때와 같은 동작).
+- KH 인증서(`fullchain.pem`, `privkey.pem`)가 손상됐거나 키와 인증서가 서로 짝이 아니면 443 블록 없이 80 블록만 둡니다. `30-kh-server.sh`가 443 블록을 포함한 설정을 `nginx -t`로 확인하고, 실패하면 80 블록만으로 다시 씁니다. 12시간 주기와 `docker exec`로 다시 실행할 때도 같습니다.
+- 80 블록만으로도 `nginx -t`가 실패하면 KH 설정 때문이 아니므로 그대로 두고, nginx가 자기 오류로 멈춥니다.
+
+이유는 아래 명령으로 확인합니다. 올바른 값이나 인증서로 고친 뒤 다음 12시간 주기에, 또는 `issue-cert.sh --webroot` 뒤에 KH 블록이 켜집니다. 바로 켜려면 게이트웨이 컨테이너에서 `sh /docker-entrypoint.d/30-kh-server.sh && nginx -t && nginx -s reload`를 실행합니다(`sudo docker exec $(sudo docker ps -qf name=gateway) sh -c '...'`).
+
+```sh
+sudo docker logs $(sudo docker ps -qf name=gateway) 2>&1 | grep 30-kh-server.sh
+```
 
 ### 한도와 시간
 
@@ -202,7 +216,13 @@ sudo flock --timeout 600 /opt/smartflow/state/deploy.lock sh -c 'SMARTFLOW_TAG=$
 | 413 | `FILE_TOO_LARGE` | 요청 본문이 그 경로의 한도를 넘음(`/api/v1/`은 26 MiB, 로그인·시연 로그인·질의·화면 경로는 1 MiB) | `next_action: REPLACE_FILE`, `type: urn:knowledgehub:problem:file-too-large` |
 | 429 | `RATE_LIMITED` | 위 요청 제한을 넘음(KH 호스트의 모든 경로) | `Retry-After: 10`(초), `type: urn:knowledgehub:problem:rate-limited` |
 
-`title`, `detail`, `recovery`의 문구는 KH의 `FILE_TOO_LARGE`, `RATE_LIMITED`와 같습니다. 413과 429의 `error_page`는 KH 서버 블록 수준에 한 번만 적습니다. location 안에 `error_page`를 하나라도 적으면 서버 수준의 것이 상속되지 않아 그 location의 429나 413이 nginx 기본 HTML이 되므로, location 안에는 적지 않습니다. 화면 경로의 413도 같은 problem+json입니다. KH 앱이 낸 413과 429는 가로채지 않고 그대로 넘깁니다. KH가 이 코드의 문구나 필드를 바꾸면 `deploy/nginx/kh/kh-https.conf.template`의 `@kh_413`, `@kh_429`도 맞춥니다.
+`title`, `detail`, `recovery`의 문구는 KH의 `FILE_TOO_LARGE`, `RATE_LIMITED`와 같습니다. KH 앱이 내는 응답과 다른 점은 아래와 같습니다.
+
+- `request_id`는 nginx의 `$request_id`(하이픈 없는 32자 16진수)라서 KH의 UUID 표기와 모양이 다릅니다.
+- 본문 한도가 1 MiB인 경로(로그인, 시연 로그인, 질의, 화면)의 413도 `FILE_TOO_LARGE` 문구와 `next_action: REPLACE_FILE`로 나갑니다. 이 경로들은 파일을 받지 않지만 nginx는 경로별 의미를 구분하지 않습니다.
+- 25 MiB와 26 MiB 사이의 요청은 nginx를 지나 KH 앱이 판정합니다(파일 형식별 상한과 `PDF_TOO_LARGE`도 앱이 정합니다).
+
+ 413과 429의 `error_page`는 KH 서버 블록 수준에 한 번만 적습니다. location 안에 `error_page`를 하나라도 적으면 서버 수준의 것이 상속되지 않아 그 location의 429나 413이 nginx 기본 HTML이 되므로, location 안에는 적지 않습니다. 화면 경로의 413도 같은 problem+json입니다. KH 앱이 낸 413과 429는 가로채지 않고 그대로 넘깁니다. KH가 이 코드의 문구나 필드를 바꾸면 `deploy/nginx/kh/kh-https.conf.template`의 `@kh_413`, `@kh_429`도 맞춥니다.
 
 ### 처음 여는 순서
 
@@ -236,6 +256,7 @@ ERP 호스트의 인증서는 지금처럼 게이트웨이를 띄우기 전에 `
 - KH 호스트의 요청 제한은 IP 단위입니다. 같은 공인 IP(회사, 학교 등 NAT 뒤)의 사용자는 한도를 함께 씁니다.
 - 게이트웨이의 ERP 업스트림 이름은 시작할 때 한 번 풀립니다. ERP의 backend나 frontend 컨테이너가 다시 만들어지면 게이트웨이도 다시 시작합니다(`compose.yaml`의 `depends_on ... restart: true`).
 - KH 컨테이너가 내려가 있는 동안 KH 호스트의 요청은 nginx 기본 502 화면입니다(problem+json이 아닙니다).
+- `SMARTFLOW_KH_HOST` 값이나 KH 인증서가 잘못되면 게이트웨이는 ERP만 받고 뜨며, KH 호스트가 응답하지 않는 이유는 시작 로그에서 확인합니다("KH 설정이 잘못됐을 때"). 이 경우 배포 smoke는 ERP 호스트만 확인하므로 통과합니다.
 - smoke는 로그인에 성공한 뒤의 세션 쿠키를 확인하지 않습니다. 같은 설정을 쓰는 CSRF 쿠키의 속성과, 없는 계정의 로그인 거부만 확인합니다.
 - CloudFormation 스택을 지우면 인스턴스 디스크의 DB 데이터도 사라집니다.
 - `ImageId`나 루트 볼륨(크기, 유형)을 바꾸는 업데이트는 인스턴스를 교체합니다. 옛 인스턴스는 지워지지 않고 남아 계속 과금되므로, 업데이트 전에 change set을 확인하고 교체된 뒤에는 데이터를 옮기고 직접 종료합니다.

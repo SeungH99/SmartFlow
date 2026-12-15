@@ -204,6 +204,43 @@ check_nonzero "KH 인증서 없음: KH 443 TLS 연결은 거부" "$(exit_code tl
 check "KH 인증서 없음: ERP 80은 여전히 301" "$(plain "$erp_host" /login --output /dev/null --write-out '%{http_code} %{redirect_url}')" "301 https://$erp_host/login"
 
 # ---------------------------------------------------------------------------
+# KH 인증서가 못 쓰는 상태(손상, 키와 짝이 안 맞음)여도 gateway는 뜨고 ERP는 영향이 없다. KH 호스트는 80 블록만 둔다.
+# 시작할 때(entrypoint 단계, nginx 시작 전)와 실행 중(12시간 주기를 줄인 3초 루프, docker exec) 양쪽을 본다.
+# ---------------------------------------------------------------------------
+erp_ready() { [ "$(tls "$erp_host" / | first_word)" = erp-frontend ]; }
+exec_out=
+unusable_logs() { docker logs "$gw" 2>&1 | grep -c '30-kh-server.sh: KH 인증서를 쓸 수 없어'; }
+unusable_checks() { # <이름> <nginx 오류 출력에 들어 있어야 할 글>
+  check "$1: ERP 화면 응답" "$(tls "$erp_host" / | first_word)" erp-frontend
+  check "$1: KH 80의 acme 경로는 파일을 내준다" "$(plain "$kh_host" /.well-known/acme-challenge/token1)" "acme-token-value"
+  check "$1: KH 80의 나머지는 301" "$(plain "$kh_host" /a --output /dev/null --write-out '%{http_code} %{redirect_url}')" "301 https://$kh_host/a"
+  check_nonzero "$1: KH 443 TLS 연결은 거부" "$(exit_code tls_insecure "$kh_host" /)"
+  check "$1: kh.conf에 443 블록이 없다" "$(docker exec "$gw" grep -c 'listen 443' /etc/nginx/conf.d/kh.conf)" 0
+  check "$1: 디스크의 설정이 nginx -t를 통과한다" "$(exit_code docker exec "$gw" nginx -t)" 0
+  check_has "$1: 로그에 이유(nginx의 오류 출력)가 남는다" "$(docker logs "$gw" 2>&1; printf '%s\n' "$exec_out")" "$2"
+}
+live_dir=$state/letsencrypt/live/$kh_host
+mkdir -p "$live_dir"
+echo "not a pem" > "$live_dir/fullchain.pem"
+echo "not a pem" > "$live_dir/privkey.pem"
+docker restart "$gw" > /dev/null || die "gateway 다시 시작(손상된 KH 인증서)"
+wait_for 40 erp_ready || { echo "실패: 손상된 KH 인증서로 gateway가 다시 시작한 뒤 응답하지 않는다" >&2; failures=$((failures + 1)); }
+unusable_checks "손상된 KH 인증서(시작할 때)" "cannot load certificate"
+two_runs() { [ "$(unusable_logs)" -ge 2 ]; }
+if wait_for 20 two_runs; then echo "통과: 손상된 KH 인증서: 12시간 주기(시험은 3초)의 다시 만들기도 돌았다"; else echo "실패: 손상된 KH 인증서: 주기 실행의 로그가 20초 안에 나오지 않았다" >&2; failures=$((failures + 1)); fi
+unusable_checks "손상된 KH 인증서(실행 중)" "cannot load certificate"
+
+deploy/dev-cert.sh "$kh_host" "$work/pair-a" > /dev/null || die "짝 시험용 인증서 A"
+deploy/dev-cert.sh other.smartflow.test "$work/pair-b" > /dev/null || die "짝 시험용 인증서 B"
+cp "$work/pair-a/letsencrypt/live/$kh_host/fullchain.pem" "$live_dir/fullchain.pem"
+cp "$work/pair-b/letsencrypt/live/other.smartflow.test/privkey.pem" "$live_dir/privkey.pem"
+# docker exec의 오류 출력은 컨테이너 로그가 아니라 exec를 부른 쪽에 나온다(issue-cert.sh --webroot도 이 출력을 그대로 보여 준다).
+exec_code=0
+exec_out=$(docker exec "$gw" sh /docker-entrypoint.d/30-kh-server.sh 2>&1) || exec_code=$?
+check "키와 인증서가 다른 쌍: 설정 다시 만들기 종료 코드" "$exec_code" 0
+unusable_checks "키와 인증서가 다른 쌍(docker exec)" "key values mismatch"
+
+# ---------------------------------------------------------------------------
 # 4. KH 인증서는 있고 KH 스택이 없으면 KH는 502, ERP는 정상. 나중에 띄우면 재시작 없이 응답한다
 #    인증서는 gateway가 떠 있는 동안 생기고, 다음 주기(시험에서는 3초)에 수동 단계 없이 읽힌다.
 # ---------------------------------------------------------------------------
@@ -246,7 +283,6 @@ check "KH 스택 나중에 기동: API 경로" "$(tls "$kh_host" /api/v1/x | fir
 #    이름은 nginx가 시작할 때 풀리므로 KH 스택이 떠 있는 채로 gateway를 다시 시작한다.
 # ---------------------------------------------------------------------------
 docker restart "$gw" > /dev/null || die "gateway 다시 시작"
-erp_ready() { [ "$(tls "$erp_host" / | first_word)" = erp-frontend ]; }
 wait_for 40 erp_ready || { echo "gateway가 다시 시작한 뒤 응답하지 않는다" >&2; failures=$((failures + 1)); }
 wait_for 40 kh_frontend_ok || { echo "gateway가 다시 시작한 뒤 KH 호스트가 응답하지 않는다" >&2; failures=$((failures + 1)); }
 wrong=0
@@ -393,6 +429,29 @@ check "일반 제한(/api/v1/ 일반 경로): 429 응답의 Retry-After가 모�
 check "일반 제한(/api/v1/ 일반 경로): 429 본문 code" "$(jq -r .code "$(awk 'NR == 1 { print $4 }' "$work/api429.limited")" 2> /dev/null)" RATE_LIMITED
 
 check "일반 제한: ERP 호스트에는 요청 제한이 없다" "$(tls "$erp_host" '/static/[1-150]' --parallel --parallel-max 50 --output /dev/null --write-out '%{http_code}\n' 2> /dev/null | tr -d '\r' | sort -u | tr '\n' ' ')" "200 "
+
+# ---------------------------------------------------------------------------
+# SMARTFLOW_KH_HOST 값이 잘못돼도(형식 오류, ERP 호스트와 같은 값) gateway는 뜨고 ERP만 받는다.
+# .env의 오타 하나로 ERP가 내려가면 안 된다. 값이 비었을 때와 같은 동작이다.
+# ---------------------------------------------------------------------------
+for bad in "형식 오류:bad_host.test:SMARTFLOW_KH_HOST가 호스트 이름이 아니다" "ERP 호스트와 같은 값:$erp_host:SMARTFLOW_KH_HOST가 SMARTFLOW_HOST와 같다"; do
+  label=${bad%%:*}
+  rest=${bad#*:}
+  value=${rest%%:*}
+  reason=${rest#*:}
+  write_env "$value" "$edge"
+  if ! erp up --detach --wait --wait-timeout 60 gateway > "$work/up.log" 2>&1; then
+    echo "실패: KH 호스트 $label: gateway가 뜨지 않는다" >&2
+    tail -n 5 "$work/up.log" >&2
+    failures=$((failures + 1))
+    continue
+  fi
+  gw=$(erp ps --quiet gateway)
+  check "KH 호스트 $label: ERP 화면 응답" "$(tls "$erp_host" / | first_word)" erp-frontend
+  check "KH 호스트 $label: ERP API 응답" "$(tls "$erp_host" /api/v1/x | first_word)" erp-backend
+  check "KH 호스트 $label: KH 설정 파일이 없다" "$(docker exec "$gw" ls /etc/nginx/conf.d | tr '\n' ' ')" "default.conf "
+  check_has "KH 호스트 $label: 로그에 이유가 남는다" "$(docker logs "$gw" 2>&1)" "$reason"
+done
 
 if [ "$failures" -gt 0 ]; then
   echo "게이트웨이 시험 실패: $failures건" >&2

@@ -100,7 +100,10 @@ ensure_edge_network() {
   local name=${SMARTFLOW_EDGE_NETWORK:-}
   if [ -z "$name" ]; then name=$(setting SMARTFLOW_EDGE_NETWORK); fi
   name=${name:-portfolio-edge}
-  docker network inspect "$name" > /dev/null 2>&1 || docker network create "$name" > /dev/null
+  docker network inspect "$name" > /dev/null 2>&1 && return 0
+  # KH의 deploy.sh도 같은 이름을 같은 방식으로 만든다. 동시에 실행되면 create가 "already exists"로 실패하므로,
+  # 실패했더라도 네트워크가 있으면 성공으로 본다. 없는데 만들지도 못했으면 실패한다(create의 오류 출력은 그대로 보인다).
+  docker network create "$name" > /dev/null || docker network inspect "$name" > /dev/null 2>&1
 }
 
 # 새 커밋을 올린 뒤에만 실행한다(LAST_GOOD으로 되돌릴 때는 부르지 않는다. 옛 이미지에는 이 명령이 없을 수 있다).
