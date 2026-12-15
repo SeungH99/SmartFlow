@@ -171,7 +171,7 @@ check_has "compose: SMARTFLOW_KH_HOST가 비어도 gateway 환경 변수는 정�
 
 prod_template=deploy/nginx/prod.conf.template
 check "ERP 템플릿: backend, frontend 이름을 직접 쓰지 않는다" "$(grep -cE 'http://(backend|frontend):' "$prod_template")" 0
-check "ERP 템플릿: erp-backend:8000을 쓴다(443 블록과 상태 검사)" "$(grep -c 'http://erp-backend:8000' "$prod_template")" 2
+check "ERP 템플릿: erp-backend:8000을 쓴다(443 블록의 로그인 경로와 /api/v1/, 상태 검사)" "$(grep -c 'http://erp-backend:8000' "$prod_template")" 3
 check "ERP 템플릿: erp-frontend:3000을 쓴다(443 블록과 상태 검사)" "$(grep -c 'http://erp-frontend:3000' "$prod_template")" 2
 
 # ---------------------------------------------------------------------------
@@ -408,6 +408,60 @@ check "로그인 제한: 같은 IP의 다른 경로(시연 로그인 아님)는 
 tls "$kh_host" '/api/v1/auth/demo-login/?n=[1-16]' -X POST -d '' --output /dev/null --write-out '%{http_code}\n' 2> /dev/null | tr -d '\r' > "$work/demo.codes"
 check "시연 로그인 제한: 16회 중 429가 있다" "$([ "$(grep -c '^429$' "$work/demo.codes")" -ge 2 ] && echo yes || echo no)" yes
 check "시연 로그인 제한: 로그인과 별도로 처음 요청은 통과" "$(head -n 1 "$work/demo.codes")" 200
+
+# ---------------------------------------------------------------------------
+# 6-1. ERP 호스트: 로그인 경로만 분당 30회(burst 10)로 제한한다. 존(erp_login)은 KH 존과 따로다.
+#      같은 IP가 앞에서 KH 로그인 존에 남긴 몫은 ERP 존과 무관하다. ERP 존은 이 절에서 처음 쓴다.
+# ---------------------------------------------------------------------------
+tls "$erp_host" '/api/v1/auth/login/?n=[1-16]' -X POST -d '' --output /dev/null --write-out '%{http_code}\n' 2> /dev/null | tr -d '\r' > "$work/erp-login.codes"
+erp_login_ok=$(grep -c '^200$' "$work/erp-login.codes")
+erp_login_limited=$(grep -c '^429$' "$work/erp-login.codes")
+if [ "$erp_login_ok" -ge 11 ] && [ "$erp_login_ok" -le 13 ] && [ $((erp_login_ok + erp_login_limited)) -eq 16 ]; then
+  echo "통과: ERP 로그인 제한: 16회 중 ${erp_login_ok}회 통과(첫 요청 + burst 10), ${erp_login_limited}회 429"
+else
+  echo "실패: ERP 로그인 제한: 16회 중 200이 ${erp_login_ok}회, 429가 ${erp_login_limited}회다(기대: 200이 11~13회, 나머지 429)" >&2
+  failures=$((failures + 1))
+fi
+check "ERP 로그인 제한: 처음 11회는 업스트림까지 간다" "$(head -n 11 "$work/erp-login.codes" | sort -u | tr '\n' ' ')" "200 "
+tls "$erp_host" /api/v1/auth/login/ -X POST -d '' --dump-header "$work/erp429.headers" --output "$work/erp429.json" --write-out '%{http_code}' > "$work/erp429.code" 2> /dev/null
+check "ERP 429: 상태" "$(cat "$work/erp429.code")" 429
+check "ERP 429: Content-Type" "$(header "$work/erp429.headers" content-type)" "application/problem+json"
+check "ERP 429: Retry-After" "$(header "$work/erp429.headers" retry-after)" 10
+check "ERP 429: Cache-Control" "$(header "$work/erp429.headers" cache-control)" "no-store"
+check "ERP 429: HSTS 헤더" "$(header "$work/erp429.headers" strict-transport-security)" "max-age=300; includeSubDomains"
+check "ERP 429: 본문 code" "$(jq -r .code "$work/erp429.json")" RATE_LIMITED
+check "ERP 429: 본문 status" "$(jq -r .status "$work/erp429.json")" 429
+check "ERP 429: 본문 type" "$(jq -r .type "$work/erp429.json")" "urn:smartflow:problem:rate-limited"
+check "ERP 429: 본문 필드(ERP problem_response와 같은 이름)" "$(jq -r 'keys | join(",")' "$work/erp429.json")" "code,detail,recovery,request_id,status,title,type"
+check "ERP 429: 제목, 설명, 안내는 비어 있지 않다" "$(jq -r '[.title, .detail, .recovery] | map(length > 0) | all' "$work/erp429.json")" true
+check "ERP 429: request_id가 X-Request-ID 헤더와 같다" "$(jq -r .request_id "$work/erp429.json")" "$(header "$work/erp429.headers" x-request-id)"
+check "ERP 429: request_id는 32자 16진수" "$(jq -r .request_id "$work/erp429.json" | grep -cE '^[0-9a-f]{32}$')" 1
+
+# 제한은 로그인 경로뿐이다. ERP의 같은 IP가 한도에 걸려 있어도 다른 API와 화면은 영향이 없다.
+check "ERP 로그인 제한: 같은 IP의 다른 API 경로는 영향이 없다" "$(tls_status "$erp_host" /api/v1/x)" 200
+check "ERP 로그인 제한: 같은 IP의 화면 경로는 영향이 없다" "$(tls_status "$erp_host" /login)" 200
+check "ERP 로그인 제한: 같은 IP의 세션 경로(로그인 뒤 바로 부르는 경로)는 영향이 없다" "$(tls_status "$erp_host" /api/v1/auth/session/)" 200
+check "ERP 로그인 제한: KH 호스트 요청은 ERP 존의 영향을 받지 않는다" "$(tls_status "$kh_host" /api/v1/x)" 200
+check "앱이 낸 429는 ERP에서도 가로채지 않는다(본문)" "$(tls "$erp_host" /api/v1/app-429/)" "app-429"
+
+# 화면 응답: 고정 보안 헤더와 HSTS. API 응답에는 nginx가 붙이지 않는다(Django가 붙인다).
+tls "$erp_host" /login --dump-header "$work/erp-page.headers" --output /dev/null 2> /dev/null
+check "ERP 화면 헤더: X-Content-Type-Options" "$(header "$work/erp-page.headers" x-content-type-options)" nosniff
+check "ERP 화면 헤더: Referrer-Policy" "$(header "$work/erp-page.headers" referrer-policy)" same-origin
+check "ERP 화면 헤더: X-Frame-Options" "$(header "$work/erp-page.headers" x-frame-options)" DENY
+check "ERP 화면 헤더: HSTS" "$(header "$work/erp-page.headers" strict-transport-security)" "max-age=300; includeSubDomains"
+check "ERP 화면 헤더: CSP는 nginx가 붙이지 않는다(Next.js가 붙인다)" "$(header "$work/erp-page.headers" content-security-policy)" ""
+tls "$erp_host" /api/v1/x --dump-header "$work/erp-api.headers" --output /dev/null 2> /dev/null
+check "ERP API 헤더: nginx는 고정 보안 헤더를 붙이지 않는다" "$(header "$work/erp-api.headers" x-content-type-options)$(header "$work/erp-api.headers" referrer-policy)$(header "$work/erp-api.headers" x-frame-options)" ""
+tls "$kh_host" /login --dump-header "$work/kh-page.headers" --output /dev/null 2> /dev/null
+check "KH 화면 헤더: ERP의 고정 보안 헤더를 붙이지 않는다" "$(header "$work/kh-page.headers" x-content-type-options)$(header "$work/kh-page.headers" referrer-policy)$(header "$work/kh-page.headers" x-frame-options)" ""
+
+# 설정: ERP 존은 ERP 서버 블록의 로그인 경로 한 곳에서만 쓰고, error_page는 server 수준에만 있다(location 안에 두면 상속이 끊긴다).
+erp_conf=$(docker exec "$gw" cat /etc/nginx/conf.d/default.conf)
+check "ERP 설정: erp_login 존 선언 한 번" "$(printf '%s\n' "$erp_conf" | grep -c '^limit_req_zone .*zone=erp_login:')" 1
+check "ERP 설정: limit_req는 로그인 경로 한 곳뿐이다" "$(printf '%s\n' "$erp_conf" | grep -c '^[[:space:]]*limit_req zone=')" 1
+check "ERP 설정: error_page는 한 곳뿐이다(server 수준)" "$(printf '%s\n' "$erp_conf" | grep -c '^[[:space:]]*error_page')" 1
+check "ERP 설정: KH 설정은 erp_ 존을 쓰지 않는다" "$(docker exec "$gw" grep -c 'erp_' /etc/nginx/conf.d/kh.conf)" 0
 
 # 일반 제한: 초당 20회, burst 100. 한 연결에서 600개를 동시에 보내면 burst와 그동안 채워진 몫을 넘는 요청은 429다.
 # 앞의 시험이 같은 IP로 쓴 몫이 남아 있으면 통과하는 수가 burst보다 적게 나온다. 다 비워질 시간(100 / 20 = 5초)을 기다린다.
