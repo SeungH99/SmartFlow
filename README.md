@@ -500,6 +500,7 @@ export COMPOSE_FILE="compose.yaml;compose.prod.yaml"   # Linux와 macOS는 ; 대
 export SMARTFLOW_HOST=smartflow.test SMARTFLOW_HTTP_PORT=8080 SMARTFLOW_HTTPS_PORT=8443
 export DJANGO_ALLOWED_HOSTS=smartflow.test,127.0.0.1,backend DJANGO_SECURE_COOKIES=1 DJANGO_HSTS_SECONDS=300
 
+docker network create portfolio-edge   # 게이트웨이가 붙는 공용 외부 네트워크. 이미 있으면 이 줄은 건너뜁니다.
 deploy/dev-cert.sh smartflow.test
 docker compose up --build --detach --wait --wait-timeout 180
 docker compose exec -T backend python - < deploy/check_prod_image.py
