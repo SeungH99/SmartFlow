@@ -54,7 +54,7 @@ trap 'rm -f "$http_part" "$full_part" "$backup"' EXIT
 
 live=/etc/letsencrypt/live/$host
 envsubst "$variables" < "$template_dir/kh-http.conf.template" > "$http_part"
-chmod 644 "$http_part" "$full_part"
+chmod 644 "$http_part" "$full_part" "$backup"
 
 tls=없음
 if [ -r "$live/fullchain.pem" ] && [ -r "$live/privkey.pem" ]; then

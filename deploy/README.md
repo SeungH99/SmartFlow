@@ -222,7 +222,7 @@ sudo docker logs $(sudo docker ps -qf name=gateway) 2>&1 | grep 30-kh-server.sh
 - 본문 한도가 1 MiB인 경로(로그인, 시연 로그인, 질의, 화면)의 413도 `FILE_TOO_LARGE` 문구와 `next_action: REPLACE_FILE`로 나갑니다. 이 경로들은 파일을 받지 않지만 nginx는 경로별 의미를 구분하지 않습니다.
 - 25 MiB와 26 MiB 사이의 요청은 nginx를 지나 KH 앱이 판정합니다(파일 형식별 상한과 `PDF_TOO_LARGE`도 앱이 정합니다).
 
- 413과 429의 `error_page`는 KH 서버 블록 수준에 한 번만 적습니다. location 안에 `error_page`를 하나라도 적으면 서버 수준의 것이 상속되지 않아 그 location의 429나 413이 nginx 기본 HTML이 되므로, location 안에는 적지 않습니다. 화면 경로의 413도 같은 problem+json입니다. KH 앱이 낸 413과 429는 가로채지 않고 그대로 넘깁니다. KH가 이 코드의 문구나 필드를 바꾸면 `deploy/nginx/kh/kh-https.conf.template`의 `@kh_413`, `@kh_429`도 맞춥니다.
+413과 429의 `error_page`는 KH 서버 블록 수준에 한 번만 적습니다. location 안에 `error_page`를 하나라도 적으면 서버 수준의 것이 상속되지 않아 그 location의 429나 413이 nginx 기본 HTML이 되므로, location 안에는 적지 않습니다. 화면 경로의 413도 같은 problem+json입니다. KH 앱이 낸 413과 429는 가로채지 않고 그대로 넘깁니다. KH가 이 코드의 문구나 필드를 바꾸면 `deploy/nginx/kh/kh-https.conf.template`의 `@kh_413`, `@kh_429`도 맞춥니다.
 
 ### 처음 여는 순서
 
