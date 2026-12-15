@@ -293,6 +293,7 @@ ERP 호스트의 443 서버 블록(`deploy/nginx/prod.conf.template`)이 아래�
 - Compose는 서비스가 붙은 모든 네트워크에 서비스 이름을 별칭으로 올립니다. KH의 서비스 이름도 `backend`, `frontend`라서 공용 네트워크에서는 이 이름이 ERP와 KH 두 주소로 풀릴 수 있습니다. 그래서 이 저장소의 게이트웨이는 ERP를 ERP 내부 네트워크(`app`)에만 있는 별칭 `erp-backend`, `erp-frontend`로 부릅니다(`compose.prod.yaml`). KH 쪽은 이 이름을 쓰지 않으면 됩니다.
 - 요청의 `Host`는 바꾸지 않고 넘깁니다. KH의 `DJANGO_ALLOWED_HOSTS`와 `DJANGO_CSRF_TRUSTED_ORIGINS`에 KH 호스트 이름(`https://<KH 호스트>`)이 들어 있어야 합니다.
 - 게이트웨이와 KH 사이의 프록시는 1단입니다. KH의 `KH_NUM_PROXIES=1`로 둡니다.
+- KH 응답의 보안 헤더(`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`)는 KH 앱이 붙입니다. 화면 응답은 KH의 Next.js가, API 응답은 Django가 붙이고 Django는 API 응답에 `Strict-Transport-Security`도 붙입니다. 게이트웨이의 KH 블록에는 이 세 헤더를 더하지 않습니다. 더하면 응답에 두 번 붙습니다. 게이트웨이가 KH 호스트에 붙이는 것은 화면 경로(`location /`)와 직접 내는 413, 429의 `Strict-Transport-Security`뿐입니다. `deploy/tests/test_gateway.sh`가 KH 화면 응답에 게이트웨이가 세 헤더를 붙이지 않는지 확인합니다.
 
 게이트웨이가 KH로 넘기는 헤더는 ERP 블록과 같습니다.
 
@@ -339,6 +340,7 @@ sudo docker logs $(sudo docker ps -qf name=gateway) 2>&1 | grep 30-kh-server.sh
 - 일반 제한의 burst 100은 화면 첫 로드의 정적 파일 묶음과 묶음 업로드를 받아 주는 값입니다. 묶음 하나의 최대 파일 수는 50개(KH `UPLOAD_BATCH_MAX_FILES`)이고 파일마다 요청이 하나라서, 화면이 동시에 내는 요청을 더해도 100 안에 들어옵니다. 초당 20회는 한 IP의 지속 사용량보다 충분히 큽니다. KH의 묶음 상한이 50개보다 커지면 burst를 다시 정합니다.
 - 질의 경로만 버퍼링을 끄는 이유는 응답이 SSE라서 조각이 도착하는 대로 브라우저에 가야 하기 때문입니다. 지금은 압축(`gzip`)을 켜지 않았지만, 나중에 켜도 이 경로는 빠지도록 `gzip off`를 적어 둡니다.
 - 한도는 측정 전 값이라 바꿀 수 있습니다. 바꾸면 `deploy/nginx/kh/kh-https.conf.template`과 이 표를 함께 고칩니다.
+- 근거가 되는 KH의 값(파일 상한 25 MiB, 묶음 50개, gunicorn 240초, 로그인과 시연 로그인 분당 10회, `FILE_TOO_LARGE`와 `RATE_LIMITED`의 문구와 필드)은 KH 저장소의 `backend/tests/test_edge_contract.py`가 고정합니다. 그 시험이 바뀌면 이 표와 템플릿을 다시 맞춥니다.
 
 ### nginx가 직접 내는 413과 429
 
