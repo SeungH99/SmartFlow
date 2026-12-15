@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ERP DB를 pg_dump(custom 형식)로 받아 S3에 올린다. GitHub Actions가 SSM으로 실행한다(.github/workflows/db-backup.yml).
 #   deploy/backup-db.sh
-# 순서: deploy.lock 잠금 → DB 실행 확인 → 덤프(임시 파일) → 크기 확인 → 업로드 → head-object로 올린 크기 확인.
+# 순서: deploy.lock 잠금 → DB 실행 확인 → 덤프(임시 파일) → 크기 확인 → pg_restore --list로 목차 확인 → 업로드 → head-object로 올린 크기 확인.
+# 목차 확인은 디스크가 차서 잘린 덤프를 거른다. 목차만 읽을 뿐 복원해 보지는 않는다.
 # 객체 키는 erp/db/<UTC 시각>.dump다. 덤프나 업로드가 실패하면 0이 아닌 코드로 끝나고, 실패한 덤프는 올리지 않는다.
 # 배포 전 스냅샷(deploy.sh)과 달리 DB가 실행 중이 아니면 건너뛰지 않고 실패한다. 백업이 조용히 빠지면 안 된다.
 # 보관 기간(7일)은 이 스크립트가 아니라 버킷의 수명 주기 규칙이 지킨다. 이 스크립트는 지우지 않는다.
@@ -57,6 +58,11 @@ main() {
     echo "덤프가 비어 있다. 올리지 않는다." >&2
     return 1
   fi
+  # 아카이브의 목차가 읽히는지 확인한다. 끝이 잘린 덤프는 여기서 실패한다. pg_restore의 표준 오류는 그대로 보여 준다.
+  if ! docker compose exec -T db pg_restore --list < "$tmp_file" > /dev/null; then
+    echo "덤프의 목차를 읽지 못했다. 올리지 않는다." >&2
+    return 1
+  fi
 
   local key
   key=erp/db/$(date -u +%Y%m%dT%H%M%SZ).dump
@@ -80,14 +86,16 @@ setting() {
   sed -n "s/^$1=//p" .env | tail -n 1
 }
 
-# aws를 실행해 표준 출력만 돌려준다. 실패하면 표준 오류를 보여 주되 버킷 이름은 가린다(워크플로 로그가 공개다).
+# aws를 실행해 표준 출력만 돌려준다. 실패하면 표준 오류를 보여 주되 버킷 이름, ARN, 계정 ID는 가린다(워크플로 로그가 공개다).
+# AccessDenied 메시지에는 호출한 역할의 ARN(계정 ID와 인스턴스 ID 포함)이 들어간다. 오류 코드와 연산 이름은 원인을 알 수 있게 남긴다.
 aws_masked() {
   local code=0
   aws "$@" 2> "$tmp_file.err" || code=$?
   if [ "$code" -ne 0 ]; then
     local message
     message=$(cat "$tmp_file.err")
-    echo "${message//"$bucket"/<버킷>}" >&2
+    message=${message//"$bucket"/<버킷>}
+    printf '%s\n' "$message" | sed -E "s/arn:aws[^[:space:]\"']*/<ARN>/g; s/[0-9]{12}/<계정>/g" >&2
   fi
   return "$code"
 }

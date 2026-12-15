@@ -18,15 +18,24 @@ setup() {
   : > "$work/stub/calls"
   touch "$work/stub/db_running"
 
-  # ps는 DB 컨테이너가 있을 때만 ID를 돌려준다. exec는 덤프 내용을 표준 출력으로 낸다.
+  # 받은 인자 전체를 calls 파일에 적는다. ps는 DB 컨테이너가 있을 때만 ID를 돌려준다.
+  # exec는 덤프 내용을 표준 출력으로 내고, pg_restore --list는 표준 입력을 list_input에 저장한 뒤 list_fails 파일이 있으면 잘린 덤프처럼 실패한다.
   cat > "$work/bin/docker" <<'STUB'
 #!/usr/bin/env bash
+echo "docker $*" >> "$STUB/calls"
 case "$2" in
   ps)
-    echo "docker ps" >> "$STUB/calls"
     if [ -f "$STUB/db_running" ]; then echo db-container; fi ;;
   exec)
-    echo "docker exec" >> "$STUB/calls"
+    if [ "$5" = pg_restore ]; then
+      cat > "$STUB/list_input"
+      if [ -f "$STUB/list_fails" ]; then
+        echo "pg_restore: error: unexpected end of file" >&2
+        exit 1
+      fi
+      echo "; Archive created"
+      exit 0
+    fi
     if [ -f "$STUB/dump_empty" ]; then exit 0; fi
     echo "pg_dump custom format data"
     [ ! -f "$STUB/dump_fails" ] ;;
@@ -34,21 +43,21 @@ esac
 STUB
 
   # cp는 올린 파일의 내용과 경로를 stub에 남긴다. head-object는 올린 파일의 크기를 돌려주고 head_size 파일이 있으면 그 값을 쓴다.
-  # 실패할 때의 오류 문구에는 실제 aws처럼 버킷 이름을 넣는다.
+  # 실패할 때의 오류 문구에는 실제 aws처럼 버킷 이름, 역할 ARN, 계정 ID를 넣는다(모두 가상 값).
   cat > "$work/bin/aws" <<'STUB'
 #!/usr/bin/env bash
 echo "aws $* region=${AWS_DEFAULT_REGION-unset}" >> "$STUB/calls"
 case "$1 $2" in
   "s3 cp")
     if [ -f "$STUB/upload_fails" ]; then
-      echo "upload failed: AccessDenied for $4" >&2
+      echo "An error occurred (AccessDenied) when calling the PutObject operation: User: arn:aws:sts::123456789012:assumed-role/test-role/i-0123456789abcdef0 is not authorized to perform: s3:PutObject on resource: \"arn:aws:s3:::${4#s3://}\" because no identity-based policy allows it" >&2
       exit 1
     fi
     echo "$3" > "$STUB/uploaded_from"
     cp "$3" "$STUB/uploaded" ;;
   "s3api head-object")
     if [ -f "$STUB/head_fails" ]; then
-      echo "An error occurred (403) when calling the HeadObject operation: $*" >&2
+      echo "An error occurred (AccessDenied) when calling the HeadObject operation: User: arn:aws:sts::123456789012:assumed-role/test-role/i-0123456789abcdef0 is not authorized to perform: s3:GetObject on resource: \"arn:aws:s3:::$4/$6\" for account 123456789012 bucket $4" >&2
       exit 1
     fi
     if [ -f "$STUB/head_size" ]; then cat "$STUB/head_size"; else wc -c < "$STUB/uploaded" | tr -d ' '; fi ;;
@@ -106,7 +115,8 @@ key=$(uploaded_key)
 check "성공: 객체 키는 erp/db/<UTC 시각>.dump" "$(printf '%s' "$key" | grep -cE '^erp/db/[0-9]{8}T[0-9]{6}Z\.dump$')" 1
 check "성공: 올리기 대상 버킷" "$(grep -c "^aws s3 cp .* s3://$bucket/$key " "$work/stub/calls")" 1
 check "성공: 올린 뒤 같은 키를 head-object로 확인" "$(grep -c "^aws s3api head-object --bucket $bucket --key $key " "$work/stub/calls")" 1
-check "성공: 호출 순서(확인 → 덤프 → 올리기 → 확인)" "$(calls | sed -E 's#s3://[^ ]*#s3://B/K#; s#--key [^ ]*#--key K#; s#cp [^ ]*#cp F#; s/ region=[^;]*//g')" "docker ps;docker exec;aws s3 cp F s3://B/K --only-show-errors;aws s3api head-object --bucket $bucket --key K --query ContentLength --output text;"
+check "성공: 호출 순서와 인자(확인 → 덤프 → 목차 → 올리기 → 확인)" "$(calls | sed -E 's#s3://[^ ]*#s3://B/K#; s#--key [^ ]*#--key K#; s#cp [^ ]*#cp F#; s/ region=[^;]*//g')" "docker compose ps --quiet --status running db;docker compose exec -T db sh -c pg_dump --format=custom -U \"\$POSTGRES_USER\" \"\$POSTGRES_DB\";docker compose exec -T db pg_restore --list;aws s3 cp F s3://B/K --only-show-errors;aws s3api head-object --bucket $bucket --key K --query ContentLength --output text;"
+check "성공: 목차 확인에 덤프 파일을 표준 입력으로 넘김" "$(cat "$work/stub/list_input")" "pg_dump custom format data"
 check "성공: 올린 파일은 덤프 내용 그대로" "$(cat "$work/stub/uploaded")" "pg_dump custom format data"
 check "성공: 올린 파일은 상태 디렉터리 아래에 있었음" "$(case "$(cat "$work/stub/uploaded_from")" in "$work/state"/*) echo yes ;; *) echo no ;; esac)" yes
 check "성공: 임시 파일을 남기지 않음" "$(leftovers)" 0
@@ -134,7 +144,17 @@ setup
 touch "$work/stub/dump_empty"
 check_failed "빈 덤프: 0이 아닌 종료 코드" "$(backup)"
 check "빈 덤프: 올리지 않음" "$(aws_calls)" 0
+check "빈 덤프: 목차 확인까지 가지 않음" "$(grep -c pg_restore "$work/stub/calls" || true)" 0
 check "빈 덤프: 임시 파일을 남기지 않음" "$(leftovers)" 0
+
+# 잘린 덤프(크기는 0보다 크지만 pg_restore --list가 목차를 못 읽음)
+setup
+touch "$work/stub/list_fails"
+check_failed "잘린 덤프: 0이 아닌 종료 코드" "$(backup)"
+check "잘린 덤프: 올리지 않음" "$(aws_calls)" 0
+check "잘린 덤프: 임시 파일을 남기지 않음" "$(leftovers)" 0
+check "잘린 덤프: pg_restore의 오류를 그대로 보여 줌" "$(grep -c 'pg_restore: error: unexpected end of file' "$work/output")" 1
+check "잘린 덤프: 성공 줄을 출력하지 않음" "$(grep -c '백업 완료' "$work/output" || true)" 0
 
 # 올리기 실패
 setup
@@ -143,7 +163,9 @@ check_failed "올리기 실패: 0이 아닌 종료 코드" "$(backup)"
 check "올리기 실패: 올린 뒤 확인을 하지 않음" "$(grep -c head-object "$work/stub/calls" || true)" 0
 check "올리기 실패: 임시 파일을 남기지 않음" "$(leftovers)" 0
 check "올리기 실패: 오류 출력에 버킷 이름이 없음" "$(grep -c "$bucket" "$work/output" || true)" 0
-check "올리기 실패: 오류 원문은 보여 줌" "$(grep -c 'AccessDenied' "$work/output")" 1
+check "올리기 실패: 오류 출력에 ARN이 없음" "$(grep -c 'arn:aws' "$work/output" || true)" 0
+check "올리기 실패: 오류 출력에 계정 ID가 없음" "$(grep -c '123456789012' "$work/output" || true)" 0
+check "올리기 실패: 오류 코드와 연산 이름은 남김" "$(grep -c 'AccessDenied.*PutObject' "$work/output")" 1
 
 # 올린 크기 불일치
 setup
@@ -157,6 +179,9 @@ setup
 touch "$work/stub/head_fails"
 check_failed "확인 실패: 0이 아닌 종료 코드" "$(backup)"
 check "확인 실패: 오류 출력에 버킷 이름이 없음" "$(grep -c "$bucket" "$work/output" || true)" 0
+check "확인 실패: 오류 출력에 ARN이 없음" "$(grep -c 'arn:aws' "$work/output" || true)" 0
+check "확인 실패: 오류 출력에 계정 ID가 없음" "$(grep -c '123456789012' "$work/output" || true)" 0
+check "확인 실패: 오류 코드와 연산 이름은 남김" "$(grep -c 'AccessDenied.*HeadObject' "$work/output")" 1
 check "확인 실패: 임시 파일을 남기지 않음" "$(leftovers)" 0
 
 # 버킷 설정 없음
@@ -176,7 +201,7 @@ check "상태 디렉터리 설정 없음: docker와 aws를 부르지 않음" "$(
 setup
 rm "$work/stub/db_running"
 check_failed "DB 미실행: 0이 아닌 종료 코드" "$(backup)"
-check "DB 미실행: 덤프도 올리기도 하지 않음" "$(calls)" "docker ps;"
+check "DB 미실행: 덤프도 올리기도 하지 않음" "$(calls)" "docker compose ps --quiet --status running db;"
 check "DB 미실행: 오류 문구" "$(grep -c 'DB' "$work/output")" 1
 
 # 잠금 시간 초과
